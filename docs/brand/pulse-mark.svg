@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Pulse Mark — Dual-Track Bridge">
+  <defs>
+    <linearGradient id="pulseMarkGrad" x1="88" y1="156" x2="424" y2="356" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#9D7BFF" />
+      <stop offset="50%" stop-color="#D46FA8" />
+      <stop offset="100%" stop-color="#FF7A59" />
+    </linearGradient>
+    <mask id="cutoutMask">
+      <rect width="512" height="512" fill="white" />
+      <path d="M174 320 L236 198 L280 284 L338 192"
+            fill="none"
+            stroke="black"
+            stroke-width="64"
+            stroke-linecap="round"
+            stroke-linejoin="round" />
+    </mask>
+  </defs>
+
+  <!-- Offset dual tracks with true transparent cutouts -->
+  <g mask="url(#cutoutMask)">
+    <path d="M138 158 H304 L268 232 H138 A37 37 0 0 1 138 158 Z" fill="url(#pulseMarkGrad)" />
+    <path d="M244 280 H374 A37 37 0 0 1 374 354 H208 L244 280 Z" fill="url(#pulseMarkGrad)" />
+  </g>
+
+  <!-- Central pulse spark bridge -->
+  <path d="M174 320 L236 198 L280 284 L338 192"
+        fill="none"
+        stroke="url(#pulseMarkGrad)"
+        stroke-width="38"
+        stroke-linecap="round"
+        stroke-linejoin="round" />
+</svg>

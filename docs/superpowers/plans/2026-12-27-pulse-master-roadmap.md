@@ -2,6 +2,8 @@
 
 - **Spec:** [2026-12-27-pulse-architecture-design.md](file:///d:/Code%20Project/Pulse/docs/superpowers/specs/2026-12-27-pulse-architecture-design.md)
 - **Repository:** `https://github.com/wanngxuanji/Pulse` (Private during development)
+- **Approved Brand Mark:** Concept 3 — *Dual-Track Bridge* ([pulse-logo-master.jpg](file:///d:/Code%20Project/Pulse/docs/brand/pulse-logo-master.jpg), [pulse-logo.svg](file:///d:/Code%20Project/Pulse/docs/brand/pulse-logo.svg), [pulse-mark.svg](file:///d:/Code%20Project/Pulse/docs/brand/pulse-mark.svg))
+- **M0 Execution Mode:** `Subagent-driven` (`superpowers:subagent-driven-development`) — **Standby** (waiting for user's go-ahead once weekly quota resets)
 - **Baseline Environment:** Windows 11 · Node.js 24 (`>=20` supported) · `pnpm` 11 · Adobe Premiere Pro 2025 & After Effects 2025
 
 ---
