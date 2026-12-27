@@ -93,7 +93,7 @@ function runWindowsDpapi(
   return new Promise<Buffer>((resolve, reject) => {
     const child = spawn(
       getPowerShellPath(),
-      ["-NoProfile", "-NonInteractive", "-Command", script],
+      ["-NoProfile", "-NonInteractive", "-InputFormat", "None", "-Command", script],
       {
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
