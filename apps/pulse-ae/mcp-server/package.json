@@ -26,6 +26,7 @@
     "zod": "^3.25.0"
   },
   "devDependencies": {
+    "@pulse/ae-cep-plugin": "workspace:*",
     "vitest": "^3.2.4"
   }
 }
