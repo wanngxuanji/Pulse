@@ -184,10 +184,28 @@ export function SecuritySettingsView({
 
   return (
     <section className="pulse-section" aria-label="Security settings">
+      <div className={`pulse-hero-card${allowDestructive ? " pulse-hero-card--danger" : ""}`}>
+        <div className="pulse-hero-copy">
+          <span className="pulse-hero-metric">PAIRED CLIENTS: {pairedClients.length}</span>
+        </div>
+        <div className="pulse-hero-controls">
+          <span
+            className={`pulse-badge ${
+              connectedClients.length > 0 ? "pulse-badge--success" : "pulse-badge--muted"
+            }`}
+          >
+            {connectedClients.length} LIVE
+          </span>
+        </div>
+      </div>
+
       <div className="pulse-card">
         <h2 className="pulse-card-title">Safety Policy</h2>
 
-        <label className="pulse-switch-row" htmlFor={confirmId}>
+        <label
+          className={`pulse-switch-row${confirmMutations ? " pulse-switch-row--active" : ""}`}
+          htmlFor={confirmId}
+        >
           <span className="pulse-switch-copy">
             <span className="pulse-switch-label">Confirm Mode</span>
             <span className="pulse-switch-desc">
@@ -206,7 +224,10 @@ export function SecuritySettingsView({
           </span>
         </label>
 
-        <label className="pulse-switch-row" htmlFor={destructiveId}>
+        <label
+          className={`pulse-switch-row${allowDestructive ? " pulse-switch-row--danger-active" : ""}`}
+          htmlFor={destructiveId}
+        >
           <span className="pulse-switch-copy">
             <span className="pulse-switch-label">Allow Destructive</span>
             <span className="pulse-switch-desc">
@@ -297,7 +318,7 @@ export function SecuritySettingsView({
               <code className="pulse-pairing-key">{activePairing.pairingKey}</code>
               <button
                 type="button"
-                className="pulse-btn pulse-btn--sm"
+                className="pulse-btn pulse-btn--sm pulse-btn--primary"
                 onClick={() => {
                   void handleCopyKey(activePairing.pairingKey);
                 }}
@@ -336,6 +357,28 @@ export function SecuritySettingsView({
               return (
                 <li key={clientId} className="pulse-client-row">
                   <div className="pulse-client-info">
+                    <span
+                      className={`pulse-led-box ${
+                        isConnected ? "pulse-led-box--success" : "pulse-led-box--muted"
+                      }`}
+                      aria-hidden="true"
+                    >
+                      {isConnected ? (
+                        <svg viewBox="0 0 12 12" fill="none" focusable="false">
+                          <path
+                            d="M2.2 6.3l2.5 2.5 5.1-5.4"
+                            stroke="currentColor"
+                            strokeWidth="2"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                        </svg>
+                      ) : (
+                        <svg viewBox="0 0 12 12" fill="none" focusable="false">
+                          <circle cx="6" cy="6" r="2" fill="currentColor" />
+                        </svg>
+                      )}
+                    </span>
                     <span className="pulse-client-name">{clientId}</span>
                     <span
                       className={`pulse-badge ${

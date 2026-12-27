@@ -254,7 +254,7 @@ export function App({ runtime: injectedRuntime }: AppProps) {
   const errorBanner = state.initError ?? startupError ?? snapshot.lastError;
 
   return (
-    <div style={{ minHeight: "100vh", backgroundColor: "#111318" }}>
+    <div style={{ minHeight: "100vh", backgroundColor: "#080808" }}>
       {state.isPreview ? (
         <div
           className="pulse-notice"
