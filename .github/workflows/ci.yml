@@ -14,11 +14,10 @@ jobs:
             const { spawn } = require("node:child_process");
             const ps = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
             const tests = [
-              ["echo_no_stdin", "Write-Output OK", null],
-              ["read_stdin", "\=[Console]::In.ReadToEnd().Trim(); [Console]::Out.Write(\"R:\"+(\.Length))", "aGVsbG8="],
-              ["add_type", "Add-Type -AssemblyName System.Security; Write-Output OK", null],
-              ["asm_load", "[void][System.Reflection.Assembly]::Load(\"System.Security, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a\"); Write-Output OK", null],
-              ["dpapi_curuser", "[void][System.Reflection.Assembly]::Load(\"System.Security, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a\"); \=[Console]::In.ReadToEnd().Trim(); \=[Convert]::FromBase64String(\); \=[System.Security.Cryptography.ProtectedData]::Protect(\,\,\"CurrentUser\"); [Console]::Out.Write(\"LEN:\"+(\.Length))", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="],
+              ["read_stdin_console", "$r=[Console]::In.ReadToEnd().Trim(); [Console]::Out.Write($r.Length)", "aGVsbG8="],
+              ["read_stdin_stream", "$sr=[System.IO.StreamReader]::new([Console]::OpenStandardInput()); $r=$sr.ReadToEnd().Trim(); [Console]::Out.Write($r.Length)", "aGVsbG8="],
+              ["dpapi_curuser_no_stdin", "Add-Type -AssemblyName System.Security; $b=[byte[]]@(1,2,3,4); $p=[System.Security.Cryptography.ProtectedData]::Protect($b,$null,\"CurrentUser\"); $u=[System.Security.Cryptography.ProtectedData]::Unprotect($p,$null,\"CurrentUser\"); [Console]::Out.Write($u.Length)", null],
+              ["dpapi_curuser_stdin", "Add-Type -AssemblyName System.Security; $r=[Console]::In.ReadToEnd().Trim(); $b=[Convert]::FromBase64String($r); $p=[System.Security.Cryptography.ProtectedData]::Protect($b,$null,\"CurrentUser\"); [Console]::Out.Write($p.Length)", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="],
             ];
             (async () => {
               for (const [name, script, stdinData] of tests) {
@@ -26,7 +25,7 @@ jobs:
                 await new Promise((resolve) => {
                   const c = spawn(ps, ["-NoProfile", "-NonInteractive", "-InputFormat", "None", "-Command", script], { stdio: [stdinData ? "pipe" : "ignore", "pipe", "pipe"], windowsHide: true });
                   let out = "", err = "";
-                  const timer = setTimeout(() => { c.kill(); console.log(name, "TIMEOUT after", Date.now()-t0, "ms", { out, err }); resolve(); }, 15000);
+                  const timer = setTimeout(() => { c.kill(); console.log(name, "TIMEOUT", Date.now()-t0, "ms", { out, err }); resolve(); }, 12000);
                   c.stdout.on("data", d => out += d);
                   c.stderr.on("data", d => err += d);
                   c.on("close", code => { clearTimeout(timer); console.log(name, { code, ms: Date.now()-t0, out: out.trim(), err: err.trim() }); resolve(); });
