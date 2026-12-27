@@ -5,6 +5,8 @@ import {
   PulseError,
   RpcRequestSchema,
   type ActionLogEntry,
+  type ApprovalDecision,
+  type ApprovalRequest,
   type HostAdapter,
   type PulseAppId,
   type PulseErrorCode,
@@ -22,6 +24,11 @@ const LOOPBACK_HOST = "127.0.0.1" as const;
 const MAX_PAYLOAD_BYTES = 16 * 1024 * 1024;
 const REVOKED_CLOSE_CODE = 4001;
 const CLOSE_GRACE_MS = 200;
+const FIVE_MINUTES_MS = 5 * 60 * 1000;
+const DEFAULT_APPROVAL_TIMEOUT_MS = 60_000;
+const MAX_PARAMS_PREVIEW_CHARS = 500;
+
+export type ApprovalGate = (request: ApprovalRequest) => Promise<ApprovalDecision>;
 
 export interface PulsePanelServerOptions {
   app: PulseAppId;
@@ -29,6 +36,38 @@ export interface PulsePanelServerOptions {
   secretStore: SecretStore;
   port?: number;
   discoveryFilePath?: string;
+  confirmMutations?: boolean;
+  allowDestructive?: boolean;
+  approvalTimeoutMs?: number;
+  approvalGate?: ApprovalGate;
+  now?: () => number;
+}
+
+interface PendingApprovalEntry {
+  ws: WebSocket;
+  clientId: string;
+  cancel: () => void;
+}
+
+type ApprovalOutcome =
+  | { kind: "decision"; decision: ApprovalDecision }
+  | { kind: "timeout" }
+  | { kind: "cancelled" }
+  | { kind: "error" };
+
+function formatParamsPreview(params: unknown): string {
+  try {
+    const serialized = JSON.stringify(params ?? {});
+    if (serialized === undefined) {
+      return "{}";
+    }
+    if (serialized.length <= MAX_PARAMS_PREVIEW_CHARS) {
+      return serialized;
+    }
+    return `${serialized.slice(0, MAX_PARAMS_PREVIEW_CHARS)}...`;
+  } catch {
+    return "[unserializable]";
+  }
 }
 
 function rawDataToString(data: RawData): string {
@@ -115,6 +154,9 @@ export class PulsePanelServer {
   private readonly secretStore: SecretStore;
   private readonly requestedPort: number;
   private readonly discoveryFilePath?: string;
+  private readonly approvalTimeoutMs: number;
+  private readonly approvalGate?: ApprovalGate;
+  private readonly now: () => number;
   private readonly replayGuard = new ReplayGuard();
   private readonly actionLogListeners = new Set<(entry: ActionLogEntry) => void>();
   private readonly activeSockets = new Set<WebSocket>();
@@ -123,7 +165,11 @@ export class PulsePanelServer {
   private readonly revokedSockets = new WeakSet<WebSocket>();
   private readonly revocationEpoch = new Map<string, number>();
   private readonly socketQueues = new WeakMap<WebSocket, Promise<void>>();
+  private readonly pendingApprovals = new Set<PendingApprovalEntry>();
 
+  private confirmMutations: boolean;
+  private allowDestructive: boolean;
+  private approveAllUntil: number | null = null;
   private httpServer: HttpServer | null = null;
   private wss: WebSocketServer | null = null;
   private boundPort: number | null = null;
@@ -136,6 +182,116 @@ export class PulsePanelServer {
     this.secretStore = opts.secretStore;
     this.requestedPort = opts.port ?? DEFAULT_PORTS[opts.app];
     this.discoveryFilePath = opts.discoveryFilePath;
+    this.confirmMutations = opts.confirmMutations ?? false;
+    this.allowDestructive = opts.allowDestructive ?? false;
+    this.approvalTimeoutMs = Math.max(0, opts.approvalTimeoutMs ?? DEFAULT_APPROVAL_TIMEOUT_MS);
+    this.approvalGate = opts.approvalGate;
+    this.now = opts.now ?? (() => Date.now());
+  }
+
+  setConfirmMutations(enabled: boolean): void {
+    this.confirmMutations = enabled;
+  }
+
+  setAllowDestructive(enabled: boolean): void {
+    this.allowDestructive = enabled;
+  }
+
+  grantFiveMinuteApproval(): void {
+    this.approveAllUntil = this.now() + FIVE_MINUTES_MS;
+  }
+
+  clearFiveMinuteApproval(): void {
+    this.approveAllUntil = null;
+  }
+
+  getSecurityPolicy(): {
+    confirmMutations: boolean;
+    allowDestructive: boolean;
+    approveAllUntil: number | null;
+  } {
+    return {
+      confirmMutations: this.confirmMutations,
+      allowDestructive: this.allowDestructive,
+      approveAllUntil: this.isFiveMinuteApprovalActive() ? this.approveAllUntil : null,
+    };
+  }
+
+  private isFiveMinuteApprovalActive(): boolean {
+    if (this.approveAllUntil === null) {
+      return false;
+    }
+    if (this.now() <= this.approveAllUntil) {
+      return true;
+    }
+    this.approveAllUntil = null;
+    return false;
+  }
+
+  private cancelPendingApprovals(predicate: (entry: PendingApprovalEntry) => boolean): void {
+    for (const entry of [...this.pendingApprovals]) {
+      if (predicate(entry)) {
+        entry.cancel();
+      }
+    }
+  }
+
+  private waitForApproval(
+    ws: WebSocket,
+    clientId: string,
+    request: ApprovalRequest,
+  ): Promise<ApprovalOutcome> {
+    const gate = this.approvalGate;
+    if (gate === undefined) {
+      return Promise.resolve({ kind: "error" });
+    }
+
+    return new Promise<ApprovalOutcome>((resolve) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+
+      const entry: PendingApprovalEntry = {
+        ws,
+        clientId,
+        cancel: () => {
+          finish({ kind: "cancelled" });
+        },
+      };
+
+      const finish = (outcome: ApprovalOutcome): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        if (timer !== undefined) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+        this.pendingApprovals.delete(entry);
+        resolve(outcome);
+      };
+
+      this.pendingApprovals.add(entry);
+
+      timer = setTimeout(() => {
+        finish({ kind: "timeout" });
+      }, this.approvalTimeoutMs);
+
+      Promise.resolve()
+        .then(() => gate(request))
+        .then(
+          (decision) => {
+            if (decision === "approve" || decision === "approve_5m" || decision === "reject") {
+              finish({ kind: "decision", decision });
+            } else {
+              finish({ kind: "error" });
+            }
+          },
+          () => {
+            finish({ kind: "error" });
+          },
+        );
+    });
   }
 
   onActionLog(listener: (entry: ActionLogEntry) => void): () => void {
@@ -216,6 +372,7 @@ export class PulsePanelServer {
 
     ws.on("close", () => {
       this.activeSockets.delete(ws);
+      this.cancelPendingApprovals((entry) => entry.ws === ws);
       const clientId = this.clientBySocket.get(ws);
       if (clientId !== undefined) {
         this.untrackClientSocket(ws, clientId);
@@ -315,105 +472,12 @@ export class PulsePanelServer {
     );
   }
 
-  private async executeRequest(
+  private async sendEncryptedResponse(
     ws: WebSocket,
     clientId: string,
-    rpcRequest: RpcRequest,
     observedEpoch: number,
+    response: RpcResponse,
   ): Promise<void> {
-    if (this.stopped || ws.readyState !== WebSocket.OPEN) {
-      return;
-    }
-
-    if (this.isRevoked(ws, clientId, observedEpoch)) {
-      await this.closeAsRevoked(ws, "Client revoked");
-      return;
-    }
-
-    let activeSecretCheck: Buffer | null;
-    try {
-      activeSecretCheck = await this.secretStore.getAgentSecret(this.app, clientId);
-    } catch (err) {
-      const code = err instanceof PulseError ? err.code : "ERR_HOST_EXECUTION";
-      await sendTransportError(ws, code, "Failed to verify agent credential");
-      return;
-    }
-    if (this.isRevoked(ws, clientId, observedEpoch) || activeSecretCheck === null) {
-      activeSecretCheck?.fill(0);
-      await this.closeAsRevoked(ws, "Agent credential is missing or revoked");
-      return;
-    }
-    activeSecretCheck.fill(0);
-
-    const requestId = String(rpcRequest.id);
-    const startedAt = Date.now();
-    this.emitActionLog({
-      id: requestId,
-      app: this.app,
-      clientId,
-      method: rpcRequest.method,
-      tier: rpcRequest.tier,
-      summary: rpcRequest.method,
-      status: "running",
-      startedAt,
-    });
-
-    let response: RpcResponse;
-    try {
-      const result = await this.adapter.execute(rpcRequest.method, rpcRequest.params ?? {}, {
-        requestId,
-        clientId,
-        tier: rpcRequest.tier,
-      });
-      response = {
-        jsonrpc: "2.0",
-        id: rpcRequest.id,
-        result: result === undefined ? null : result,
-      };
-      // Verify serializability before emitting success status.
-      JSON.stringify(response);
-      this.emitActionLog({
-        id: requestId,
-        app: this.app,
-        clientId,
-        method: rpcRequest.method,
-        tier: rpcRequest.tier,
-        summary: rpcRequest.method,
-        status: "success",
-        startedAt,
-        durationMs: Math.max(0, Date.now() - startedAt),
-      });
-    } catch (err) {
-      const rpcError =
-        err instanceof PulseError
-          ? err.toRpcError()
-          : {
-              code: "ERR_HOST_EXECUTION" as const,
-              message:
-                err instanceof Error && err.message.length > 0
-                  ? err.message
-                  : "Host execution failed",
-            };
-      response = {
-        jsonrpc: "2.0",
-        id: rpcRequest.id,
-        error: rpcError,
-      };
-      this.emitActionLog({
-        id: requestId,
-        app: this.app,
-        clientId,
-        method: rpcRequest.method,
-        tier: rpcRequest.tier,
-        summary: rpcRequest.method,
-        status: "error",
-        startedAt,
-        durationMs: Math.max(0, Date.now() - startedAt),
-        errorCode: rpcError.code,
-        errorMessage: rpcError.message,
-      });
-    }
-
     if (this.stopped || ws.readyState !== WebSocket.OPEN) {
       return;
     }
@@ -449,6 +513,208 @@ export class PulsePanelServer {
     }
 
     await sendJson(ws, encryptedResponse);
+  }
+
+  private async verifyActiveCredential(
+    ws: WebSocket,
+    clientId: string,
+    observedEpoch: number,
+  ): Promise<boolean> {
+    if (this.isRevoked(ws, clientId, observedEpoch)) {
+      await this.closeAsRevoked(ws, "Client revoked");
+      return false;
+    }
+
+    let activeSecretCheck: Buffer | null;
+    try {
+      activeSecretCheck = await this.secretStore.getAgentSecret(this.app, clientId);
+    } catch (err) {
+      const code = err instanceof PulseError ? err.code : "ERR_HOST_EXECUTION";
+      await sendTransportError(ws, code, "Failed to verify agent credential");
+      return false;
+    }
+    if (this.isRevoked(ws, clientId, observedEpoch) || activeSecretCheck === null) {
+      activeSecretCheck?.fill(0);
+      await this.closeAsRevoked(ws, "Agent credential is missing or revoked");
+      return false;
+    }
+    activeSecretCheck.fill(0);
+    return true;
+  }
+
+  private async executeRequest(
+    ws: WebSocket,
+    clientId: string,
+    rpcRequest: RpcRequest,
+    observedEpoch: number,
+  ): Promise<void> {
+    if (this.stopped || ws.readyState !== WebSocket.OPEN) {
+      return;
+    }
+
+    if (!(await this.verifyActiveCredential(ws, clientId, observedEpoch))) {
+      return;
+    }
+
+    const requestId = String(rpcRequest.id);
+    const startedAt = this.now();
+
+    const emitBlockedAndReply = async (code: PulseErrorCode, message: string): Promise<void> => {
+      this.emitActionLog({
+        id: requestId,
+        app: this.app,
+        clientId,
+        method: rpcRequest.method,
+        tier: rpcRequest.tier,
+        summary: rpcRequest.method,
+        status: "blocked",
+        startedAt,
+        durationMs: Math.max(0, this.now() - startedAt),
+        errorCode: code,
+        errorMessage: message,
+      });
+      await this.sendEncryptedResponse(ws, clientId, observedEpoch, {
+        jsonrpc: "2.0",
+        id: rpcRequest.id,
+        error: { code, message },
+      });
+    };
+
+    if (rpcRequest.tier === "destructive" && !this.allowDestructive) {
+      await emitBlockedAndReply("ERR_PERMISSION_DENIED", "Destructive actions are disabled");
+      return;
+    }
+
+    const needsApproval =
+      this.confirmMutations &&
+      rpcRequest.tier !== "read" &&
+      !(rpcRequest.tier === "mutate" && this.isFiveMinuteApprovalActive());
+
+    if (needsApproval) {
+      if (this.approvalGate === undefined) {
+        await emitBlockedAndReply("ERR_PERMISSION_DENIED", "Approval gate is not configured");
+        return;
+      }
+
+      const approvalRequest: ApprovalRequest = {
+        requestId,
+        clientId,
+        method: rpcRequest.method,
+        tier: rpcRequest.tier,
+        summary: rpcRequest.method,
+        paramsPreview: formatParamsPreview(rpcRequest.params),
+        requestedAt: startedAt,
+      };
+      const outcome = await this.waitForApproval(ws, clientId, approvalRequest);
+
+      if (this.stopped || ws.readyState !== WebSocket.OPEN) {
+        return;
+      }
+      if (this.isRevoked(ws, clientId, observedEpoch)) {
+        await this.closeAsRevoked(ws, "Client revoked");
+        return;
+      }
+      if (outcome.kind === "cancelled") {
+        await emitBlockedAndReply("ERR_PERMISSION_DENIED", "Approval request cancelled");
+        return;
+      }
+      if (outcome.kind === "timeout") {
+        await emitBlockedAndReply("ERR_APPROVAL_TIMEOUT", "Approval request timed out");
+        return;
+      }
+      if (outcome.kind === "error") {
+        await emitBlockedAndReply("ERR_PERMISSION_DENIED", "Approval request failed");
+        return;
+      }
+      if (outcome.decision === "reject") {
+        await emitBlockedAndReply("ERR_PERMISSION_DENIED", "Action rejected by user");
+        return;
+      }
+
+      if (rpcRequest.tier === "destructive" && !this.allowDestructive) {
+        await emitBlockedAndReply("ERR_PERMISSION_DENIED", "Destructive actions are disabled");
+        return;
+      }
+      if (!(await this.verifyActiveCredential(ws, clientId, observedEpoch))) {
+        return;
+      }
+      if (this.stopped || ws.readyState !== WebSocket.OPEN) {
+        return;
+      }
+
+      if (outcome.decision === "approve_5m" && rpcRequest.tier === "mutate") {
+        this.grantFiveMinuteApproval();
+      }
+    }
+
+    this.emitActionLog({
+      id: requestId,
+      app: this.app,
+      clientId,
+      method: rpcRequest.method,
+      tier: rpcRequest.tier,
+      summary: rpcRequest.method,
+      status: "running",
+      startedAt,
+    });
+
+    let response: RpcResponse;
+    try {
+      const result = await this.adapter.execute(rpcRequest.method, rpcRequest.params ?? {}, {
+        requestId,
+        clientId,
+        tier: rpcRequest.tier,
+      });
+      response = {
+        jsonrpc: "2.0",
+        id: rpcRequest.id,
+        result: result === undefined ? null : result,
+      };
+      // Verify serializability before emitting success status.
+      JSON.stringify(response);
+      this.emitActionLog({
+        id: requestId,
+        app: this.app,
+        clientId,
+        method: rpcRequest.method,
+        tier: rpcRequest.tier,
+        summary: rpcRequest.method,
+        status: "success",
+        startedAt,
+        durationMs: Math.max(0, this.now() - startedAt),
+      });
+    } catch (err) {
+      const rpcError =
+        err instanceof PulseError
+          ? err.toRpcError()
+          : {
+              code: "ERR_HOST_EXECUTION" as const,
+              message:
+                err instanceof Error && err.message.length > 0
+                  ? err.message
+                  : "Host execution failed",
+            };
+      response = {
+        jsonrpc: "2.0",
+        id: rpcRequest.id,
+        error: rpcError,
+      };
+      this.emitActionLog({
+        id: requestId,
+        app: this.app,
+        clientId,
+        method: rpcRequest.method,
+        tier: rpcRequest.tier,
+        summary: rpcRequest.method,
+        status: "error",
+        startedAt,
+        durationMs: Math.max(0, this.now() - startedAt),
+        errorCode: rpcError.code,
+        errorMessage: rpcError.message,
+      });
+    }
+
+    await this.sendEncryptedResponse(ws, clientId, observedEpoch, response);
   }
 
   async start(): Promise<{ port: number }> {
@@ -556,6 +822,7 @@ export class PulsePanelServer {
       this.revokedSockets.add(ws);
     }
     this.socketsByClient.delete(clientId);
+    this.cancelPendingApprovals((entry) => entry.clientId === clientId);
 
     await this.secretStore.revokeAgentSecret(this.app, clientId);
     await Promise.all(targets.map((ws) => this.closeAsRevoked(ws, "Client revoked")));
@@ -563,6 +830,7 @@ export class PulsePanelServer {
 
   async stop(): Promise<void> {
     this.stopped = true;
+    this.cancelPendingApprovals(() => true);
     const sockets = [...this.activeSockets];
     this.activeSockets.clear();
     this.socketsByClient.clear();
