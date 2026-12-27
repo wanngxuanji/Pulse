@@ -1,5 +1,12 @@
-import { useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { PluginCatalogViewProps } from "../types.js";
+
+function formatActionError(error: unknown): string {
+  if (error instanceof Error && error.message.trim().length > 0) {
+    return error.message;
+  }
+  return "Action failed.";
+}
 
 export function PluginCatalogView({
   effects,
@@ -9,7 +16,27 @@ export function PluginCatalogView({
 }: PluginCatalogViewProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [thirdPartyOnly, setThirdPartyOnly] = useState(false);
+  const [scanError, setScanError] = useState<string | null>(null);
+  const isMountedRef = useRef(true);
   const toggleId = useId();
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  function handleRescan() {
+    setScanError(null);
+    void Promise.resolve()
+      .then(() => onRescanEffects())
+      .catch((error: unknown) => {
+        if (isMountedRef.current) {
+          setScanError(`Rescan failed: ${formatActionError(error)}`);
+        }
+      });
+  }
 
   const filteredEffects = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -43,9 +70,7 @@ export function PluginCatalogView({
             type="button"
             className="pulse-btn pulse-btn--sm"
             disabled={isScanningEffects}
-            onClick={() => {
-              void onRescanEffects();
-            }}
+            onClick={handleRescan}
           >
             {isScanningEffects ? "Scanning..." : "Rescan"}
           </button>
@@ -69,6 +94,12 @@ export function PluginCatalogView({
       {capabilities && !capabilities.canEnumerateInstalledEffects ? (
         <div className="pulse-notice" role="status">
           This host adapter does not support automatic effect enumeration.
+        </div>
+      ) : null}
+
+      {scanError ? (
+        <div className="pulse-error-box" role="alert">
+          {scanError}
         </div>
       ) : null}
 

@@ -42,6 +42,50 @@ function useCountdownMs(targetTimestamp: number | null | undefined): number {
   return Math.max(0, targetTimestamp - Date.now());
 }
 
+function formatActionError(error: unknown): string {
+  if (error instanceof Error && error.message.trim().length > 0) {
+    return error.message;
+  }
+  return "Action failed.";
+}
+
+function copyWithExecCommand(text: string): boolean {
+  if (typeof document === "undefined" || typeof document.execCommand !== "function") {
+    return false;
+  }
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.top = "-9999px";
+  textarea.style.left = "-9999px";
+  textarea.style.opacity = "0";
+  document.body.appendChild(textarea);
+  try {
+    textarea.select();
+    textarea.setSelectionRange(0, text.length);
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  } finally {
+    textarea.remove();
+  }
+}
+
+async function copyTextWithFallback(text: string): Promise<boolean> {
+  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to execCommand for CEP file:// webviews.
+    }
+  }
+  return copyWithExecCommand(text);
+}
+
+type CopyStatus = "idle" | "copied" | "failed";
+
 export function SecuritySettingsView({
   connectedClients,
   pairedClients,
@@ -56,44 +100,86 @@ export function SecuritySettingsView({
   onToggleAllowDestructive,
 }: SecuritySettingsViewProps) {
   const [clientIdInput, setClientIdInput] = useState("claude-code");
-  const [copiedKey, setCopiedKey] = useState(false);
+  const [copyState, setCopyState] = useState<{ key: string | null; status: CopyStatus }>({
+    key: null,
+    status: "idle",
+  });
+  const [securityError, setSecurityError] = useState<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const isMountedRef = useRef(true);
 
   const confirmId = useId();
   const destructiveId = useId();
   const clientInputId = useId();
 
+  const activePairingKey = activePairing?.pairingKey ?? null;
   const pairingRemainingMs = useCountdownMs(activePairing?.expiresAt);
   const approveAllRemainingMs = useCountdownMs(approveAllUntil);
+  const copyStatus: CopyStatus = copyState.key === activePairingKey ? copyState.status : "idle";
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
       }
     };
   }, []);
 
+  useEffect(() => {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+  }, [activePairingKey]);
+
   const trimmedClientId = clientIdInput.trim();
   const connectedSet = new Set(connectedClients);
 
-  async function handleCopyKey(pairingKey: string) {
-    if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+  function handleStartPairingClick() {
+    if (trimmedClientId.length === 0) {
       return;
     }
-    try {
-      await navigator.clipboard.writeText(pairingKey);
-      setCopiedKey(true);
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
-      copyTimerRef.current = window.setTimeout(() => {
-        setCopiedKey(false);
-        copyTimerRef.current = null;
-      }, 1500);
-    } catch {
-      setCopiedKey(false);
+    setSecurityError(null);
+    void Promise.resolve()
+      .then(() => onStartPairing(trimmedClientId))
+      .catch((error: unknown) => {
+        if (isMountedRef.current) {
+          setSecurityError(`Pairing failed: ${formatActionError(error)}`);
+        }
+      });
+  }
+
+  function handleRevokeClick(clientId: string) {
+    setSecurityError(null);
+    void Promise.resolve()
+      .then(() => onRevokeClient(clientId))
+      .catch((error: unknown) => {
+        if (isMountedRef.current) {
+          setSecurityError(`Revoke failed: ${formatActionError(error)}`);
+        }
+      });
+  }
+
+  async function handleCopyKey(pairingKey: string) {
+    const ok = await copyTextWithFallback(pairingKey);
+    if (!isMountedRef.current) {
+      return;
     }
+    setCopyState({ key: pairingKey, status: ok ? "copied" : "failed" });
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      if (isMountedRef.current) {
+        setCopyState((prev) =>
+          prev.key === pairingKey ? { key: pairingKey, status: "idle" } : prev,
+        );
+      }
+      copyTimerRef.current = null;
+    }, 1500);
   }
 
   return (
@@ -140,7 +226,7 @@ export function SecuritySettingsView({
         </label>
 
         {approveAllRemainingMs > 0 ? (
-          <div className="pulse-notice" role="status">
+          <div className="pulse-notice" aria-live="off">
             Approve All window active ({formatTtl(approveAllRemainingMs)}).
           </div>
         ) : null}
@@ -163,9 +249,7 @@ export function SecuritySettingsView({
             type="button"
             className="pulse-btn pulse-btn--primary"
             disabled={trimmedClientId.length === 0}
-            onClick={() => {
-              void onStartPairing(trimmedClientId);
-            }}
+            onClick={handleStartPairingClick}
           >
             Start Pairing
           </button>
@@ -185,14 +269,21 @@ export function SecuritySettingsView({
           ))}
         </div>
 
+        {securityError ? (
+          <div className="pulse-error-box" role="alert">
+            {securityError}
+          </div>
+        ) : null}
+
         {activePairing ? (
-          <div className="pulse-pairing-box" role="status" aria-live="polite">
+          <div className="pulse-pairing-box" aria-live="off">
             <div className="pulse-pairing-header">
               <span className="pulse-mono">{activePairing.clientId}</span>
               <span
                 className={`pulse-badge ${
                   pairingRemainingMs > 0 ? "pulse-badge--warning" : "pulse-badge--danger"
                 }`}
+                role={pairingRemainingMs <= 0 ? "status" : undefined}
               >
                 {formatTtl(pairingRemainingMs)}
               </span>
@@ -211,9 +302,24 @@ export function SecuritySettingsView({
                   void handleCopyKey(activePairing.pairingKey);
                 }}
               >
-                {copiedKey ? "Copied" : "Copy"}
+                {copyStatus === "copied"
+                  ? "Copied"
+                  : copyStatus === "failed"
+                    ? "Copy failed"
+                    : "Copy"}
               </button>
             </div>
+
+            {copyStatus === "copied" ? (
+              <span className="pulse-summary-line" role="status">
+                Pairing key copied.
+              </span>
+            ) : null}
+            {copyStatus === "failed" ? (
+              <span className="pulse-error-box" role="status">
+                Copy failed — select the key and copy manually.
+              </span>
+            ) : null}
           </div>
         ) : null}
       </div>
@@ -243,9 +349,7 @@ export function SecuritySettingsView({
                     type="button"
                     className="pulse-btn pulse-btn--sm pulse-btn--danger"
                     aria-label={`Revoke ${clientId}`}
-                    onClick={() => {
-                      void onRevokeClient(clientId);
-                    }}
+                    onClick={() => handleRevokeClick(clientId)}
                   >
                     Revoke
                   </button>

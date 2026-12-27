@@ -1,5 +1,5 @@
-import { useMemo, useState } from "react";
-import type { ActionLogStatus } from "@pulse/protocol";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { ActionLogEntry, ActionLogStatus } from "@pulse/protocol";
 import type { ActionLogViewProps } from "../types.js";
 
 type StatusFilter = "all" | ActionLogStatus;
@@ -38,10 +38,26 @@ function formatStartedAt(startedAt: number): string {
   });
 }
 
+function formatActionError(error: unknown): string {
+  if (error instanceof Error && error.message.trim().length > 0) {
+    return error.message;
+  }
+  return "Action failed.";
+}
+
 export function ActionLogView({ entries, onUndoAction, onExportLogs }: ActionLogViewProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+  const [actionError, setActionError] = useState<string | null>(null);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const chronologicalEntries = useMemo(
     () => [...entries].sort((a, b) => a.startedAt - b.startedAt),
@@ -72,6 +88,20 @@ export function ActionLogView({ entries, onUndoAction, onExportLogs }: ActionLog
 
   function toggleExpanded(id: string) {
     setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  }
+
+  function handleUndoClick(entry: ActionLogEntry) {
+    if (!onUndoAction) {
+      return;
+    }
+    setActionError(null);
+    void Promise.resolve()
+      .then(() => onUndoAction(entry))
+      .catch((error: unknown) => {
+        if (isMountedRef.current) {
+          setActionError(`Undo failed: ${formatActionError(error)}`);
+        }
+      });
   }
 
   return (
@@ -111,6 +141,12 @@ export function ActionLogView({ entries, onUndoAction, onExportLogs }: ActionLog
       <div className="pulse-summary-line">
         Showing {filteredEntries.length} of {entries.length} actions
       </div>
+
+      {actionError ? (
+        <div className="pulse-error-box" role="alert">
+          {actionError}
+        </div>
+      ) : null}
 
       {filteredEntries.length === 0 ? (
         <div className="pulse-empty">
@@ -172,14 +208,12 @@ export function ActionLogView({ entries, onUndoAction, onExportLogs }: ActionLog
                       </div>
                     ) : null}
 
-                    {onUndoAction && entry.status === "success" ? (
+                    {onUndoAction && entry.status === "success" && entry.tier !== "read" ? (
                       <div>
                         <button
                           type="button"
                           className="pulse-btn pulse-btn--sm"
-                          onClick={() => {
-                            void onUndoAction(entry);
-                          }}
+                          onClick={() => handleUndoClick(entry)}
                         >
                           Undo
                         </button>

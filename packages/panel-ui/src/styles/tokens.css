@@ -391,6 +391,9 @@
 
 .pulse-input:focus {
   border-color: var(--pulse-accent-start);
+}
+
+.pulse-input:focus:not(:focus-visible) {
   outline: none;
 }
 

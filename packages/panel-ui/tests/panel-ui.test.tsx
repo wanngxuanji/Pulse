@@ -18,9 +18,22 @@ import {
   type PulsePanelProps,
 } from "../src/index.js";
 
+const originalClipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+const originalExecCommandDescriptor = Object.getOwnPropertyDescriptor(document, "execCommand");
+
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  if (originalClipboardDescriptor) {
+    Object.defineProperty(navigator, "clipboard", originalClipboardDescriptor);
+  } else {
+    Reflect.deleteProperty(navigator, "clipboard");
+  }
+  if (originalExecCommandDescriptor) {
+    Object.defineProperty(document, "execCommand", originalExecCommandDescriptor);
+  } else {
+    Reflect.deleteProperty(document, "execCommand");
+  }
 });
 
 const sampleCapabilities: HostCapabilities = {
@@ -275,6 +288,30 @@ describe("PanelShell approval banner", () => {
 
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
   });
+
+  it("renders Approve All countdown pill without live-region status role", () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date("2026-12-27T12:00:00.000Z"));
+
+    render(
+      <PanelShell
+        app="after-effects"
+        connectionState="connected"
+        connectedClients={[]}
+        activeTab="activity"
+        onTabChange={vi.fn()}
+        pendingApproval={null}
+        approveAllUntil={Date.now() + 90_000}
+        onResolveApproval={vi.fn()}
+      >
+        <div>Content</div>
+      </PanelShell>,
+    );
+
+    const pill = screen.getByText(/approve all active/i);
+    expect(pill).not.toHaveAttribute("role", "status");
+    expect(pill).toHaveAttribute("aria-live", "off");
+  });
 });
 
 describe("ActionLogView", () => {
@@ -345,6 +382,41 @@ describe("ActionLogView", () => {
     await user.click(screen.getByRole("button", { name: /export logs/i }));
     expect(onExportLogs).toHaveBeenCalledTimes(1);
   });
+
+  it("gates Undo button to non-read successful entries only", async () => {
+    const user = userEvent.setup();
+    const readSuccessEntry: ActionLogEntry = {
+      id: "log-read-ok",
+      app: "after-effects",
+      clientId: "claude-code",
+      method: "ae.health_check",
+      tier: "read",
+      summary: "Host is healthy",
+      status: "success",
+      startedAt: 1_735_300_020_000,
+      durationMs: 5,
+    };
+
+    render(<ActionLogView entries={[sampleLogs[0]!, readSuccessEntry]} onUndoAction={vi.fn()} />);
+
+    await user.click(screen.getByRole("button", { name: /ae\.health_check/i }));
+    expect(screen.queryByRole("button", { name: /^undo$/i })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /ae\.create_comp/i }));
+    expect(screen.getAllByRole("button", { name: /^undo$/i })).toHaveLength(1);
+  });
+
+  it("surfaces inline error when onUndoAction rejects without unhandled rejection", async () => {
+    const user = userEvent.setup();
+    const onUndoAction = vi.fn().mockRejectedValue(new Error("Undo stack empty"));
+
+    render(<ActionLogView entries={[sampleLogs[0]!]} onUndoAction={onUndoAction} />);
+
+    await user.click(screen.getByRole("button", { name: /ae\.create_comp/i }));
+    await user.click(screen.getByRole("button", { name: /^undo$/i }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Undo failed: Undo stack empty");
+  });
 });
 
 describe("PluginCatalogView", () => {
@@ -382,6 +454,36 @@ describe("PluginCatalogView", () => {
 
     await user.click(screen.getByRole("button", { name: /rescan/i }));
     expect(onRescanEffects).toHaveBeenCalledTimes(1);
+  });
+
+  it("disables Rescan while scanning, shows capability notice, and surfaces rescan errors", async () => {
+    const user = userEvent.setup();
+    const onRescanEffects = vi.fn().mockRejectedValue(new Error("Host offline"));
+
+    const { rerender } = render(
+      <PluginCatalogView
+        effects={sampleEffects}
+        capabilities={{ ...sampleCapabilities, canEnumerateInstalledEffects: false }}
+        isScanningEffects={true}
+        onRescanEffects={onRescanEffects}
+      />,
+    );
+
+    expect(screen.getByText(/does not support automatic effect enumeration/i)).toBeInTheDocument();
+    const scanningButton = screen.getByRole("button", { name: /scanning\.\.\./i });
+    expect(scanningButton).toBeDisabled();
+
+    rerender(
+      <PluginCatalogView
+        effects={sampleEffects}
+        capabilities={sampleCapabilities}
+        isScanningEffects={false}
+        onRescanEffects={onRescanEffects}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: /rescan/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Rescan failed: Host offline");
   });
 });
 
@@ -464,5 +566,215 @@ describe("SecuritySettingsView", () => {
 
     await user.click(destructiveSwitch);
     expect(onToggleAllowDestructive).toHaveBeenCalledWith(true);
+  });
+
+  it("falls back to execCommand copy when navigator.clipboard is unavailable or rejects", async () => {
+    const user = userEvent.setup();
+    const execCommand = vi.fn().mockReturnValue(true);
+    Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+    Object.defineProperty(document, "execCommand", { value: execCommand, configurable: true });
+
+    const pairing: ActivePairingDisplay = {
+      clientId: "claude-code",
+      pin: "123456",
+      pairingKey: "pk_cep_fallback_1",
+      expiresAt: Date.now() + 60_000,
+    };
+
+    const { rerender } = render(
+      <SecuritySettingsView
+        connectedClients={[]}
+        pairedClients={[]}
+        capabilities={sampleCapabilities}
+        confirmMutations={true}
+        allowDestructive={false}
+        activePairing={pairing}
+        onStartPairing={vi.fn()}
+        onRevokeClient={vi.fn()}
+        onToggleConfirmMutations={vi.fn()}
+        onToggleAllowDestructive={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Copy" }));
+    expect(execCommand).toHaveBeenCalledWith("copy");
+    expect(screen.getByRole("button", { name: "Copied" })).toBeInTheDocument();
+    expect(document.querySelectorAll("textarea")).toHaveLength(0);
+
+    // Changing pairing key resets copy feedback immediately
+    rerender(
+      <SecuritySettingsView
+        connectedClients={[]}
+        pairedClients={[]}
+        capabilities={sampleCapabilities}
+        confirmMutations={true}
+        allowDestructive={false}
+        activePairing={{ ...pairing, pairingKey: "pk_cep_fallback_2" }}
+        onStartPairing={vi.fn()}
+        onRevokeClient={vi.fn()}
+        onToggleConfirmMutations={vi.fn()}
+        onToggleAllowDestructive={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Copy" })).toBeInTheDocument();
+
+    // When writeText rejects, fallback still runs
+    const writeText = vi.fn().mockRejectedValue(new Error("Denied on file://"));
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    execCommand.mockClear();
+
+    await user.click(screen.getByRole("button", { name: "Copy" }));
+    expect(writeText).toHaveBeenCalledWith("pk_cep_fallback_2");
+    expect(execCommand).toHaveBeenCalledWith("copy");
+    expect(screen.getByRole("button", { name: "Copied" })).toBeInTheDocument();
+  });
+
+  it("shows Copy failed feedback when both clipboard API and execCommand fail", async () => {
+    const user = userEvent.setup();
+    Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+    Object.defineProperty(document, "execCommand", {
+      value: vi.fn().mockReturnValue(false),
+      configurable: true,
+    });
+
+    render(
+      <SecuritySettingsView
+        connectedClients={[]}
+        pairedClients={[]}
+        capabilities={sampleCapabilities}
+        confirmMutations={true}
+        allowDestructive={false}
+        activePairing={{
+          clientId: "claude-code",
+          pin: "654321",
+          pairingKey: "pk_fail_key",
+          expiresAt: Date.now() + 60_000,
+        }}
+        onStartPairing={vi.fn()}
+        onRevokeClient={vi.fn()}
+        onToggleConfirmMutations={vi.fn()}
+        onToggleAllowDestructive={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Copy" }));
+    expect(screen.getByRole("status")).toHaveTextContent(/copy failed/i);
+    expect(screen.getByRole("button", { name: "Copy failed" })).toBeInTheDocument();
+  });
+
+  it("guards against scheduling timers or state updates if unmounted mid-copy", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    let resolveCopy!: () => void;
+    const writeText = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveCopy = resolve;
+        }),
+    );
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const { unmount } = render(
+      <SecuritySettingsView
+        connectedClients={[]}
+        pairedClients={[]}
+        capabilities={sampleCapabilities}
+        confirmMutations={true}
+        allowDestructive={false}
+        activePairing={{
+          clientId: "claude-code",
+          pin: "112233",
+          pairingKey: "pk_unmount_race",
+          expiresAt: Date.now() + 60_000,
+        }}
+        onStartPairing={vi.fn()}
+        onRevokeClient={vi.fn()}
+        onToggleConfirmMutations={vi.fn()}
+        onToggleAllowDestructive={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Copy" }));
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
+
+    await act(async () => {
+      resolveCopy();
+      await Promise.resolve();
+    });
+
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("transitions active pairing to Expired with status role without spamming ticking live regions", () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date("2026-12-27T12:00:00.000Z"));
+
+    render(
+      <SecuritySettingsView
+        connectedClients={[]}
+        pairedClients={[]}
+        capabilities={sampleCapabilities}
+        confirmMutations={true}
+        allowDestructive={false}
+        approveAllUntil={Date.now() + 60_000}
+        activePairing={{
+          clientId: "claude-code",
+          pin: "998877",
+          pairingKey: "pk_expiring_key",
+          expiresAt: Date.now() + 3_000,
+        }}
+        onStartPairing={vi.fn()}
+        onRevokeClient={vi.fn()}
+        onToggleConfirmMutations={vi.fn()}
+        onToggleAllowDestructive={vi.fn()}
+      />,
+    );
+
+    const countdownBadge = screen.getByText(/expires in 3s/i);
+    expect(countdownBadge).not.toHaveAttribute("role", "status");
+    expect(screen.getByText(/approve all window active/i)).toHaveAttribute("aria-live", "off");
+
+    act(() => {
+      vi.advanceTimersByTime(4_000);
+    });
+
+    const expiredBadge = screen.getByText("Expired");
+    expect(expiredBadge).toHaveAttribute("role", "status");
+  });
+
+  it("surfaces inline errors when onStartPairing or onRevokeClient rejects", async () => {
+    const user = userEvent.setup();
+    const onStartPairing = vi.fn().mockRejectedValue(new Error("Bridge locked"));
+    const onRevokeClient = vi.fn().mockRejectedValue(new Error("Keystore unavailable"));
+
+    render(
+      <SecuritySettingsView
+        connectedClients={[]}
+        pairedClients={["codex"]}
+        capabilities={sampleCapabilities}
+        confirmMutations={true}
+        allowDestructive={false}
+        activePairing={null}
+        onStartPairing={onStartPairing}
+        onRevokeClient={onRevokeClient}
+        onToggleConfirmMutations={vi.fn()}
+        onToggleAllowDestructive={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: /start pairing/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Pairing failed: Bridge locked");
+
+    await user.click(screen.getByRole("button", { name: /revoke codex/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Revoke failed: Keystore unavailable",
+    );
   });
 });

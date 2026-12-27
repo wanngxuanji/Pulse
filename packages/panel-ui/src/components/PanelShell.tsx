@@ -172,7 +172,7 @@ export function PanelShell({
         </div>
 
         {approveAllRemainingMs > 0 ? (
-          <div className="pulse-approve-all-pill" role="status" aria-live="polite">
+          <div className="pulse-approve-all-pill" aria-live="off">
             Approve All active · {formatCountdown(approveAllRemainingMs)}
           </div>
         ) : null}
