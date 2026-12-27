@@ -387,6 +387,168 @@ describe("ExtendScript ES3 host bundle", () => {
     expect(undoOk.data.undone).toBe(true);
     expect(undoEvents).toEqual(["begin:Pulse: ae.apply_effect", "end", "cmd:16"]);
   });
+
+  it("uses AE temporal ease dimensions for OneD, TwoD, ThreeD, spatial, and COLOR properties", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const PropertyValueType = {
+      NO_VALUE: 6412,
+      ThreeD_SPATIAL: 6413,
+      ThreeD: 6414,
+      TwoD_SPATIAL: 6415,
+      TwoD: 6416,
+      OneD: 6417,
+      COLOR: 6418,
+      CUSTOM_VALUE: 6419,
+      MARKER: 6420,
+      LAYER_INDEX: 6421,
+      MASK_INDEX: 6422,
+      SHAPE: 6423,
+      TEXT_DOCUMENT: 6424,
+    };
+
+    const recorded: Array<{ propName: string; inLen: number; outLen: number }> = [];
+    const makeProp = (
+      propName: string,
+      valueType: number,
+      queriedEaseLength?: number,
+    ): Record<string, unknown> => ({
+      name: propName,
+      matchName: propName,
+      propertyIndex: 1,
+      propertyType: 6212,
+      propertyValueType: valueType,
+      numKeys: 0,
+      expressionEnabled: false,
+      expression: "",
+      setValue: () => undefined,
+      setValueAtTime: () => undefined,
+      nearestKeyIndex: () => 1,
+      keyInTemporalEase:
+        queriedEaseLength === undefined
+          ? undefined
+          : () => Array.from({ length: queriedEaseLength }, () => ({ speed: 0, influence: 33.33 })),
+      keyOutTemporalEase:
+        queriedEaseLength === undefined
+          ? undefined
+          : () => Array.from({ length: queriedEaseLength }, () => ({ speed: 0, influence: 33.33 })),
+      setTemporalEaseAtKey: (_idx: number, inEase: unknown[], outEase: unknown[]) => {
+        recorded.push({ propName, inLen: inEase.length, outLen: outEase.length });
+      },
+    });
+
+    const props: Record<string, Record<string, unknown>> = {
+      OneD: makeProp("OneD", PropertyValueType.OneD),
+      TwoD: makeProp("TwoD", PropertyValueType.TwoD),
+      ThreeD: makeProp("ThreeD", PropertyValueType.ThreeD),
+      TwoD_SPATIAL: makeProp("TwoD_SPATIAL", PropertyValueType.TwoD_SPATIAL),
+      ThreeD_SPATIAL: makeProp("ThreeD_SPATIAL", PropertyValueType.ThreeD_SPATIAL),
+      COLOR: makeProp("COLOR", PropertyValueType.COLOR),
+      COLOR_RUNTIME_1: makeProp("COLOR_RUNTIME_1", PropertyValueType.COLOR, 1),
+      CUSTOM_RUNTIME_2: makeProp("CUSTOM_RUNTIME_2", PropertyValueType.CUSTOM_VALUE, 2),
+    };
+
+    const comp = {
+      id: 1,
+      name: "Main",
+      width: 1920,
+      height: 1080,
+      frameRate: 30,
+      duration: 10,
+      pixelAspect: 1,
+      time: 0,
+      numLayers: 1,
+      selectedLayers: [] as unknown[],
+      resolutionFactor: [1, 1] as [number, number],
+      layer: () => ({
+        index: 1,
+        name: "Layer 1",
+        property: (name: string) => props[name] ?? null,
+      }),
+    };
+    function CompItem() {}
+    Object.setPrototypeOf(comp, CompItem.prototype);
+
+    const vmCtx = vm.createContext({
+      $: { global: {} },
+      app: {
+        version: "25.1.0",
+        effects: [],
+        beginUndoGroup: () => undefined,
+        endUndoGroup: () => undefined,
+        executeCommand: () => undefined,
+        project: {
+          file: null,
+          numItems: 1,
+          activeItem: comp,
+          item: () => comp,
+        },
+      },
+      CompItem,
+      TextLayer: function TextLayer() {},
+      ShapeLayer: function ShapeLayer() {},
+      AVLayer: function AVLayer() {},
+      CameraLayer: function CameraLayer() {},
+      LightLayer: function LightLayer() {},
+      PropertyType: { PROPERTY: 6212, INDEXED_GROUP: 6213, NAMED_GROUP: 6214 },
+      PropertyValueType,
+      File: function File(this: { fsName: string }, p: string) {
+        this.fsName = p;
+      },
+      KeyframeEase: function KeyframeEase(
+        this: { speed: number; influence: number },
+        speed: number,
+        influence: number,
+      ) {
+        this.speed = speed;
+        this.influence = influence;
+      },
+    });
+    vm.runInContext(bundle, vmCtx);
+    const dispatch = vmCtx.__pulseAeDispatch as (payload: string) => string;
+
+    const testCases: Array<{ name: string; value: unknown; expectedLen: number }> = [
+      { name: "OneD", value: 50, expectedLen: 1 },
+      { name: "TwoD", value: [100, 100], expectedLen: 2 },
+      { name: "ThreeD", value: [100, 100, 100], expectedLen: 3 },
+      { name: "TwoD_SPATIAL", value: [960, 540], expectedLen: 1 },
+      { name: "ThreeD_SPATIAL", value: [960, 540, 0], expectedLen: 1 },
+      { name: "COLOR", value: [1, 0, 0, 1], expectedLen: 1 },
+      { name: "COLOR_RUNTIME_1", value: [0, 1, 0, 1], expectedLen: 1 },
+      { name: "CUSTOM_RUNTIME_2", value: [1, 2], expectedLen: 2 },
+    ];
+
+    for (const tc of testCases) {
+      const res = JSON.parse(
+        dispatch(
+          JSON.stringify({
+            method: AE_METHODS.SET_PROPERTY,
+            params: {
+              layerIndex: 1,
+              propertyPath: [tc.name],
+              keyframes: [
+                {
+                  time: 0,
+                  value: tc.value,
+                  easeIn: { speed: 0, influence: 60 },
+                  easeOut: { speed: 0, influence: 60 },
+                },
+              ],
+            },
+          }),
+        ),
+      ) as { ok: boolean; data: { applied: { keyframesSet: number } } };
+      expect(res.ok, tc.name).toBe(true);
+      expect(res.data.applied.keyframesSet).toBe(1);
+    }
+
+    expect(recorded).toEqual(
+      testCases.map((tc) => ({
+        propName: tc.name,
+        inLen: tc.expectedLen,
+        outLen: tc.expectedLen,
+      })),
+    );
+  });
 });
 
 describe("AeCepHostAdapter", () => {
@@ -637,7 +799,10 @@ describe("AeCepHostAdapter", () => {
 
   it("captures frame into unique temp PNG, returns base64 result, and always unlinks temp file on success and error", async () => {
     const tempDir = await makeTempDir();
-    const fakePng = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]);
+    const fakePng = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e,
+      0x44, 0xae, 0x42, 0x60, 0x82,
+    ]);
     let successTempPath = "";
 
     const successAdapter = new AeCepHostAdapter({
@@ -703,5 +868,146 @@ describe("AeCepHostAdapter", () => {
       (err: unknown) => err instanceof PulseError && err.code === "ERR_HOST_EXECUTION",
     );
     await expect(fs.access(errorTempPath)).rejects.toThrow();
+  });
+
+  it("never calls evalScript or creates tempDir when AbortSignal is pre-aborted", async () => {
+    const parentDir = await makeTempDir();
+    const nestedTempDir = path.join(parentDir, "should-not-exist");
+    const evalScript = vi.fn(async () => "{}");
+    const controller = new AbortController();
+    controller.abort();
+    const abortedCtx: ExecutionContext = { ...defaultCtx, signal: controller.signal };
+
+    const adapter = new AeCepHostAdapter({ evalScript, tempDir: nestedTempDir });
+
+    await expect(adapter.execute(AE_METHODS.GET_PROJECT_STATE, {}, abortedCtx)).rejects.toSatisfy(
+      (err: unknown) => err instanceof PulseError && err.code === "ERR_TIMEOUT",
+    );
+    await expect(
+      adapter.execute(AE_METHODS.CAPTURE_FRAME, { scale: 0.5 }, abortedCtx),
+    ).rejects.toSatisfy((err: unknown) => err instanceof PulseError && err.code === "ERR_TIMEOUT");
+
+    expect(evalScript).not.toHaveBeenCalled();
+    await expect(fs.access(nestedTempDir)).rejects.toThrow();
+  });
+
+  it("rejects jpeg format, waits for async PNG flush with IEND trailer, and cleans up on empty/missing PNG", async () => {
+    const tempDir = await makeTempDir();
+    const validPng = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e,
+      0x44, 0xae, 0x42, 0x60, 0x82,
+    ]);
+    const pngHeaderOnly = validPng.subarray(0, 8);
+
+    // 1. Reject jpeg before calling evalScript
+    const jpegEval = vi.fn(async () => "{}");
+    const jpegAdapter = new AeCepHostAdapter({ evalScript: jpegEval, tempDir });
+    await expect(
+      jpegAdapter.execute(AE_METHODS.CAPTURE_FRAME, { format: "jpeg" }, defaultCtx),
+    ).rejects.toSatisfy(
+      (err: unknown) => err instanceof PulseError && err.code === "ERR_INVALID_PARAMS",
+    );
+    expect(jpegEval).not.toHaveBeenCalled();
+
+    // 2. Async flush: header written after 40ms, full PNG with IEND written after 75ms
+    let asyncTempPath = "";
+    const pendingWrites: Array<ReturnType<typeof setTimeout>> = [];
+    const asyncAdapter = new AeCepHostAdapter({
+      tempDir,
+      captureTimeoutMs: 1000,
+      evalScript: async (script) => {
+        const argLiteral = script.slice("__pulseAeDispatch(".length, -1);
+        const payload = JSON.parse(vm.runInNewContext(argLiteral) as string) as {
+          params: { outputPath: string };
+        };
+        asyncTempPath = payload.params.outputPath;
+        pendingWrites.push(
+          setTimeout(() => {
+            void fs.writeFile(asyncTempPath, pngHeaderOnly).catch(() => undefined);
+          }, 40),
+        );
+        pendingWrites.push(
+          setTimeout(() => {
+            void fs.writeFile(asyncTempPath, validPng).catch(() => undefined);
+          }, 75),
+        );
+        return JSON.stringify({
+          ok: true,
+          data: { width: 960, height: 540, time: 0, compName: "Main" },
+        });
+      },
+    });
+
+    try {
+      const frame = await asyncAdapter.execute(
+        AE_METHODS.CAPTURE_FRAME,
+        { scale: 0.5 },
+        defaultCtx,
+      );
+      expect(frame).toEqual({
+        mimeType: "image/png",
+        base64: validPng.toString("base64"),
+        width: 960,
+        height: 540,
+        time: 0,
+        compName: "Main",
+        byteLength: validPng.byteLength,
+      });
+    } finally {
+      pendingWrites.forEach((t) => clearTimeout(t));
+    }
+    await expect(fs.access(asyncTempPath)).rejects.toThrow();
+
+    // 3. Empty PNG failure unlinks temp file
+    let emptyTempPath = "";
+    const emptyAdapter = new AeCepHostAdapter({
+      tempDir,
+      captureTimeoutMs: 80,
+      evalScript: async (script) => {
+        const argLiteral = script.slice("__pulseAeDispatch(".length, -1);
+        const payload = JSON.parse(vm.runInNewContext(argLiteral) as string) as {
+          params: { outputPath: string };
+        };
+        emptyTempPath = payload.params.outputPath;
+        await fs.writeFile(emptyTempPath, Buffer.alloc(0));
+        return JSON.stringify({
+          ok: true,
+          data: { width: 960, height: 540, time: 0, compName: "Main" },
+        });
+      },
+    });
+    await expect(
+      emptyAdapter.execute(AE_METHODS.CAPTURE_FRAME, { scale: 0.5 }, defaultCtx),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof PulseError &&
+        err.code === "ERR_HOST_EXECUTION" &&
+        err.message.toLowerCase().includes("empty"),
+    );
+    await expect(fs.access(emptyTempPath)).rejects.toThrow();
+
+    // 4. Missing PNG failure rejects cleanly and leaves no temp file
+    let missingTempPath = "";
+    const missingAdapter = new AeCepHostAdapter({
+      tempDir,
+      captureTimeoutMs: 80,
+      evalScript: async (script) => {
+        const argLiteral = script.slice("__pulseAeDispatch(".length, -1);
+        const payload = JSON.parse(vm.runInNewContext(argLiteral) as string) as {
+          params: { outputPath: string };
+        };
+        missingTempPath = payload.params.outputPath;
+        return JSON.stringify({
+          ok: true,
+          data: { width: 960, height: 540, time: 0, compName: "Main" },
+        });
+      },
+    });
+    await expect(
+      missingAdapter.execute(AE_METHODS.CAPTURE_FRAME, { scale: 0.5 }, defaultCtx),
+    ).rejects.toSatisfy(
+      (err: unknown) => err instanceof PulseError && err.code === "ERR_HOST_EXECUTION",
+    );
+    await expect(fs.access(missingTempPath)).rejects.toThrow();
   });
 });

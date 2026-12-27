@@ -43,9 +43,6 @@ function easeDimensionCount(valueType: number): number {
     if (valueType === PropertyValueType.ThreeD) {
       return 3;
     }
-    if (valueType === PropertyValueType.COLOR) {
-      return 4;
-    }
   }
   return 1;
 }
@@ -221,7 +218,7 @@ export function handleSetProperty(params: Record<string, unknown>): Record<strin
     }
 
     if (isArray(params.keyframes)) {
-      var dims = easeDimensionCount(prop.propertyValueType);
+      var fallbackDims = easeDimensionCount(prop.propertyValueType);
       for (var k = 0; k < params.keyframes.length; k += 1) {
         var kf = params.keyframes[k] as Record<string, unknown> | undefined;
         if (!kf || typeof kf.time !== "number") {
@@ -232,10 +229,22 @@ export function handleSetProperty(params: Record<string, unknown>): Record<strin
         var hasEaseIn = kf.easeIn && typeof kf.easeIn === "object";
         var hasEaseOut = kf.easeOut && typeof kf.easeOut === "object";
         if (hasEaseIn || hasEaseOut) {
+          var existingIn: AeKeyframeEaseInstance[] | null = null;
+          if (typeof prop.keyInTemporalEase === "function") {
+            try {
+              var queriedIn = prop.keyInTemporalEase(keyIndex);
+              if (isArray(queriedIn) && queriedIn.length > 0) {
+                existingIn = queriedIn;
+              }
+            } catch (err) {
+              void err;
+            }
+          }
+          var dims = existingIn ? existingIn.length : fallbackDims;
           var inEase = hasEaseIn
             ? buildEaseArray(kf.easeIn as Record<string, unknown>, dims)
-            : typeof prop.keyInTemporalEase === "function"
-              ? prop.keyInTemporalEase(keyIndex)
+            : existingIn
+              ? existingIn
               : defaultEaseArray(dims);
           var outEase = hasEaseOut
             ? buildEaseArray(kf.easeOut as Record<string, unknown>, dims)

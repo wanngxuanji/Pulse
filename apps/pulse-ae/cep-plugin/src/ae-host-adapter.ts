@@ -42,6 +42,105 @@ export interface AeCepHostAdapterOptions {
 
 const DEFAULT_EVAL_TIMEOUT_MS = 15_000;
 const DEFAULT_CAPTURE_TIMEOUT_MS = 30_000;
+const CAPTURE_POLL_INTERVAL_MS = 25;
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const PNG_IEND_TRAILER = Buffer.from([
+  0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+]);
+
+function hasPngSignature(bytes: Buffer): boolean {
+  return bytes.byteLength >= PNG_SIGNATURE.byteLength && bytes.subarray(0, 8).equals(PNG_SIGNATURE);
+}
+
+function hasPngIendTrailer(bytes: Buffer): boolean {
+  return (
+    bytes.byteLength >= PNG_SIGNATURE.byteLength + PNG_IEND_TRAILER.byteLength &&
+    bytes.subarray(bytes.byteLength - PNG_IEND_TRAILER.byteLength).equals(PNG_IEND_TRAILER)
+  );
+}
+
+function sleepAbortable(ms: number, method: string, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(
+      new PulseError("ERR_TIMEOUT", `After Effects call "${method}" was aborted`),
+    );
+  }
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      reject(new PulseError("ERR_TIMEOUT", `After Effects call "${method}" was aborted`));
+    };
+    const timer = setTimeout(() => {
+      if (signal) {
+        signal.removeEventListener("abort", onAbort);
+      }
+      resolve();
+    }, ms);
+    if (signal) {
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+  });
+}
+
+async function waitForCapturedPng(
+  tempPath: string,
+  deadlineMs: number,
+  signal?: AbortSignal,
+): Promise<Buffer> {
+  let lastState: "missing" | "empty" | "incomplete" = "missing";
+
+  while (true) {
+    if (signal?.aborted) {
+      throw new PulseError(
+        "ERR_TIMEOUT",
+        `After Effects call "${AE_METHODS.CAPTURE_FRAME}" was aborted`,
+      );
+    }
+
+    try {
+      const bytes = await fs.readFile(tempPath);
+      if (bytes.byteLength === 0) {
+        lastState = "empty";
+      } else if (hasPngSignature(bytes) && !hasPngIendTrailer(bytes)) {
+        lastState = "incomplete";
+      } else {
+        return bytes;
+      }
+    } catch (err) {
+      const code =
+        typeof err === "object" && err !== null && "code" in err
+          ? (err as { code?: unknown }).code
+          : undefined;
+      if (code === "ENOENT") {
+        lastState = "missing";
+      } else {
+        throw new PulseError("ERR_HOST_EXECUTION", "Failed to read captured frame PNG", undefined, {
+          cause: err,
+        });
+      }
+    }
+
+    const remainingMs = deadlineMs - Date.now();
+    if (remainingMs <= 0) {
+      if (lastState === "empty") {
+        throw new PulseError("ERR_HOST_EXECUTION", "Captured frame PNG file is empty");
+      }
+      if (lastState === "incomplete") {
+        throw new PulseError(
+          "ERR_HOST_EXECUTION",
+          "Captured frame PNG did not finish flushing before timeout",
+        );
+      }
+      throw new PulseError("ERR_HOST_EXECUTION", "Failed to read captured frame PNG");
+    }
+
+    await sleepAbortable(
+      Math.min(CAPTURE_POLL_INTERVAL_MS, remainingMs),
+      AE_METHODS.CAPTURE_FRAME,
+      signal,
+    );
+  }
+}
 
 const EmptyObjectSchema = z.object({});
 
@@ -330,11 +429,16 @@ export class AeCepHostAdapter implements HostAdapter {
         `Unsupported frame capture format "${params.format}"; only "png" is supported`,
       );
     }
+    if (ctx.signal?.aborted) {
+      throw new PulseError("ERR_TIMEOUT", "Host execution aborted");
+    }
 
+    const deadlineMs = Date.now() + this.captureTimeoutMs;
     await fs.mkdir(this.tempDir, { recursive: true });
     const tempPath = path.join(this.tempDir, `pulse-ae-frame-${Date.now()}-${randomUUID()}.png`);
 
     try {
+      const remainingForEval = Math.max(1, deadlineMs - Date.now());
       const rawData = await this.invokeHost(
         AE_METHODS.CAPTURE_FRAME,
         {
@@ -344,7 +448,7 @@ export class AeCepHostAdapter implements HostAdapter {
           scale: params.scale,
           outputPath: tempPath,
         },
-        this.captureTimeoutMs,
+        remainingForEval,
         ctx.signal,
       );
 
@@ -357,18 +461,7 @@ export class AeCepHostAdapter implements HostAdapter {
         );
       }
 
-      let bytes: Buffer;
-      try {
-        bytes = await fs.readFile(tempPath);
-      } catch (err) {
-        throw new PulseError("ERR_HOST_EXECUTION", "Failed to read captured frame PNG", undefined, {
-          cause: err,
-        });
-      }
-
-      if (bytes.byteLength === 0) {
-        throw new PulseError("ERR_HOST_EXECUTION", "Captured frame PNG file is empty");
-      }
+      const bytes = await waitForCapturedPng(tempPath, deadlineMs, ctx.signal);
 
       const finalResult = {
         mimeType: "image/png" as const,
@@ -399,6 +492,9 @@ export class AeCepHostAdapter implements HostAdapter {
     timeoutMs: number,
     signal?: AbortSignal,
   ): Promise<unknown> {
+    if (signal?.aborted) {
+      throw new PulseError("ERR_TIMEOUT", "Host execution aborted");
+    }
     const payloadJson = JSON.stringify({ method, params });
     const script = `__pulseAeDispatch(${encodeExtendScriptStringLiteral(payloadJson)})`;
     const rawResponse = await raceTimeout(this.evalScript(script), timeoutMs, method, signal);
