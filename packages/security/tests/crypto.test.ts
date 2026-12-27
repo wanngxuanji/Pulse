@@ -415,21 +415,56 @@ describe("@pulse/security crypto core", () => {
       expect(() => guard.checkAndRecord("a", "b:c", nowMs, nowMs)).not.toThrow();
     });
 
-    it("prunes stale entries and evicts oldest entries past maxEntries", () => {
+    it("fails closed with ERR_REPLAY_DETECTED on live saturation without evicting live nonces or blocking other clients", async () => {
       const nowMs = 1_700_000_000_000;
-      const guard = new ReplayGuard({ maxSkewMs: 1_000, maxEntries: 2 });
+      const guard = new ReplayGuard({ maxSkewMs: 10_000, maxEntries: 2 });
 
-      guard.checkAndRecord("c1", "n1", nowMs, nowMs);
-      guard.checkAndRecord("c1", "n2", nowMs, nowMs);
-      // Adding n3 at the same timestamp evicts n1 (oldest).
-      guard.checkAndRecord("c1", "n3", nowMs, nowMs);
+      guard.checkAndRecord("clientA", "n1", nowMs, nowMs);
+      guard.checkAndRecord("clientA", "n2", nowMs, nowMs);
 
-      expect(() => guard.checkAndRecord("c1", "n2", nowMs, nowMs)).toThrowError(PulseError);
-      // n1 was evicted so it can be recorded again within maxSkewMs.
-      expect(() => guard.checkAndRecord("c1", "n1", nowMs, nowMs)).not.toThrow();
+      // (b) Live saturation for clientA fails closed instead of evicting n1/n2.
+      await expectPulseError(
+        () => guard.checkAndRecord("clientA", "n3", nowMs, nowMs),
+        "ERR_REPLAY_DETECTED",
+      );
+      await expectPulseError(
+        () => guard.checkAndRecord("clientA", "n1", nowMs, nowMs),
+        "ERR_REPLAY_DETECTED",
+      );
+      await expectPulseError(
+        () => guard.checkAndRecord("clientA", "n2", nowMs, nowMs),
+        "ERR_REPLAY_DETECTED",
+      );
 
-      // Advance past maxSkewMs so all old entries are pruned.
-      expect(() => guard.checkAndRecord("c1", "n1", nowMs + 1_500, nowMs + 1_500)).not.toThrow();
+      // (c) Saturation by clientA does not block clientB.
+      expect(() => guard.checkAndRecord("clientB", "b1", nowMs, nowMs)).not.toThrow();
+      expect(() => guard.checkAndRecord("clientB", "b2", nowMs, nowMs)).not.toThrow();
+    });
+
+    it("reclaims expired entries when a client reaches maxEntries and during periodic pruning", () => {
+      const nowMs = 1_700_000_000_000;
+      const guard = new ReplayGuard({ maxSkewMs: 10_000, maxEntries: 2 });
+
+      // Record an entry already near expiry (-8s) and a fresh entry (0s).
+      guard.checkAndRecord("clientA", "n1", nowMs - 8_000, nowMs);
+      guard.checkAndRecord("clientA", "n2", nowMs, nowMs);
+
+      // (a) Advance by 2.001s (before 5s prune interval): n1 is expired and reclaimed at capacity.
+      expect(() =>
+        guard.checkAndRecord("clientA", "n3", nowMs + 2_001, nowMs + 2_001),
+      ).not.toThrow();
+      // n2 is still live, so replaying it must still fail.
+      expect(() =>
+        guard.checkAndRecord("clientA", "n2", nowMs + 2_001, nowMs + 2_001),
+      ).toThrowError(PulseError);
+
+      // Advance past maxSkewMs + pruneIntervalMs (10.001s): periodic pruning clears all stale entries.
+      expect(() =>
+        guard.checkAndRecord("clientA", "n2", nowMs + 10_001, nowMs + 10_001),
+      ).not.toThrow();
+      expect(() =>
+        guard.checkAndRecord("clientA", "n3", nowMs + 12_002, nowMs + 12_002),
+      ).not.toThrow();
     });
   });
 });
