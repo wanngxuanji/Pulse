@@ -64,3 +64,6 @@ desktop.ini
 coverage/
 playwright-report/
 test-results/
+
+# Local third-party reference repositories (never committed)
+.ref-repos/
