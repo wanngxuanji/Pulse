@@ -108,10 +108,82 @@ export class PulseAgentClient {
 
     await new Promise<void>((resolve, reject) => {
       let settled = false;
+
+      const onOpen = () => {
+        if (settled) {
+          socket.close();
+          return;
+        }
+        settled = true;
+        socket.removeListener("error", onHandshakeError);
+        socket.removeListener("unexpected-response", onUnexpectedResponse);
+        socket.removeListener("close", onHandshakeClose);
+
+        // Attach runtime handlers synchronously before resolving connect().
+        this.ws = socket;
+        this.messageQueue = Promise.resolve();
+
+        socket.on("message", (data) => {
+          const rawText = rawDataToString(data);
+          let parsedJson: unknown;
+          try {
+            parsedJson = JSON.parse(rawText);
+          } catch {
+            this.messageQueue = this.messageQueue
+              .then(() => {
+                this.rejectAllPending(
+                  new PulseError("ERR_AUTH_INVALID", "Malformed response frame"),
+                );
+              })
+              .catch(() => {});
+            return;
+          }
+
+          const transportErrResult = TransportErrorFrameSchema.safeParse(parsedJson);
+          if (transportErrResult.success) {
+            const { code, message } = transportErrResult.data;
+            this.rejectAllPending(new PulseError(code, message));
+            return;
+          }
+
+          this.messageQueue = this.messageQueue
+            .then(() => this.handleEncryptedMessage(parsedJson))
+            .catch(() => {
+              // Errors reject pending requests inside handleEncryptedMessage.
+            });
+        });
+
+        socket.on("error", () => {
+          // Handled via close event / ERR_HOST_UNREACHABLE.
+        });
+
+        socket.on("close", (code) => {
+          if (this.ws === socket) {
+            this.ws = null;
+          }
+          if (code === 4001) {
+            this.rejectAllPending(
+              new PulseError("ERR_AUTH_REVOKED", "Agent credential is missing or revoked"),
+            );
+            return;
+          }
+          this.rejectAllPending(
+            new PulseError("ERR_HOST_UNREACHABLE", `Disconnected from ${this.app} host`),
+          );
+        });
+
+        resolve();
+      };
+
       const failUnreachable = () => {
         if (!settled) {
           settled = true;
-          socket.removeAllListeners();
+          socket.removeListener("open", onOpen);
+          socket.removeListener("error", onHandshakeError);
+          socket.removeListener("unexpected-response", onUnexpectedResponse);
+          socket.removeListener("close", onHandshakeClose);
+          // Keep a no-op error listener attached before terminate() so teardown errors never go uncaught.
+          socket.on("error", () => {});
           socket.terminate();
           reject(
             new PulseError(
@@ -122,74 +194,17 @@ export class PulseAgentClient {
         }
       };
 
-      socket.once("open", () => {
-        if (settled) {
-          socket.close();
-          return;
-        }
-        settled = true;
-        socket.removeListener("error", failUnreachable);
-        socket.removeListener("unexpected-response", failUnreachable);
-        socket.removeListener("close", failUnreachable);
-        resolve();
-      });
-
-      socket.once("error", failUnreachable);
-      socket.once("unexpected-response", (_req, res) => {
+      const onHandshakeError = () => failUnreachable();
+      const onHandshakeClose = () => failUnreachable();
+      const onUnexpectedResponse = (_req: unknown, res: { resume(): void }) => {
         res.resume();
         failUnreachable();
-      });
-      socket.once("close", failUnreachable);
-    });
+      };
 
-    this.ws = socket;
-    this.messageQueue = Promise.resolve();
-
-    socket.on("message", (data) => {
-      const rawText = rawDataToString(data);
-      let parsedJson: unknown;
-      try {
-        parsedJson = JSON.parse(rawText);
-      } catch {
-        this.messageQueue = this.messageQueue
-          .then(() => {
-            this.rejectAllPending(new PulseError("ERR_AUTH_INVALID", "Malformed response frame"));
-          })
-          .catch(() => {});
-        return;
-      }
-
-      const transportErrResult = TransportErrorFrameSchema.safeParse(parsedJson);
-      if (transportErrResult.success) {
-        const { code, message } = transportErrResult.data;
-        this.rejectAllPending(new PulseError(code, message));
-        return;
-      }
-
-      this.messageQueue = this.messageQueue
-        .then(() => this.handleEncryptedMessage(parsedJson))
-        .catch(() => {
-          // Errors reject pending requests inside handleEncryptedMessage.
-        });
-    });
-
-    socket.on("error", () => {
-      // Handled via close event / ERR_HOST_UNREACHABLE.
-    });
-
-    socket.on("close", (code) => {
-      if (this.ws === socket) {
-        this.ws = null;
-      }
-      if (code === 4001) {
-        this.rejectAllPending(
-          new PulseError("ERR_AUTH_REVOKED", "Agent credential is missing or revoked"),
-        );
-        return;
-      }
-      this.rejectAllPending(
-        new PulseError("ERR_HOST_UNREACHABLE", `Disconnected from ${this.app} host`),
-      );
+      socket.once("open", onOpen);
+      socket.once("error", onHandshakeError);
+      socket.once("unexpected-response", onUnexpectedResponse);
+      socket.once("close", onHandshakeClose);
     });
   }
 

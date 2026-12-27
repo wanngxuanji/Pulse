@@ -8,6 +8,17 @@ import type { SecretStore } from "./types.js";
 
 const CLIENT_ID_REGEX = /^[a-zA-Z0-9._-]+$/;
 const DPAPI_EXTENSION = ".dpapi";
+const DEFAULT_DPAPI_TIMEOUT_MS = 10_000;
+
+function getPowerShellPath(): string {
+  return path.join(
+    process.env.SystemRoot || "C:\\Windows",
+    "System32",
+    "WindowsPowerShell",
+    "v1.0",
+    "powershell.exe",
+  );
+}
 
 const DPAPI_PROTECT_SCRIPT = [
   "$ErrorActionPreference = 'Stop'",
@@ -29,6 +40,7 @@ const DPAPI_UNPROTECT_SCRIPT = [
 
 export interface WindowsDpapiSecretStoreOptions {
   storageDir?: string;
+  timeoutMs?: number;
 }
 
 function getDefaultStorageDir(): string {
@@ -63,7 +75,17 @@ function isEnoent(err: unknown): boolean {
   );
 }
 
-function runWindowsDpapi(mode: "protect" | "unprotect", input: Buffer): Promise<Buffer> {
+function zeroBuffers(chunks: Buffer[]): void {
+  for (const chunk of chunks) {
+    chunk.fill(0);
+  }
+}
+
+function runWindowsDpapi(
+  mode: "protect" | "unprotect",
+  input: Buffer,
+  timeoutMs: number,
+): Promise<Buffer> {
   if (process.platform !== "win32") {
     return Promise.reject(
       new PulseError("ERR_HOST_EXECUTION", "Windows DPAPI is only available on Windows"),
@@ -76,23 +98,38 @@ function runWindowsDpapi(mode: "protect" | "unprotect", input: Buffer): Promise<
     mode === "protect" ? "Failed to protect secret with DPAPI" : "Failed to unprotect DPAPI secret";
 
   return new Promise<Buffer>((resolve, reject) => {
-    const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
-      stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true,
-    });
+    const child = spawn(
+      getPowerShellPath(),
+      ["-NoProfile", "-NonInteractive", "-Command", script],
+      {
+        stdio: ["pipe", "pipe", "pipe"],
+        windowsHide: true,
+      },
+    );
 
     const stdoutChunks: Buffer[] = [];
     let settled = false;
 
-    const fail = () => {
+    const fail = (code: "ERR_HOST_EXECUTION" | "ERR_AUTH_INVALID" | "ERR_TIMEOUT", msg: string) => {
       if (!settled) {
         settled = true;
-        for (const chunk of stdoutChunks) {
-          chunk.fill(0);
-        }
-        reject(new PulseError(failureCode, failureMessage));
+        clearTimeout(timer);
+        zeroBuffers(stdoutChunks);
+        reject(new PulseError(code, msg));
       }
     };
+
+    const timer = setTimeout(() => {
+      if (!settled) {
+        try {
+          child.kill();
+        } catch {
+          // Ignore kill failures on already-exited subprocesses.
+        }
+        fail("ERR_TIMEOUT", "DPAPI subprocess timed out");
+      }
+    }, timeoutMs);
+    timer.unref?.();
 
     child.stdout.on("data", (chunk: Buffer) => {
       stdoutChunks.push(chunk);
@@ -100,36 +137,35 @@ function runWindowsDpapi(mode: "protect" | "unprotect", input: Buffer): Promise<
     // Drain stderr without retaining or surfacing raw PowerShell output.
     child.stderr.on("data", () => {});
     child.stdin.on("error", () => {});
-    child.once("error", fail);
+    child.once("error", () => fail(failureCode, failureMessage));
     child.once("close", (exitCode) => {
       if (settled) {
         return;
       }
+      clearTimeout(timer);
       if (exitCode !== 0) {
-        fail();
+        fail(failureCode, failureMessage);
         return;
       }
       const rawOut = Buffer.concat(stdoutChunks);
       try {
         const b64 = rawOut.toString("utf8").trim();
         if (b64.length === 0) {
-          fail();
+          fail(failureCode, failureMessage);
           return;
         }
         const decoded = Buffer.from(b64, "base64");
         if (decoded.length === 0) {
-          fail();
+          fail(failureCode, failureMessage);
           return;
         }
         settled = true;
         resolve(decoded);
       } catch {
-        fail();
+        fail(failureCode, failureMessage);
       } finally {
         rawOut.fill(0);
-        for (const chunk of stdoutChunks) {
-          chunk.fill(0);
-        }
+        zeroBuffers(stdoutChunks);
       }
     });
 
@@ -141,9 +177,15 @@ function runWindowsDpapi(mode: "protect" | "unprotect", input: Buffer): Promise<
 /** SecretStore backed by Windows CurrentUser DPAPI blobs under `<storageDir>`. */
 export class WindowsDpapiSecretStore implements SecretStore {
   private readonly storageDir: string;
+  private readonly timeoutMs: number;
 
   constructor(opts: WindowsDpapiSecretStoreOptions = {}) {
+    const timeoutMs = opts.timeoutMs ?? DEFAULT_DPAPI_TIMEOUT_MS;
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+      throw new PulseError("ERR_INVALID_PARAMS", "timeoutMs must be a positive finite number");
+    }
     this.storageDir = path.resolve(opts.storageDir ?? getDefaultStorageDir());
+    this.timeoutMs = timeoutMs;
   }
 
   private resolveSecretPath(app: PulseAppId, clientId: string): string {
@@ -162,7 +204,7 @@ export class WindowsDpapiSecretStore implements SecretStore {
       throw new PulseError("ERR_INVALID_PARAMS", "Secret must be a non-empty Buffer");
     }
 
-    const encrypted = await runWindowsDpapi("protect", secret);
+    const encrypted = await runWindowsDpapi("protect", secret, this.timeoutMs);
     const tmpPath = path.join(this.storageDir, `.${process.pid}.${randomUUID()}.tmp`);
     try {
       await mkdir(this.storageDir, { recursive: true });
@@ -197,7 +239,7 @@ export class WindowsDpapiSecretStore implements SecretStore {
     }
 
     try {
-      return await runWindowsDpapi("unprotect", encrypted);
+      return await runWindowsDpapi("unprotect", encrypted, this.timeoutMs);
     } finally {
       encrypted.fill(0);
     }

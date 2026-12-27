@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -200,6 +200,19 @@ describe("@pulse/security keystore, discovery, and loopback WS transport", () =>
         );
       }
     });
+
+    it.runIf(process.platform === "win32")(
+      "times out stalled DPAPI subprocess with ERR_TIMEOUT",
+      async () => {
+        const storageDir = await makeTempDir("pulse-dpapi-timeout-");
+        const store = new WindowsDpapiSecretStore({ storageDir, timeoutMs: 1 });
+        await expectPulseError(
+          () => store.saveAgentSecret("after-effects", "agent-slow", randomBytes(32)),
+          "ERR_TIMEOUT",
+        );
+      },
+      10_000,
+    );
   });
 
   describe("endpoint discovery", () => {
@@ -263,6 +276,49 @@ describe("@pulse/security keystore, discovery, and loopback WS transport", () =>
     it("returns null when discovery file does not exist", async () => {
       const dir = await makeTempDir("pulse-discovery-missing-");
       expect(await readEndpointDiscovery(path.join(dir, "missing.json"), "premiere")).toBeNull();
+    });
+
+    it("serializes concurrent writeEndpointDiscovery calls without losing either app entry", async () => {
+      const dir = await makeTempDir("pulse-discovery-concurrent-");
+      const filePath = path.join(dir, "endpoints.json");
+
+      for (let i = 0; i < 5; i += 1) {
+        const prEntry: EndpointRecord = {
+          app: "premiere",
+          host: "127.0.0.1",
+          port: 19421 + i,
+          pid: 2000 + i,
+          updatedAt: 1_700_000_000_000 + i,
+        };
+        const aeEntry: EndpointRecord = {
+          app: "after-effects",
+          host: "127.0.0.1",
+          port: 19522 + i,
+          pid: 3000 + i,
+          updatedAt: 1_700_000_000_000 + i,
+        };
+
+        await Promise.all([
+          writeEndpointDiscovery(filePath, prEntry),
+          writeEndpointDiscovery(filePath, aeEntry),
+        ]);
+
+        expect(await readEndpointDiscovery(filePath, "premiere")).toEqual(prEntry);
+        expect(await readEndpointDiscovery(filePath, "after-effects")).toEqual(aeEntry);
+      }
+
+      expect(await readdir(dir)).toEqual(["endpoints.json"]);
+    });
+
+    it("propagates non-ENOENT OS read errors instead of silently returning null", async () => {
+      const dir = await makeTempDir("pulse-discovery-dir-");
+      const dirAsFile = path.join(dir, "endpoints.json");
+      await mkdir(dirAsFile);
+
+      await expectPulseError(
+        () => readEndpointDiscovery(dirAsFile, "premiere"),
+        "ERR_HOST_EXECUTION",
+      );
     });
   });
 
@@ -639,6 +695,171 @@ describe("@pulse/security keystore, discovery, and loopback WS transport", () =>
       } finally {
         await client.disconnect();
         await new Promise<void>((resolve) => mockWss.close(() => resolve()));
+      }
+    });
+
+    it("tears down listening socket when writeEndpointDiscovery fails during start()", async () => {
+      const dir = await makeTempDir("pulse-start-fail-");
+      const dirAsDiscoveryFile = path.join(dir, "endpoints.json");
+      await mkdir(dirAsDiscoveryFile);
+
+      const reservedPort = await getDeadPort();
+      const secretStore = new MemorySecretStore();
+      const server = new PulsePanelServer({
+        app: "after-effects",
+        adapter: makeMockAdapter(async () => ({ ok: true })),
+        secretStore,
+        port: reservedPort,
+        discoveryFilePath: dirAsDiscoveryFile,
+      });
+
+      await expectPulseError(() => server.start(), "ERR_HOST_EXECUTION");
+
+      // The failed port must be released immediately so another server can bind it.
+      const rebound = new PulsePanelServer({
+        app: "after-effects",
+        adapter: makeMockAdapter(async () => ({ ok: true })),
+        secretStore,
+        port: reservedPort,
+        discoveryFilePath: path.join(dir, "valid-endpoints.json"),
+      });
+      const { port } = await rebound.start();
+      expect(port).toBe(reservedPort);
+      await rebound.stop();
+    });
+
+    it("emits ERR_HOST_EXECUTION instead of hanging when response serialization fails", async () => {
+      const secretStore = new MemorySecretStore();
+      await secretStore.saveAgentSecret("after-effects", "agent-circ", randomBytes(32));
+
+      const server = new PulsePanelServer({
+        app: "after-effects",
+        adapter: makeMockAdapter(async () => {
+          const circular: Record<string, unknown> = {};
+          circular.self = circular;
+          return circular as never;
+        }),
+        secretStore,
+        port: 0,
+      });
+      const { port } = await server.start();
+
+      const client = new PulseAgentClient({
+        app: "after-effects",
+        clientId: "agent-circ",
+        secretStore,
+        port,
+      });
+
+      try {
+        await client.connect();
+        await expectPulseError(
+          () => client.request("circular", {}, { timeoutMs: 2_000 }),
+          "ERR_HOST_EXECUTION",
+        );
+      } finally {
+        await client.disconnect();
+        await server.stop();
+      }
+    });
+
+    it("prevents a revoked socket from executing under an immediately re-paired secret", async () => {
+      const baseStore = new MemorySecretStore();
+      const oldSecret = randomBytes(32);
+      const newSecret = randomBytes(32);
+      await baseStore.saveAgentSecret("after-effects", "agent-repair", oldSecret);
+
+      let releaseLookup!: () => void;
+      const lookupDeferred = new Promise<void>((resolve) => {
+        releaseLookup = resolve;
+      });
+      let markLookupPaused!: () => void;
+      const lookupPaused = new Promise<void>((resolve) => {
+        markLookupPaused = resolve;
+      });
+      let pauseNextLookup = true;
+
+      const gatedStore = {
+        saveAgentSecret: baseStore.saveAgentSecret.bind(baseStore),
+        listAgentIds: baseStore.listAgentIds.bind(baseStore),
+        revokeAgentSecret: baseStore.revokeAgentSecret.bind(baseStore),
+        async getAgentSecret(app: "premiere" | "after-effects", clientId: string) {
+          const secret = await baseStore.getAgentSecret(app, clientId);
+          if (pauseNextLookup && clientId === "agent-repair") {
+            pauseNextLookup = false;
+            markLookupPaused();
+            await lookupDeferred;
+          }
+          return secret;
+        },
+      };
+
+      const executed: string[] = [];
+      const server = new PulsePanelServer({
+        app: "after-effects",
+        adapter: makeMockAdapter(async (method) => {
+          executed.push(method);
+          return { ok: true, method };
+        }),
+        secretStore: gatedStore,
+        port: 0,
+      });
+      const { port } = await server.start();
+
+      const oldWs = new WebSocket(`ws://127.0.0.1:${port}`);
+      await new Promise<void>((resolve, reject) => {
+        oldWs.once("open", () => resolve());
+        oldWs.once("error", reject);
+      });
+
+      const oldReplyPromise = new Promise<{ frame: unknown; code: number }>((resolve) => {
+        let frame: unknown;
+        oldWs.once("message", (data) => {
+          frame = JSON.parse(String(data));
+        });
+        oldWs.once("close", (code) => {
+          resolve({ frame, code });
+        });
+      });
+
+      const newClient = new PulseAgentClient({
+        app: "after-effects",
+        clientId: "agent-repair",
+        secretStore: baseStore,
+        port,
+      });
+
+      try {
+        const oldFrame = encryptFrame(
+          { jsonrpc: "2.0", id: "old-1", method: "should_not_run", tier: "mutate" },
+          { clientId: "agent-repair", secret: oldSecret },
+        );
+        oldWs.send(JSON.stringify(oldFrame));
+        await lookupPaused;
+
+        // Revoke and immediately re-pair before old getAgentSecret resolves.
+        await server.revokeClient("agent-repair");
+        await baseStore.saveAgentSecret("after-effects", "agent-repair", newSecret);
+        releaseLookup();
+
+        const oldOutcome = await oldReplyPromise;
+        expect(oldOutcome.code).toBe(4001);
+        expect(TransportErrorFrameSchema.parse(oldOutcome.frame).code).toBe("ERR_AUTH_REVOKED");
+        expect(executed).toEqual([]);
+
+        // Newly paired client with newSecret succeeds cleanly.
+        await newClient.connect();
+        const res = await newClient.request<Record<string, never>, { ok: boolean; method: string }>(
+          "fresh_ok",
+          {},
+        );
+        expect(res).toEqual({ ok: true, method: "fresh_ok" });
+        expect(executed).toEqual(["fresh_ok"]);
+      } finally {
+        releaseLookup();
+        oldWs.terminate();
+        await newClient.disconnect();
+        await server.stop();
       }
     });
   });

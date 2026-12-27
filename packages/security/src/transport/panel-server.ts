@@ -120,6 +120,8 @@ export class PulsePanelServer {
   private readonly activeSockets = new Set<WebSocket>();
   private readonly socketsByClient = new Map<string, Set<WebSocket>>();
   private readonly clientBySocket = new WeakMap<WebSocket, string>();
+  private readonly revokedSockets = new WeakSet<WebSocket>();
+  private readonly revocationEpoch = new Map<string, number>();
   private readonly socketQueues = new WeakMap<WebSocket, Promise<void>>();
 
   private httpServer: HttpServer | null = null;
@@ -143,6 +145,14 @@ export class PulsePanelServer {
     };
   }
 
+  private getRevocationEpoch(clientId: string): number {
+    return this.revocationEpoch.get(clientId) ?? 0;
+  }
+
+  private isRevoked(ws: WebSocket, clientId: string, expectedEpoch: number): boolean {
+    return this.revokedSockets.has(ws) || this.getRevocationEpoch(clientId) !== expectedEpoch;
+  }
+
   private emitActionLog(entry: ActionLogEntry): void {
     for (const listener of this.actionLogListeners) {
       try {
@@ -154,6 +164,9 @@ export class PulsePanelServer {
   }
 
   private trackAuthenticatedSocket(ws: WebSocket, clientId: string): void {
+    if (this.revokedSockets.has(ws)) {
+      return;
+    }
     const existingClient = this.clientBySocket.get(ws);
     if (existingClient === clientId) {
       return;
@@ -182,6 +195,11 @@ export class PulsePanelServer {
   }
 
   private async closeAsRevoked(ws: WebSocket, message: string): Promise<void> {
+    this.revokedSockets.add(ws);
+    const clientId = this.clientBySocket.get(ws);
+    if (clientId !== undefined) {
+      this.untrackClientSocket(ws, clientId);
+    }
     await sendTransportError(ws, "ERR_AUTH_REVOKED", message);
     await closeSocketGracefully(ws, REVOKED_CLOSE_CODE, "ERR_AUTH_REVOKED");
   }
@@ -213,15 +231,17 @@ export class PulsePanelServer {
       const previous = this.socketQueues.get(ws) ?? Promise.resolve();
       const next = previous
         .then(() => this.handleMessage(ws, data))
-        .catch(() => {
-          // Errors are converted to transport error frames inside handleMessage.
+        .catch(async () => {
+          if (!this.stopped && ws.readyState === WebSocket.OPEN && !this.revokedSockets.has(ws)) {
+            await sendTransportError(ws, "ERR_HOST_EXECUTION", "Internal server error");
+          }
         });
       this.socketQueues.set(ws, next);
     });
   }
 
   private async handleMessage(ws: WebSocket, data: RawData): Promise<void> {
-    if (this.stopped || ws.readyState !== WebSocket.OPEN) {
+    if (this.stopped || ws.readyState !== WebSocket.OPEN || this.revokedSockets.has(ws)) {
       return;
     }
 
@@ -246,8 +266,18 @@ export class PulsePanelServer {
       return;
     }
 
-    const secret = await this.secretStore.getAgentSecret(this.app, envelope.clientId);
-    if (secret === null) {
+    const observedEpoch = this.getRevocationEpoch(envelope.clientId);
+    let secret: Buffer | null;
+    try {
+      secret = await this.secretStore.getAgentSecret(this.app, envelope.clientId);
+    } catch (err) {
+      const code = err instanceof PulseError ? err.code : "ERR_HOST_EXECUTION";
+      await sendTransportError(ws, code, "Failed to load agent credential");
+      return;
+    }
+
+    if (this.isRevoked(ws, envelope.clientId, observedEpoch) || secret === null) {
+      secret?.fill(0);
       await this.closeAsRevoked(ws, "Agent credential is missing or revoked");
       return;
     }
@@ -266,6 +296,11 @@ export class PulsePanelServer {
       secret.fill(0);
     }
 
+    if (this.isRevoked(ws, envelope.clientId, observedEpoch)) {
+      await this.closeAsRevoked(ws, "Client revoked");
+      return;
+    }
+
     const reqResult = RpcRequestSchema.safeParse(decrypted);
     if (!reqResult.success) {
       await sendTransportError(ws, "ERR_INVALID_PARAMS", "Invalid RPC request frame");
@@ -275,20 +310,36 @@ export class PulsePanelServer {
 
     this.trackAuthenticatedSocket(ws, envelope.clientId);
 
-    await this.enqueueFifo(() => this.executeRequest(ws, envelope.clientId, rpcRequest));
+    await this.enqueueFifo(() =>
+      this.executeRequest(ws, envelope.clientId, rpcRequest, observedEpoch),
+    );
   }
 
   private async executeRequest(
     ws: WebSocket,
     clientId: string,
     rpcRequest: RpcRequest,
+    observedEpoch: number,
   ): Promise<void> {
     if (this.stopped || ws.readyState !== WebSocket.OPEN) {
       return;
     }
 
-    const activeSecretCheck = await this.secretStore.getAgentSecret(this.app, clientId);
-    if (activeSecretCheck === null) {
+    if (this.isRevoked(ws, clientId, observedEpoch)) {
+      await this.closeAsRevoked(ws, "Client revoked");
+      return;
+    }
+
+    let activeSecretCheck: Buffer | null;
+    try {
+      activeSecretCheck = await this.secretStore.getAgentSecret(this.app, clientId);
+    } catch (err) {
+      const code = err instanceof PulseError ? err.code : "ERR_HOST_EXECUTION";
+      await sendTransportError(ws, code, "Failed to verify agent credential");
+      return;
+    }
+    if (this.isRevoked(ws, clientId, observedEpoch) || activeSecretCheck === null) {
+      activeSecretCheck?.fill(0);
       await this.closeAsRevoked(ws, "Agent credential is missing or revoked");
       return;
     }
@@ -319,6 +370,8 @@ export class PulsePanelServer {
         id: rpcRequest.id,
         result: result === undefined ? null : result,
       };
+      // Verify serializability before emitting success status.
+      JSON.stringify(response);
       this.emitActionLog({
         id: requestId,
         app: this.app,
@@ -365,8 +418,22 @@ export class PulsePanelServer {
       return;
     }
 
-    const replySecret = await this.secretStore.getAgentSecret(this.app, clientId);
-    if (replySecret === null) {
+    if (this.isRevoked(ws, clientId, observedEpoch)) {
+      await this.closeAsRevoked(ws, "Client revoked");
+      return;
+    }
+
+    let replySecret: Buffer | null;
+    try {
+      replySecret = await this.secretStore.getAgentSecret(this.app, clientId);
+    } catch (err) {
+      const code = err instanceof PulseError ? err.code : "ERR_HOST_EXECUTION";
+      await sendTransportError(ws, code, "Failed to load agent credential");
+      return;
+    }
+
+    if (this.isRevoked(ws, clientId, observedEpoch) || replySecret === null) {
+      replySecret?.fill(0);
       await this.closeAsRevoked(ws, "Agent credential is missing or revoked");
       return;
     }
@@ -374,6 +441,9 @@ export class PulsePanelServer {
     let encryptedResponse;
     try {
       encryptedResponse = encryptFrame(response, { clientId, secret: replySecret });
+    } catch {
+      await sendTransportError(ws, "ERR_HOST_EXECUTION", "Failed to encrypt response frame");
+      return;
     } finally {
       replySecret.fill(0);
     }
@@ -402,10 +472,26 @@ export class PulsePanelServer {
     });
 
     httpServer.on("upgrade", (req: IncomingMessage, socket: Socket, head: Buffer) => {
-      if (hasNonEmptyOriginHeader(req)) {
-        socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n", () => {
+      socket.on("error", () => {
+        if (!socket.destroyed) {
           socket.destroy();
-        });
+        }
+      });
+
+      if (hasNonEmptyOriginHeader(req)) {
+        if (!socket.destroyed && socket.writable) {
+          socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n", () => {
+            if (!socket.destroyed) {
+              socket.destroy();
+            }
+          });
+        } else if (!socket.destroyed) {
+          socket.destroy();
+        }
+        return;
+      }
+
+      if (socket.destroyed) {
         return;
       }
       wss.handleUpgrade(req, socket, head, (ws) => {
@@ -445,26 +531,33 @@ export class PulsePanelServer {
     this.boundPort = address.port;
 
     if (this.discoveryFilePath !== undefined) {
-      await writeEndpointDiscovery(this.discoveryFilePath, {
-        app: this.app,
-        host: LOOPBACK_HOST,
-        port: address.port,
-        pid: process.pid,
-        updatedAt: Date.now(),
-      });
+      try {
+        await writeEndpointDiscovery(this.discoveryFilePath, {
+          app: this.app,
+          host: LOOPBACK_HOST,
+          port: address.port,
+          pid: process.pid,
+          updatedAt: Date.now(),
+        });
+      } catch (err) {
+        await this.stop();
+        throw err;
+      }
     }
 
     return { port: address.port };
   }
 
   async revokeClient(clientId: string): Promise<void> {
-    await this.secretStore.revokeAgentSecret(this.app, clientId);
+    this.revocationEpoch.set(clientId, this.getRevocationEpoch(clientId) + 1);
     const sockets = this.socketsByClient.get(clientId);
-    if (sockets === undefined) {
-      return;
+    const targets = sockets === undefined ? [] : [...sockets];
+    for (const ws of targets) {
+      this.revokedSockets.add(ws);
     }
-    const targets = [...sockets];
     this.socketsByClient.delete(clientId);
+
+    await this.secretStore.revokeAgentSecret(this.app, clientId);
     await Promise.all(targets.map((ws) => this.closeAsRevoked(ws, "Client revoked")));
   }
 
