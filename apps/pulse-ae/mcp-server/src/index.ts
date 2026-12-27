@@ -47,17 +47,20 @@ export function createPulseAgentInvoker(opts: CreatePulseAgentInvokerOptions): A
       try {
         return await opts.client.request<TParams, TResult>(method, params, reqOpts);
       } catch (err) {
-        if (!(err instanceof PulseError) || err.code !== "ERR_HOST_UNREACHABLE") {
-          throw err;
+        if (err instanceof PulseError) {
+          const closedSocket =
+            err.code === "ERR_HOST_UNREACHABLE" ||
+            err.code === "ERR_AUTH_REVOKED" ||
+            (err.code === "ERR_TIMEOUT" && reqOpts.tier !== "read");
+          if (closedSocket && reqGen === connectionGen) {
+            connected = false;
+          }
+          if (err.code === "ERR_HOST_UNREACHABLE" && reqOpts.tier === "read") {
+            await ensureConnected();
+            return await opts.client.request<TParams, TResult>(method, params, reqOpts);
+          }
         }
-        if (reqGen === connectionGen) {
-          connected = false;
-        }
-        if (reqOpts.tier !== "read") {
-          throw err;
-        }
-        await ensureConnected();
-        return await opts.client.request<TParams, TResult>(method, params, reqOpts);
+        throw err;
       }
     },
   };

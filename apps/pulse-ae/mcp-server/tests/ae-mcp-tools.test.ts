@@ -635,6 +635,33 @@ describe("@pulse/ae-mcp tools", () => {
     expect(request).toHaveBeenCalledTimes(4);
   });
 
+  it("resets connection state after a mutate ERR_TIMEOUT so the next mutate reconnects cleanly", async () => {
+    const connect = vi.fn().mockResolvedValue(undefined);
+    const request = vi
+      .fn()
+      .mockRejectedValueOnce(new PulseError("ERR_TIMEOUT", "Request timed out"))
+      .mockResolvedValueOnce({ undone: true, message: "Undone" });
+
+    const invoker = createPulseAgentInvoker({
+      client: { connect, request } as unknown as PulseAgentClient,
+    });
+
+    await expect(
+      invoker.invoke(AE_METHODS.UNDO_LAST, {}, { tier: "mutate", timeoutMs: 75_000 }),
+    ).rejects.toMatchObject({ code: "ERR_TIMEOUT" });
+    expect(connect).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledTimes(1);
+
+    const res = await invoker.invoke(
+      AE_METHODS.UNDO_LAST,
+      {},
+      { tier: "mutate", timeoutMs: 75_000 },
+    );
+    expect(res).toEqual({ undone: true, message: "Undone" });
+    expect(connect).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
   it("parses CLI args with defaults, flags, equals syntax, env precedence, and validation errors", () => {
     expect(parseCliArgs([], {})).toEqual({ clientId: "mcp-client" });
 
