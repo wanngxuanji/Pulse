@@ -1,7 +1,7 @@
 # Pulse — Architecture & Product Design Specification
 
 - **Date:** 2026-12-27
-- **Status:** Draft (Pending Approval)
+- **Status:** Approved (2026-12-27)
 - **Repository:** `Pulse` (Private during development; designed for future open-source community release)
 - **Target v1 Platform:** Windows 11 · Adobe Premiere Pro 2025 (v25.x) · Adobe After Effects 2025 (v25.x) *(cross-platform architecture ready for macOS)*
 
