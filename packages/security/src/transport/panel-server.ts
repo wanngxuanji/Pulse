@@ -1,0 +1,498 @@
+import { createServer, type IncomingMessage, type Server as HttpServer } from "node:http";
+import type { Socket } from "node:net";
+import {
+  EncryptedFrameEnvelopeSchema,
+  PulseError,
+  RpcRequestSchema,
+  type ActionLogEntry,
+  type HostAdapter,
+  type PulseAppId,
+  type PulseErrorCode,
+  type RpcRequest,
+  type RpcResponse,
+  type TransportErrorFrame,
+} from "@pulse/protocol";
+import { WebSocket, WebSocketServer, type RawData } from "ws";
+import { decryptFrame, encryptFrame } from "../crypto/frame.js";
+import { ReplayGuard } from "../crypto/replay-guard.js";
+import type { SecretStore } from "../keystore/types.js";
+import { DEFAULT_PORTS, writeEndpointDiscovery } from "./discovery.js";
+
+const LOOPBACK_HOST = "127.0.0.1" as const;
+const MAX_PAYLOAD_BYTES = 16 * 1024 * 1024;
+const REVOKED_CLOSE_CODE = 4001;
+const CLOSE_GRACE_MS = 200;
+
+export interface PulsePanelServerOptions {
+  app: PulseAppId;
+  adapter: HostAdapter;
+  secretStore: SecretStore;
+  port?: number;
+  discoveryFilePath?: string;
+}
+
+function rawDataToString(data: RawData): string {
+  if (typeof data === "string") {
+    return data;
+  }
+  if (Array.isArray(data)) {
+    return Buffer.concat(data).toString("utf8");
+  }
+  if (Buffer.isBuffer(data)) {
+    return data.toString("utf8");
+  }
+  return Buffer.from(data).toString("utf8");
+}
+
+function hasNonEmptyOriginHeader(req: IncomingMessage): boolean {
+  const origin = req.headers.origin;
+  if (typeof origin === "string" && origin.length > 0) {
+    return true;
+  }
+  for (let i = 0; i + 1 < req.rawHeaders.length; i += 2) {
+    if (req.rawHeaders[i]?.toLowerCase() === "origin" && (req.rawHeaders[i + 1]?.length ?? 0) > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function sendJson(ws: WebSocket, payload: unknown): Promise<void> {
+  return new Promise<void>((resolve) => {
+    if (ws.readyState !== WebSocket.OPEN) {
+      resolve();
+      return;
+    }
+    ws.send(JSON.stringify(payload), () => {
+      resolve();
+    });
+  });
+}
+
+function sendTransportError(ws: WebSocket, code: PulseErrorCode, message: string): Promise<void> {
+  const frame: TransportErrorFrame = {
+    v: 1,
+    type: "transport_error",
+    code,
+    message,
+  };
+  return sendJson(ws, frame);
+}
+
+function closeSocketGracefully(ws: WebSocket, code: number, reason: string): Promise<void> {
+  if (ws.readyState === WebSocket.CLOSED) {
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        resolve();
+      }
+    };
+    const timer = setTimeout(() => {
+      ws.terminate();
+      finish();
+    }, CLOSE_GRACE_MS);
+    timer.unref?.();
+
+    ws.once("close", finish);
+    try {
+      ws.close(code, reason);
+    } catch {
+      ws.terminate();
+      finish();
+    }
+  });
+}
+
+/** Loopback-only encrypted WebSocket RPC server with single-flight FIFO execution. */
+export class PulsePanelServer {
+  private readonly app: PulseAppId;
+  private readonly adapter: HostAdapter;
+  private readonly secretStore: SecretStore;
+  private readonly requestedPort: number;
+  private readonly discoveryFilePath?: string;
+  private readonly replayGuard = new ReplayGuard();
+  private readonly actionLogListeners = new Set<(entry: ActionLogEntry) => void>();
+  private readonly activeSockets = new Set<WebSocket>();
+  private readonly socketsByClient = new Map<string, Set<WebSocket>>();
+  private readonly clientBySocket = new WeakMap<WebSocket, string>();
+  private readonly socketQueues = new WeakMap<WebSocket, Promise<void>>();
+
+  private httpServer: HttpServer | null = null;
+  private wss: WebSocketServer | null = null;
+  private boundPort: number | null = null;
+  private fifoQueue: Promise<void> = Promise.resolve();
+  private stopped = false;
+
+  constructor(opts: PulsePanelServerOptions) {
+    this.app = opts.app;
+    this.adapter = opts.adapter;
+    this.secretStore = opts.secretStore;
+    this.requestedPort = opts.port ?? DEFAULT_PORTS[opts.app];
+    this.discoveryFilePath = opts.discoveryFilePath;
+  }
+
+  onActionLog(listener: (entry: ActionLogEntry) => void): () => void {
+    this.actionLogListeners.add(listener);
+    return () => {
+      this.actionLogListeners.delete(listener);
+    };
+  }
+
+  private emitActionLog(entry: ActionLogEntry): void {
+    for (const listener of this.actionLogListeners) {
+      try {
+        listener(entry);
+      } catch {
+        // Isolate listener errors from RPC processing.
+      }
+    }
+  }
+
+  private trackAuthenticatedSocket(ws: WebSocket, clientId: string): void {
+    const existingClient = this.clientBySocket.get(ws);
+    if (existingClient === clientId) {
+      return;
+    }
+    if (existingClient !== undefined) {
+      this.untrackClientSocket(ws, existingClient);
+    }
+    this.clientBySocket.set(ws, clientId);
+    let set = this.socketsByClient.get(clientId);
+    if (set === undefined) {
+      set = new Set<WebSocket>();
+      this.socketsByClient.set(clientId, set);
+    }
+    set.add(ws);
+  }
+
+  private untrackClientSocket(ws: WebSocket, clientId: string): void {
+    const set = this.socketsByClient.get(clientId);
+    if (set === undefined) {
+      return;
+    }
+    set.delete(ws);
+    if (set.size === 0) {
+      this.socketsByClient.delete(clientId);
+    }
+  }
+
+  private async closeAsRevoked(ws: WebSocket, message: string): Promise<void> {
+    await sendTransportError(ws, "ERR_AUTH_REVOKED", message);
+    await closeSocketGracefully(ws, REVOKED_CLOSE_CODE, "ERR_AUTH_REVOKED");
+  }
+
+  private enqueueFifo(task: () => Promise<void>): Promise<void> {
+    const run = this.fifoQueue.then(task, task);
+    this.fifoQueue = run.catch(() => {});
+    return run;
+  }
+
+  private handleConnection(ws: WebSocket): void {
+    this.activeSockets.add(ws);
+    this.socketQueues.set(ws, Promise.resolve());
+
+    ws.on("close", () => {
+      this.activeSockets.delete(ws);
+      const clientId = this.clientBySocket.get(ws);
+      if (clientId !== undefined) {
+        this.untrackClientSocket(ws, clientId);
+        this.clientBySocket.delete(ws);
+      }
+    });
+
+    ws.on("error", () => {
+      // Prevent unhandled socket errors from crashing the host process.
+    });
+
+    ws.on("message", (data) => {
+      const previous = this.socketQueues.get(ws) ?? Promise.resolve();
+      const next = previous
+        .then(() => this.handleMessage(ws, data))
+        .catch(() => {
+          // Errors are converted to transport error frames inside handleMessage.
+        });
+      this.socketQueues.set(ws, next);
+    });
+  }
+
+  private async handleMessage(ws: WebSocket, data: RawData): Promise<void> {
+    if (this.stopped || ws.readyState !== WebSocket.OPEN) {
+      return;
+    }
+
+    let parsedJson: unknown;
+    try {
+      parsedJson = JSON.parse(rawDataToString(data));
+    } catch {
+      await sendTransportError(ws, "ERR_AUTH_INVALID", "Malformed encrypted frame envelope");
+      return;
+    }
+
+    const envResult = EncryptedFrameEnvelopeSchema.safeParse(parsedJson);
+    if (!envResult.success) {
+      await sendTransportError(ws, "ERR_AUTH_INVALID", "Malformed encrypted frame envelope");
+      return;
+    }
+    const envelope = envResult.data;
+
+    const boundClient = this.clientBySocket.get(ws);
+    if (boundClient !== undefined && boundClient !== envelope.clientId) {
+      await sendTransportError(ws, "ERR_AUTH_INVALID", "Frame clientId does not match session");
+      return;
+    }
+
+    const secret = await this.secretStore.getAgentSecret(this.app, envelope.clientId);
+    if (secret === null) {
+      await this.closeAsRevoked(ws, "Agent credential is missing or revoked");
+      return;
+    }
+
+    let decrypted: unknown;
+    try {
+      decrypted = decryptFrame(envelope, { secret, replayGuard: this.replayGuard });
+    } catch (err) {
+      if (err instanceof PulseError) {
+        await sendTransportError(ws, err.code, err.message);
+      } else {
+        await sendTransportError(ws, "ERR_AUTH_INVALID", "Frame authentication failed");
+      }
+      return;
+    } finally {
+      secret.fill(0);
+    }
+
+    const reqResult = RpcRequestSchema.safeParse(decrypted);
+    if (!reqResult.success) {
+      await sendTransportError(ws, "ERR_INVALID_PARAMS", "Invalid RPC request frame");
+      return;
+    }
+    const rpcRequest: RpcRequest = reqResult.data;
+
+    this.trackAuthenticatedSocket(ws, envelope.clientId);
+
+    await this.enqueueFifo(() => this.executeRequest(ws, envelope.clientId, rpcRequest));
+  }
+
+  private async executeRequest(
+    ws: WebSocket,
+    clientId: string,
+    rpcRequest: RpcRequest,
+  ): Promise<void> {
+    if (this.stopped || ws.readyState !== WebSocket.OPEN) {
+      return;
+    }
+
+    const activeSecretCheck = await this.secretStore.getAgentSecret(this.app, clientId);
+    if (activeSecretCheck === null) {
+      await this.closeAsRevoked(ws, "Agent credential is missing or revoked");
+      return;
+    }
+    activeSecretCheck.fill(0);
+
+    const requestId = String(rpcRequest.id);
+    const startedAt = Date.now();
+    this.emitActionLog({
+      id: requestId,
+      app: this.app,
+      clientId,
+      method: rpcRequest.method,
+      tier: rpcRequest.tier,
+      summary: rpcRequest.method,
+      status: "running",
+      startedAt,
+    });
+
+    let response: RpcResponse;
+    try {
+      const result = await this.adapter.execute(rpcRequest.method, rpcRequest.params ?? {}, {
+        requestId,
+        clientId,
+        tier: rpcRequest.tier,
+      });
+      response = {
+        jsonrpc: "2.0",
+        id: rpcRequest.id,
+        result: result === undefined ? null : result,
+      };
+      this.emitActionLog({
+        id: requestId,
+        app: this.app,
+        clientId,
+        method: rpcRequest.method,
+        tier: rpcRequest.tier,
+        summary: rpcRequest.method,
+        status: "success",
+        startedAt,
+        durationMs: Math.max(0, Date.now() - startedAt),
+      });
+    } catch (err) {
+      const rpcError =
+        err instanceof PulseError
+          ? err.toRpcError()
+          : {
+              code: "ERR_HOST_EXECUTION" as const,
+              message:
+                err instanceof Error && err.message.length > 0
+                  ? err.message
+                  : "Host execution failed",
+            };
+      response = {
+        jsonrpc: "2.0",
+        id: rpcRequest.id,
+        error: rpcError,
+      };
+      this.emitActionLog({
+        id: requestId,
+        app: this.app,
+        clientId,
+        method: rpcRequest.method,
+        tier: rpcRequest.tier,
+        summary: rpcRequest.method,
+        status: "error",
+        startedAt,
+        durationMs: Math.max(0, Date.now() - startedAt),
+        errorCode: rpcError.code,
+        errorMessage: rpcError.message,
+      });
+    }
+
+    if (this.stopped || ws.readyState !== WebSocket.OPEN) {
+      return;
+    }
+
+    const replySecret = await this.secretStore.getAgentSecret(this.app, clientId);
+    if (replySecret === null) {
+      await this.closeAsRevoked(ws, "Agent credential is missing or revoked");
+      return;
+    }
+
+    let encryptedResponse;
+    try {
+      encryptedResponse = encryptFrame(response, { clientId, secret: replySecret });
+    } finally {
+      replySecret.fill(0);
+    }
+
+    await sendJson(ws, encryptedResponse);
+  }
+
+  async start(): Promise<{ port: number }> {
+    if (this.httpServer !== null && this.boundPort !== null) {
+      return { port: this.boundPort };
+    }
+
+    this.stopped = false;
+    const httpServer = createServer((_req, res) => {
+      res.writeHead(404, { "Content-Type": "text/plain" });
+      res.end("Not Found");
+    });
+
+    const wss = new WebSocketServer({
+      noServer: true,
+      maxPayload: MAX_PAYLOAD_BYTES,
+    });
+
+    wss.on("connection", (ws) => {
+      this.handleConnection(ws);
+    });
+
+    httpServer.on("upgrade", (req: IncomingMessage, socket: Socket, head: Buffer) => {
+      if (hasNonEmptyOriginHeader(req)) {
+        socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n", () => {
+          socket.destroy();
+        });
+        return;
+      }
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        wss.emit("connection", ws, req);
+      });
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      const onError = (err: Error) => {
+        httpServer.off("listening", onListening);
+        reject(
+          new PulseError(
+            "ERR_HOST_EXECUTION",
+            `Failed to start ${this.app} panel server on ${LOOPBACK_HOST}:${this.requestedPort}`,
+            undefined,
+            { cause: err },
+          ),
+        );
+      };
+      const onListening = () => {
+        httpServer.off("error", onError);
+        resolve();
+      };
+      httpServer.once("error", onError);
+      httpServer.once("listening", onListening);
+      httpServer.listen(this.requestedPort, LOOPBACK_HOST);
+    });
+
+    const address = httpServer.address();
+    if (address === null || typeof address === "string") {
+      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+      throw new PulseError("ERR_HOST_EXECUTION", "Panel server failed to resolve TCP port");
+    }
+
+    this.httpServer = httpServer;
+    this.wss = wss;
+    this.boundPort = address.port;
+
+    if (this.discoveryFilePath !== undefined) {
+      await writeEndpointDiscovery(this.discoveryFilePath, {
+        app: this.app,
+        host: LOOPBACK_HOST,
+        port: address.port,
+        pid: process.pid,
+        updatedAt: Date.now(),
+      });
+    }
+
+    return { port: address.port };
+  }
+
+  async revokeClient(clientId: string): Promise<void> {
+    await this.secretStore.revokeAgentSecret(this.app, clientId);
+    const sockets = this.socketsByClient.get(clientId);
+    if (sockets === undefined) {
+      return;
+    }
+    const targets = [...sockets];
+    this.socketsByClient.delete(clientId);
+    await Promise.all(targets.map((ws) => this.closeAsRevoked(ws, "Client revoked")));
+  }
+
+  async stop(): Promise<void> {
+    this.stopped = true;
+    const sockets = [...this.activeSockets];
+    this.activeSockets.clear();
+    this.socketsByClient.clear();
+
+    await Promise.all(sockets.map((ws) => closeSocketGracefully(ws, 1001, "Server shutting down")));
+
+    const wss = this.wss;
+    const httpServer = this.httpServer;
+    this.wss = null;
+    this.httpServer = null;
+    this.boundPort = null;
+
+    if (wss !== null) {
+      await new Promise<void>((resolve) => {
+        wss.close(() => resolve());
+      });
+    }
+
+    if (httpServer !== null) {
+      httpServer.closeAllConnections?.();
+      await new Promise<void>((resolve) => {
+        httpServer.close(() => resolve());
+      });
+    }
+  }
+}

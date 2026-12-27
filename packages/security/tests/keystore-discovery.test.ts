@@ -1,0 +1,645 @@
+import { randomBytes } from "node:crypto";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import {
+  PulseError,
+  TransportErrorFrameSchema,
+  type ActionLogEntry,
+  type ExecutionContext,
+  type HostAdapter,
+  type HostCapabilities,
+} from "@pulse/protocol";
+import { afterEach, describe, expect, it } from "vitest";
+import WebSocket from "ws";
+import {
+  DEFAULT_PORTS,
+  MemorySecretStore,
+  PulseAgentClient,
+  PulsePanelServer,
+  WindowsDpapiSecretStore,
+  encryptFrame,
+  readEndpointDiscovery,
+  writeEndpointDiscovery,
+  type EndpointRecord,
+} from "../src/index.js";
+
+const tempDirs: string[] = [];
+
+async function makeTempDir(prefix = "pulse-sec-test-"): Promise<string> {
+  const dir = await mkdtemp(path.join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(async () => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir !== undefined) {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+async function expectPulseError(
+  fn: () => unknown | Promise<unknown>,
+  expectedCode: PulseError["code"],
+): Promise<PulseError> {
+  try {
+    await fn();
+  } catch (err) {
+    expect(err).toBeInstanceOf(PulseError);
+    const pulseErr = err as PulseError;
+    expect(pulseErr.code).toBe(expectedCode);
+    expect(pulseErr.cause).toBeUndefined();
+    return pulseErr;
+  }
+  throw new Error(`Expected PulseError(${expectedCode}) to be thrown`);
+}
+
+async function getDeadPort(): Promise<number> {
+  return await new Promise<number>((resolve, reject) => {
+    const server = createServer();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      if (address === null || typeof address === "string") {
+        server.close(() => reject(new Error("Expected TCP address")));
+        return;
+      }
+      const { port } = address;
+      server.close((err) => {
+        if (err) {
+          reject(err);
+          return;
+        }
+        resolve(port);
+      });
+    });
+  });
+}
+
+function makeMockAdapter(
+  handler: <TParams, TResult>(
+    method: string,
+    params: TParams,
+    ctx: ExecutionContext,
+  ) => Promise<TResult>,
+  app: "premiere" | "after-effects" = "after-effects",
+): HostAdapter {
+  const capabilities: HostCapabilities = {
+    app,
+    hostVersion: "25.0",
+    adapterKind: "mock",
+    supportsAtomicUndoGroup: true,
+    supportsSequenceSnapshot: false,
+    canEnumerateInstalledEffects: true,
+    canCaptureFrame: false,
+  };
+  return {
+    async getCapabilities() {
+      return capabilities;
+    },
+    execute: handler,
+  };
+}
+
+describe("@pulse/security keystore, discovery, and loopback WS transport", () => {
+  describe("MemorySecretStore", () => {
+    it("saves, retrieves, lists, and revokes independent secrets per (app, clientId)", async () => {
+      const store = new MemorySecretStore();
+      const prSecret = randomBytes(32);
+      const aeSecret = randomBytes(32);
+
+      await store.saveAgentSecret("premiere", "agent-shared", prSecret);
+      await store.saveAgentSecret("after-effects", "agent-shared", aeSecret);
+      await store.saveAgentSecret("premiere", "agent-pr-only", randomBytes(32));
+
+      // Mutate original buffers after save to verify defensive copy.
+      const expectedPr = Buffer.from(prSecret);
+      prSecret.fill(0);
+
+      const loadedPr = await store.getAgentSecret("premiere", "agent-shared");
+      const loadedAe = await store.getAgentSecret("after-effects", "agent-shared");
+      expect(loadedPr?.equals(expectedPr)).toBe(true);
+      expect(loadedAe?.equals(aeSecret)).toBe(true);
+      expect(loadedPr?.equals(loadedAe ?? Buffer.alloc(0))).toBe(false);
+
+      // Mutate returned buffer to verify callers cannot corrupt internal state.
+      loadedPr?.fill(0xaa);
+      expect((await store.getAgentSecret("premiere", "agent-shared"))?.equals(expectedPr)).toBe(
+        true,
+      );
+
+      expect((await store.listAgentIds("premiere")).sort()).toEqual([
+        "agent-pr-only",
+        "agent-shared",
+      ]);
+      expect(await store.listAgentIds("after-effects")).toEqual(["agent-shared"]);
+
+      expect(await store.revokeAgentSecret("premiere", "agent-shared")).toBe(true);
+      expect(await store.revokeAgentSecret("premiere", "agent-shared")).toBe(false);
+      expect(await store.getAgentSecret("premiere", "agent-shared")).toBeNull();
+      expect((await store.getAgentSecret("after-effects", "agent-shared"))?.equals(aeSecret)).toBe(
+        true,
+      );
+    });
+  });
+
+  describe("WindowsDpapiSecretStore", () => {
+    it.runIf(process.platform === "win32")(
+      "encrypts secrets with DPAPI without storing plaintext bytes on disk and supports revoke",
+      async () => {
+        const storageDir = await makeTempDir("pulse-dpapi-");
+        const store = new WindowsDpapiSecretStore({ storageDir });
+        const secret = randomBytes(32);
+
+        await store.saveAgentSecret("after-effects", "agent.ae_1-ok", secret);
+
+        const files = await readdir(storageDir);
+        expect(files).toEqual(["after-effects__agent.ae_1-ok.dpapi"]);
+
+        const diskBytes = await readFile(path.join(storageDir, files[0] ?? ""));
+        const diskUtf8 = diskBytes.toString("utf8");
+        expect(diskBytes.includes(secret)).toBe(false);
+        expect(diskUtf8).not.toContain(secret.toString("hex"));
+        expect(diskUtf8).not.toContain(secret.toString("base64"));
+        expect(diskUtf8).not.toContain(secret.toString("base64url"));
+
+        const loaded = await store.getAgentSecret("after-effects", "agent.ae_1-ok");
+        expect(loaded).not.toBeNull();
+        expect(loaded?.length).toBe(32);
+        expect(loaded?.equals(secret)).toBe(true);
+
+        expect(await store.listAgentIds("after-effects")).toEqual(["agent.ae_1-ok"]);
+        expect(await store.listAgentIds("premiere")).toEqual([]);
+
+        expect(await store.revokeAgentSecret("after-effects", "agent.ae_1-ok")).toBe(true);
+        expect(await store.revokeAgentSecret("after-effects", "agent.ae_1-ok")).toBe(false);
+        expect(await store.getAgentSecret("after-effects", "agent.ae_1-ok")).toBeNull();
+        expect(await readdir(storageDir)).toEqual([]);
+      },
+      15_000,
+    );
+
+    it("rejects path-traversal and invalid clientId values with ERR_INVALID_PARAMS", async () => {
+      const storageDir = await makeTempDir("pulse-dpapi-bad-");
+      const store = new WindowsDpapiSecretStore({ storageDir });
+      const secret = randomBytes(32);
+
+      for (const badId of ["../evil", "..\\evil", "a/b", ".", "..", "", "bad id"]) {
+        await expectPulseError(
+          () => store.saveAgentSecret("premiere", badId, secret),
+          "ERR_INVALID_PARAMS",
+        );
+        await expectPulseError(() => store.getAgentSecret("premiere", badId), "ERR_INVALID_PARAMS");
+        await expectPulseError(
+          () => store.revokeAgentSecret("premiere", badId),
+          "ERR_INVALID_PARAMS",
+        );
+      }
+    });
+  });
+
+  describe("endpoint discovery", () => {
+    it("exports canonical DEFAULT_PORTS", () => {
+      expect(DEFAULT_PORTS).toEqual({
+        premiere: 19421,
+        "after-effects": 19422,
+      });
+    });
+
+    it("writes atomically with no leftover .tmp files and merges premiere and after-effects", async () => {
+      const dir = await makeTempDir("pulse-discovery-");
+      const filePath = path.join(dir, "nested", "endpoints.json");
+
+      const prEntry: EndpointRecord = {
+        app: "premiere",
+        host: "127.0.0.1",
+        port: 19421,
+        pid: 1001,
+        updatedAt: 1_700_000_000_000,
+      };
+      const aeEntry: EndpointRecord = {
+        app: "after-effects",
+        host: "127.0.0.1",
+        port: 19422,
+        pid: 1002,
+        updatedAt: 1_700_000_001_000,
+      };
+
+      await writeEndpointDiscovery(filePath, prEntry);
+      await writeEndpointDiscovery(filePath, aeEntry);
+
+      const files = await readdir(path.dirname(filePath));
+      expect(files).toEqual(["endpoints.json"]);
+
+      expect(await readEndpointDiscovery(filePath, "premiere")).toEqual(prEntry);
+      expect(await readEndpointDiscovery(filePath, "after-effects")).toEqual(aeEntry);
+    });
+
+    it("returns null on corrupt JSON without throwing and cleanly overwrites it", async () => {
+      const dir = await makeTempDir("pulse-discovery-corrupt-");
+      const filePath = path.join(dir, "endpoints.json");
+      await writeFile(filePath, "{broken", "utf8");
+
+      expect(await readEndpointDiscovery(filePath, "premiere")).toBeNull();
+      expect(await readEndpointDiscovery(filePath, "after-effects")).toBeNull();
+
+      const recovered: EndpointRecord = {
+        app: "after-effects",
+        host: "127.0.0.1",
+        port: 19555,
+        pid: process.pid,
+        updatedAt: Date.now(),
+      };
+      await writeEndpointDiscovery(filePath, recovered);
+
+      expect(await readEndpointDiscovery(filePath, "after-effects")).toEqual(recovered);
+      expect(await readEndpointDiscovery(filePath, "premiere")).toBeNull();
+    });
+
+    it("returns null when discovery file does not exist", async () => {
+      const dir = await makeTempDir("pulse-discovery-missing-");
+      expect(await readEndpointDiscovery(path.join(dir, "missing.json"), "premiere")).toBeNull();
+    });
+  });
+
+  describe("PulsePanelServer and PulseAgentClient loopback transport", () => {
+    it("round-trips encrypted RPC via discovery file and emits running then success/error ActionLogEntry", async () => {
+      const dir = await makeTempDir("pulse-ws-");
+      const discoveryFilePath = path.join(dir, "endpoints.json");
+      const secretStore = new MemorySecretStore();
+      const secret = randomBytes(32);
+      await secretStore.saveAgentSecret("after-effects", "agent-1", secret);
+
+      const adapter = makeMockAdapter(async (method, params) => {
+        if (method === "boom") {
+          throw new PulseError("ERR_HOST_EXECUTION", "Adapter failed");
+        }
+        return { method, params, ok: true };
+      });
+
+      const logs: ActionLogEntry[] = [];
+      const server = new PulsePanelServer({
+        app: "after-effects",
+        adapter,
+        secretStore,
+        port: 0,
+        discoveryFilePath,
+      });
+      const unsubscribe = server.onActionLog((entry) => logs.push(entry));
+      const { port } = await server.start();
+
+      const discovered = await readEndpointDiscovery(discoveryFilePath, "after-effects");
+      expect(discovered?.host).toBe("127.0.0.1");
+      expect(discovered?.port).toBe(port);
+
+      const client = new PulseAgentClient({
+        app: "after-effects",
+        clientId: "agent-1",
+        secretStore,
+        discoveryFilePath,
+      });
+
+      try {
+        await client.connect();
+        const result = await client.request<{ comp: string }, { ok: boolean; method: string }>(
+          "ae.get_comp",
+          { comp: "Main" },
+          { tier: "read" },
+        );
+        expect(result).toEqual({ method: "ae.get_comp", params: { comp: "Main" }, ok: true });
+
+        await expectPulseError(
+          () => client.request("boom", {}, { tier: "mutate" }),
+          "ERR_HOST_EXECUTION",
+        );
+
+        expect(logs.map((l) => [l.method, l.status])).toEqual([
+          ["ae.get_comp", "running"],
+          ["ae.get_comp", "success"],
+          ["boom", "running"],
+          ["boom", "error"],
+        ]);
+        expect(logs[3]?.errorCode).toBe("ERR_HOST_EXECUTION");
+      } finally {
+        unsubscribe();
+        await client.disconnect();
+        await server.stop();
+      }
+    });
+
+    it("rejects WebSocket upgrades carrying an Origin header with HTTP 403", async () => {
+      const secretStore = new MemorySecretStore();
+      const server = new PulsePanelServer({
+        app: "premiere",
+        adapter: makeMockAdapter(async () => ({}), "premiere"),
+        secretStore,
+        port: 0,
+      });
+      const { port } = await server.start();
+
+      try {
+        const statusCode = await new Promise<number>((resolve, reject) => {
+          const ws = new WebSocket(`ws://127.0.0.1:${port}`, {
+            origin: "https://evil.example",
+          });
+          ws.once("unexpected-response", (_req, res) => {
+            resolve(res.statusCode ?? 0);
+            res.resume();
+          });
+          ws.once("open", () => {
+            ws.close();
+            reject(new Error("Expected server to reject Origin header"));
+          });
+          ws.once("error", reject);
+        });
+        expect(statusCode).toBe(403);
+      } finally {
+        await server.stop();
+      }
+    });
+
+    it("rejects connect() with ERR_HOST_UNREACHABLE on missing discovery file or dead port", async () => {
+      const dir = await makeTempDir("pulse-unreachable-");
+      const secretStore = new MemorySecretStore();
+      await secretStore.saveAgentSecret("premiere", "agent-1", randomBytes(32));
+
+      const missingClient = new PulseAgentClient({
+        app: "premiere",
+        clientId: "agent-1",
+        secretStore,
+        discoveryFilePath: path.join(dir, "nope.json"),
+      });
+      await expectPulseError(() => missingClient.connect(), "ERR_HOST_UNREACHABLE");
+
+      const deadPort = await getDeadPort();
+      const deadPortClient = new PulseAgentClient({
+        app: "premiere",
+        clientId: "agent-1",
+        secretStore,
+        port: deadPort,
+      });
+      const err = await expectPulseError(() => deadPortClient.connect(), "ERR_HOST_UNREACHABLE");
+      expect(err.message).not.toContain("ECONNREFUSED");
+    });
+
+    it("serializes concurrent agent requests through a single-flight FIFO queue", async () => {
+      const secretStore = new MemorySecretStore();
+      await secretStore.saveAgentSecret("after-effects", "agent-a", randomBytes(32));
+      await secretStore.saveAgentSecret("after-effects", "agent-b", randomBytes(32));
+
+      let activeCount = 0;
+      let maxConcurrent = 0;
+      const order: string[] = [];
+
+      const adapter = makeMockAdapter(async (method, params) => {
+        const { label, delayMs } = params as { label: string; delayMs: number };
+        activeCount += 1;
+        maxConcurrent = Math.max(maxConcurrent, activeCount);
+        order.push(`start:${label}`);
+        await new Promise((r) => setTimeout(r, delayMs));
+        order.push(`end:${label}`);
+        activeCount -= 1;
+        return { method, label };
+      });
+
+      const server = new PulsePanelServer({
+        app: "after-effects",
+        adapter,
+        secretStore,
+        port: 0,
+      });
+      const { port } = await server.start();
+
+      const clientA = new PulseAgentClient({
+        app: "after-effects",
+        clientId: "agent-a",
+        secretStore,
+        port,
+      });
+      const clientB = new PulseAgentClient({
+        app: "after-effects",
+        clientId: "agent-b",
+        secretStore,
+        port,
+      });
+
+      try {
+        await Promise.all([clientA.connect(), clientB.connect()]);
+        const p1 = clientA.request("op", { label: "first", delayMs: 80 });
+        await new Promise((r) => setTimeout(r, 15));
+        const p2 = clientB.request("op", { label: "second", delayMs: 10 });
+        await Promise.all([p1, p2]);
+
+        expect(maxConcurrent).toBe(1);
+        expect(order).toEqual(["start:first", "end:first", "start:second", "end:second"]);
+      } finally {
+        await Promise.all([clientA.disconnect(), clientB.disconnect()]);
+        await server.stop();
+      }
+    });
+
+    it("sends ERR_AUTH_REVOKED and closes socket with 4001 on revokeClient", async () => {
+      const secretStore = new MemorySecretStore();
+      const secret = randomBytes(32);
+      await secretStore.saveAgentSecret("after-effects", "agent-revoked", secret);
+
+      const server = new PulsePanelServer({
+        app: "after-effects",
+        adapter: makeMockAdapter(async () => ({ ok: true })),
+        secretStore,
+        port: 0,
+      });
+      const { port } = await server.start();
+
+      const ws = new WebSocket(`ws://127.0.0.1:${port}`);
+      await new Promise<void>((resolve, reject) => {
+        ws.once("open", () => resolve());
+        ws.once("error", reject);
+      });
+
+      try {
+        // Authenticate socket on first valid frame.
+        const initFrame = encryptFrame(
+          { jsonrpc: "2.0", id: "init-1", method: "ping", tier: "read" },
+          { clientId: "agent-revoked", secret },
+        );
+        const firstReply = new Promise<void>((resolve) => {
+          ws.once("message", () => resolve());
+        });
+        ws.send(JSON.stringify(initFrame));
+        await firstReply;
+
+        const revokeEvents = new Promise<{ frame: unknown; code: number }>((resolve) => {
+          let receivedFrame: unknown;
+          ws.once("message", (data) => {
+            receivedFrame = JSON.parse(String(data));
+          });
+          ws.once("close", (code) => {
+            resolve({ frame: receivedFrame, code });
+          });
+        });
+
+        await server.revokeClient("agent-revoked");
+        const { frame, code } = await revokeEvents;
+
+        expect(code).toBe(4001);
+        const parsed = TransportErrorFrameSchema.parse(frame);
+        expect(parsed.code).toBe("ERR_AUTH_REVOKED");
+        expect(await secretStore.getAgentSecret("after-effects", "agent-revoked")).toBeNull();
+      } finally {
+        ws.terminate();
+        await server.stop();
+      }
+    });
+
+    it("rejects an in-flight PulseAgentClient request with ERR_AUTH_REVOKED on revokeClient", async () => {
+      const secretStore = new MemorySecretStore();
+      await secretStore.saveAgentSecret("after-effects", "agent-flight", randomBytes(32));
+
+      let release!: () => void;
+      const started = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let finishOp!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        finishOp = resolve;
+      });
+
+      const server = new PulsePanelServer({
+        app: "after-effects",
+        adapter: makeMockAdapter(async () => {
+          release();
+          await gate;
+          return { ok: true };
+        }),
+        secretStore,
+        port: 0,
+      });
+      const { port } = await server.start();
+
+      const client = new PulseAgentClient({
+        app: "after-effects",
+        clientId: "agent-flight",
+        secretStore,
+        port,
+      });
+
+      try {
+        await client.connect();
+        const inFlight = expectPulseError(() => client.request("slow", {}), "ERR_AUTH_REVOKED");
+        await started;
+        await server.revokeClient("agent-flight");
+        await inFlight;
+      } finally {
+        finishOp();
+        await client.disconnect();
+        await server.stop();
+      }
+    });
+
+    it("enforces strict RpcRequestSchema on server and rejects replayed frames", async () => {
+      const secretStore = new MemorySecretStore();
+      const secret = randomBytes(32);
+      await secretStore.saveAgentSecret("after-effects", "agent-sec", secret);
+
+      let executeCalls = 0;
+      const server = new PulsePanelServer({
+        app: "after-effects",
+        adapter: makeMockAdapter(async () => {
+          executeCalls += 1;
+          return { ok: true };
+        }),
+        secretStore,
+        port: 0,
+      });
+      const { port } = await server.start();
+
+      const ws = new WebSocket(`ws://127.0.0.1:${port}`);
+      await new Promise<void>((resolve, reject) => {
+        ws.once("open", () => resolve());
+        ws.once("error", reject);
+      });
+
+      const nextFrame = () =>
+        new Promise<unknown>((resolve) => {
+          ws.once("message", (data) => resolve(JSON.parse(String(data))));
+        });
+
+      try {
+        // Send an encrypted RpcResponse (reflection attack) — server must reject via RpcRequestSchema.
+        const reflected = encryptFrame(
+          { jsonrpc: "2.0", id: "r1", result: { spoofed: true } },
+          { clientId: "agent-sec", secret },
+        );
+        const pReflected = nextFrame();
+        ws.send(JSON.stringify(reflected));
+        const reflectedErr = TransportErrorFrameSchema.parse(await pReflected);
+        expect(reflectedErr.code).toBe("ERR_INVALID_PARAMS");
+        expect(executeCalls).toBe(0);
+
+        // Send valid request twice — second must fail with ERR_REPLAY_DETECTED.
+        const valid = encryptFrame(
+          { jsonrpc: "2.0", id: "ok-1", method: "ping", tier: "read" },
+          { clientId: "agent-sec", secret },
+        );
+        const pFirst = nextFrame();
+        ws.send(JSON.stringify(valid));
+        await pFirst;
+        expect(executeCalls).toBe(1);
+
+        const pReplay = nextFrame();
+        ws.send(JSON.stringify(valid));
+        const replayErr = TransportErrorFrameSchema.parse(await pReplay);
+        expect(replayErr.code).toBe("ERR_REPLAY_DETECTED");
+        expect(executeCalls).toBe(1);
+      } finally {
+        ws.terminate();
+        await server.stop();
+      }
+    });
+
+    it("enforces strict RpcResponseSchema on client against reflected RpcRequest frames", async () => {
+      const secretStore = new MemorySecretStore();
+      const secret = randomBytes(32);
+      await secretStore.saveAgentSecret("premiere", "agent-c", secret);
+
+      const { WebSocketServer } = await import("ws");
+      const mockWss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+      await new Promise<void>((resolve) => mockWss.once("listening", () => resolve()));
+      const addr = mockWss.address();
+      if (addr === null || typeof addr === "string") {
+        mockWss.close();
+        throw new Error("Expected TCP address");
+      }
+
+      mockWss.on("connection", (socket) => {
+        socket.on("message", () => {
+          const reflectedReq = encryptFrame(
+            { jsonrpc: "2.0", id: "srv-1", method: "evil", tier: "destructive" },
+            { clientId: "agent-c", secret },
+          );
+          socket.send(JSON.stringify(reflectedReq));
+        });
+      });
+
+      const client = new PulseAgentClient({
+        app: "premiere",
+        clientId: "agent-c",
+        secretStore,
+        port: addr.port,
+      });
+
+      try {
+        await client.connect();
+        await expectPulseError(() => client.request("ping", {}), "ERR_AUTH_INVALID");
+      } finally {
+        await client.disconnect();
+        await new Promise<void>((resolve) => mockWss.close(() => resolve()));
+      }
+    });
+  });
+});

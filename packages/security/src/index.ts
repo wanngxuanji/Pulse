@@ -15,3 +15,26 @@ export {
   type DecryptFrameOptions,
   type EncryptFrameOptions,
 } from "./crypto/frame.js";
+
+export { type SecretStore } from "./keystore/types.js";
+export { MemorySecretStore } from "./keystore/memory.js";
+export {
+  WindowsDpapiSecretStore,
+  type WindowsDpapiSecretStoreOptions,
+} from "./keystore/windows-dpapi.js";
+
+export {
+  DEFAULT_PORTS,
+  EndpointRecordSchema,
+  readEndpointDiscovery,
+  writeEndpointDiscovery,
+  type EndpointRecord,
+} from "./transport/discovery.js";
+
+export { PulsePanelServer, type PulsePanelServerOptions } from "./transport/panel-server.js";
+
+export {
+  PulseAgentClient,
+  type AgentRequestOptions,
+  type PulseAgentClientOptions,
+} from "./transport/agent-client.js";
