@@ -78,6 +78,7 @@ export class AePanelRuntime {
   private readonly approvalQueue: DeferredApproval[] = [];
 
   private unsubscribeLogs: (() => void) | null = null;
+  private lifecycleQueue: Promise<void> = Promise.resolve();
   private lifecycleEpoch = 0;
   private running = false;
   private locked = false;
@@ -231,7 +232,20 @@ export class AePanelRuntime {
     });
   }
 
-  async start(): Promise<{ port: number }> {
+  private enqueueLifecycle<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.lifecycleQueue.then(task, task);
+    this.lifecycleQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  start(): Promise<{ port: number }> {
+    return this.enqueueLifecycle(() => this.startInternal());
+  }
+
+  private async startInternal(): Promise<{ port: number }> {
     if (this.running && !this.locked && this.snapshot.port !== null) {
       return { port: this.snapshot.port };
     }
@@ -262,11 +276,6 @@ export class AePanelRuntime {
       throw err;
     }
 
-    if (epoch !== this.lifecycleEpoch) {
-      await this.server.stop();
-      throw new Error("Panel runtime startup was cancelled");
-    }
-
     this.running = true;
 
     let pairedClients: string[] = [];
@@ -279,19 +288,11 @@ export class AePanelRuntime {
       lastError = formatErrorMessage(err);
     }
 
-    if (epoch !== this.lifecycleEpoch) {
-      return { port };
-    }
-
     try {
       capabilities = await this.adapter.getCapabilities();
     } catch (err) {
       capabilities = null;
       lastError = formatErrorMessage(err);
-    }
-
-    if (epoch !== this.lifecycleEpoch) {
-      return { port };
     }
 
     this.updateSnapshot({
@@ -316,7 +317,11 @@ export class AePanelRuntime {
     return { port };
   }
 
-  async stop(): Promise<void> {
+  stop(): Promise<void> {
+    return this.enqueueLifecycle(() => this.stopInternal());
+  }
+
+  private async stopInternal(): Promise<void> {
     this.lifecycleEpoch += 1;
     this.running = false;
     this.unsubscribeLogs?.();
@@ -371,21 +376,24 @@ export class AePanelRuntime {
 
   async revokeClient(clientId: string): Promise<void> {
     const removedApproval = this.dismissApprovals((entry) => entry.request.clientId === clientId);
+    if (removedApproval) {
+      this.updateSnapshot({
+        pendingApproval: this.approvalQueue[0]?.request ?? null,
+      });
+    }
+
     await this.server.revokeClient(clientId);
 
     const pairedClients = await this.secretStore.listAgentIds(APP_ID);
     const connectedClients = this.snapshot.connectedClients.filter((id) => id !== clientId);
     const activePairing =
       this.snapshot.activePairing?.clientId === clientId ? null : this.snapshot.activePairing;
-    const pendingApproval = removedApproval
-      ? (this.approvalQueue[0]?.request ?? null)
-      : this.snapshot.pendingApproval;
 
     this.updateSnapshot({
       pairedClients,
       connectedClients,
       activePairing,
-      pendingApproval,
+      pendingApproval: this.approvalQueue[0]?.request ?? null,
       lastError: null,
     });
   }
@@ -451,15 +459,17 @@ export class AePanelRuntime {
     this.updateSnapshot(this.syncPolicyPatch());
   }
 
-  async toggleLock(): Promise<void> {
-    if (this.locked || !this.running) {
-      this.locked = false;
-      await this.start();
-      return;
-    }
+  toggleLock(): Promise<void> {
+    return this.enqueueLifecycle(async () => {
+      if (this.locked || !this.running) {
+        this.locked = false;
+        await this.startInternal();
+        return;
+      }
 
-    this.locked = true;
-    await this.stop();
+      this.locked = true;
+      await this.stopInternal();
+    });
   }
 
   async undoLast(): Promise<void> {

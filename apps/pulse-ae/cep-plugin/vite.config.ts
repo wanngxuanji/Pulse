@@ -18,6 +18,24 @@ function cepAssetsPlugin(): Plugin {
   return {
     name: "pulse-cep-assets",
     apply: "build",
+    async buildStart() {
+      await fs.rm(path.join(cepOutDir, "assets"), { recursive: true, force: true });
+    },
+    transformIndexHtml: {
+      order: "post",
+      handler(html) {
+        return html.replace(/<(script|link)\b[^>]*>/gi, (tag) => {
+          let next = tag.replace(/\s+crossorigin(?:=(?:"[^"]*"|'[^']*'|[^\s>]+))?/gi, "");
+          if (/^<script\b/i.test(next) && /\s+type=(?:"module"|'module')/i.test(next)) {
+            next = next.replace(/\s+type=(?:"module"|'module')/gi, "");
+            if (!/\s+defer(?:\s|=|>)/i.test(next)) {
+              next = next.replace(/^<script\b/i, "<script defer");
+            }
+          }
+          return next;
+        });
+      },
+    },
     async closeBundle() {
       await fs.mkdir(path.dirname(manifestDest), { recursive: true });
       await fs.copyFile(manifestSrc, manifestDest);
@@ -48,9 +66,16 @@ export default defineConfig({
   base: "./",
   plugins: [react(), cepAssetsPlugin()],
   build: {
+    target: "chrome99",
     outDir: cepOutDir,
     emptyOutDir: false,
     sourcemap: true,
+    rollupOptions: {
+      output: {
+        format: "iife",
+        inlineDynamicImports: true,
+      },
+    },
   },
   test: {
     root: pluginRoot,

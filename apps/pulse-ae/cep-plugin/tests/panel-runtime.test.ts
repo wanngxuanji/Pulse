@@ -1,6 +1,9 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   AE_METHODS,
   PulseError,
@@ -17,6 +20,11 @@ import {
 } from "@pulse/security";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AePanelRuntime } from "../src/panel-runtime.js";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const pluginRoot = path.resolve(__dirname, "..");
+const requireFromTest = createRequire(import.meta.url);
 
 const BASE_CAPABILITIES: HostCapabilities = {
   app: "after-effects",
@@ -426,5 +434,109 @@ describe("AePanelRuntime", () => {
 
     const outcome = await pendingReq;
     expect(outcome).toBeInstanceOf(PulseError);
+  });
+
+  it("clears pendingApproval synchronously on revokeClient even if server revocation fails", async () => {
+    const discoveryFilePath = await makeDiscoveryPath();
+    const secretStore = new MemorySecretStore();
+    const runtime = new AePanelRuntime({
+      adapter: createMockAdapter(),
+      secretStore,
+      port: 0,
+      discoveryFilePath,
+      approvalTimeoutMs: 60_000,
+    });
+    runtimes.push(runtime);
+    const { port } = await runtime.start();
+    await runtime.startPairing("claude-code");
+    runtime.setConfirmMutations(true);
+
+    const client = new PulseAgentClient({
+      app: "after-effects",
+      clientId: "claude-code",
+      secretStore,
+      port,
+    });
+    clients.push(client);
+    await client.connect();
+
+    const pendingReq = client
+      .request(AE_METHODS.CREATE_COMP, { name: "RevokedPending" }, { tier: "mutate" })
+      .catch((err: unknown) => err);
+
+    await waitFor(() => runtime.getSnapshot().pendingApproval !== null);
+
+    vi.spyOn(secretStore, "revokeAgentSecret").mockRejectedValueOnce(new Error("dpapi boom"));
+    const revokePromise = runtime.revokeClient("claude-code");
+    expect(runtime.getSnapshot().pendingApproval).toBeNull();
+
+    await expect(revokePromise).rejects.toThrow("dpapi boom");
+    expect(runtime.getSnapshot().pendingApproval).toBeNull();
+
+    const outcome = await pendingReq;
+    expect(outcome).toBeInstanceOf(PulseError);
+  });
+
+  it("serializes overlapping start(), stop(), and start() calls without tearing down the newest server", async () => {
+    const discoveryFilePath = await makeDiscoveryPath();
+    const secretStore = new MemorySecretStore();
+    const runtime = new AePanelRuntime({
+      adapter: createMockAdapter(),
+      secretStore,
+      port: 0,
+      discoveryFilePath,
+    });
+    runtimes.push(runtime);
+
+    const pStart1 = runtime.start();
+    const pStop = runtime.stop();
+    const pStart2 = runtime.start();
+
+    const [res1, , res2] = await Promise.all([pStart1, pStop, pStart2]);
+    expect(res1.port).toBeGreaterThan(0);
+    expect(res2.port).toBeGreaterThan(0);
+    expect(runtime.getSnapshot().connectionState).toBe("listening");
+    expect(runtime.getSnapshot().port).toBe(res2.port);
+
+    await runtime.startPairing("claude-code");
+    const client = new PulseAgentClient({
+      app: "after-effects",
+      clientId: "claude-code",
+      secretStore,
+      port: res2.port,
+    });
+    clients.push(client);
+    await client.connect();
+
+    const effects = await client.request<Record<string, never>, { totalCount: number }>(
+      AE_METHODS.LIST_EFFECTS,
+      {},
+      { tier: "read" },
+    );
+    expect(effects.totalCount).toBe(INITIAL_EFFECTS.length);
+  });
+});
+
+describe("CEP 12 dist/cep/index.html", () => {
+  it('loads the built JS bundle as a classic deferred script without type="module" or crossorigin', async () => {
+    const vitePackageJson = requireFromTest.resolve("vite/package.json");
+    const viteBin = path.join(path.dirname(vitePackageJson), "bin", "vite.js");
+    execFileSync(process.execPath, [viteBin, "build"], {
+      cwd: pluginRoot,
+      env: { ...process.env, NODE_ENV: "production" },
+      stdio: "pipe",
+    });
+
+    const htmlPath = path.join(pluginRoot, "dist", "cep", "index.html");
+    const html = await fs.readFile(htmlPath, "utf8");
+
+    expect(html).toMatch(/<script\b[^>]*\bsrc="\.\/assets\/[^"]+\.js"[^>]*>/i);
+    expect(html).not.toMatch(/\btype=["']module["']/i);
+    expect(html).not.toMatch(/\bcrossorigin\b/i);
+
+    const scriptMatch = html.match(/src="\.\/assets\/([^"]+\.js)"/i);
+    expect(scriptMatch?.[1]).toBeDefined();
+    const assetFiles = await fs.readdir(path.join(pluginRoot, "dist", "cep", "assets"));
+    expect(assetFiles).toContain(scriptMatch![1]);
   });
 });
