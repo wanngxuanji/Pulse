@@ -8,6 +8,7 @@ export {
 } from "./errors.js";
 
 export {
+  ClientIdSchema,
   EncryptedFrameEnvelopeSchema,
   JsonRpcIdSchema,
   PermissionTierSchema,
@@ -17,6 +18,7 @@ export {
   RpcResponseSchema,
   RpcSuccessResponseSchema,
   TransportErrorFrameSchema,
+  type ClientId,
   type EncryptedFrameEnvelope,
   type JsonRpcId,
   type PermissionTier,

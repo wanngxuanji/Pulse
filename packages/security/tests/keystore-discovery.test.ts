@@ -81,11 +81,7 @@ async function getDeadPort(): Promise<number> {
 }
 
 function makeMockAdapter(
-  handler: <TParams, TResult>(
-    method: string,
-    params: TParams,
-    ctx: ExecutionContext,
-  ) => Promise<TResult>,
+  handler: (method: string, params: unknown, ctx: ExecutionContext) => Promise<unknown>,
   app: "premiere" | "after-effects" = "after-effects",
 ): HostAdapter {
   const capabilities: HostCapabilities = {
@@ -101,7 +97,13 @@ function makeMockAdapter(
     async getCapabilities() {
       return capabilities;
     },
-    execute: handler,
+    async execute<TParams, TResult>(
+      method: string,
+      params: TParams,
+      ctx: ExecutionContext,
+    ): Promise<TResult> {
+      return (await handler(method, params, ctx)) as TResult;
+    },
   };
 }
 
@@ -144,6 +146,33 @@ describe("@pulse/security keystore, discovery, and loopback WS transport", () =>
       expect((await store.getAgentSecret("after-effects", "agent-shared"))?.equals(aeSecret)).toBe(
         true,
       );
+    });
+
+    it("rejects path-traversal and invalid clientId values with ERR_INVALID_PARAMS", async () => {
+      const store = new MemorySecretStore();
+      const secret = randomBytes(32);
+
+      for (const badId of [
+        "../evil",
+        "..\\evil",
+        "a/b",
+        ".",
+        "..",
+        "",
+        "bad id",
+        "a:b",
+        "a".repeat(129),
+      ]) {
+        await expectPulseError(
+          () => store.saveAgentSecret("premiere", badId, secret),
+          "ERR_INVALID_PARAMS",
+        );
+        await expectPulseError(() => store.getAgentSecret("premiere", badId), "ERR_INVALID_PARAMS");
+        await expectPulseError(
+          () => store.revokeAgentSecret("premiere", badId),
+          "ERR_INVALID_PARAMS",
+        );
+      }
     });
   });
 
@@ -188,7 +217,17 @@ describe("@pulse/security keystore, discovery, and loopback WS transport", () =>
       const store = new WindowsDpapiSecretStore({ storageDir });
       const secret = randomBytes(32);
 
-      for (const badId of ["../evil", "..\\evil", "a/b", ".", "..", "", "bad id"]) {
+      for (const badId of [
+        "../evil",
+        "..\\evil",
+        "a/b",
+        ".",
+        "..",
+        "",
+        "bad id",
+        "a:b",
+        "a".repeat(129),
+      ]) {
         await expectPulseError(
           () => store.saveAgentSecret("premiere", badId, secret),
           "ERR_INVALID_PARAMS",
@@ -859,6 +898,71 @@ describe("@pulse/security keystore, discovery, and loopback WS transport", () =>
         releaseLookup();
         oldWs.terminate();
         await newClient.disconnect();
+        await server.stop();
+      }
+    });
+
+    it("rejects pending requests immediately when secretStore.getAgentSecret throws during response decryption", async () => {
+      const serverStore = new MemorySecretStore();
+      const secret = randomBytes(32);
+      await serverStore.saveAgentSecret("after-effects", "agent-decrypt-fail", secret);
+
+      const server = new PulsePanelServer({
+        app: "after-effects",
+        adapter: makeMockAdapter(async () => ({ ok: true })),
+        secretStore: serverStore,
+        port: 0,
+      });
+      const { port } = await server.start();
+
+      let throwOnCall: Error | null = null;
+      let callCount = 0;
+      const clientStore = {
+        saveAgentSecret: serverStore.saveAgentSecret.bind(serverStore),
+        listAgentIds: serverStore.listAgentIds.bind(serverStore),
+        revokeAgentSecret: serverStore.revokeAgentSecret.bind(serverStore),
+        async getAgentSecret(app: "premiere" | "after-effects", clientId: string) {
+          callCount += 1;
+          if (callCount === 2 && throwOnCall !== null) {
+            throw throwOnCall;
+          }
+          return await serverStore.getAgentSecret(app, clientId);
+        },
+      };
+
+      const client = new PulseAgentClient({
+        app: "after-effects",
+        clientId: "agent-decrypt-fail",
+        secretStore: clientStore,
+        port,
+      });
+
+      try {
+        await client.connect();
+
+        // Fail with a PulseError on the response-decryption lookup (after request() has already sent).
+        callCount = 0;
+        throwOnCall = new PulseError("ERR_HOST_EXECUTION", "Keystore read failed");
+        const startedAt = Date.now();
+        const pulseErr = await expectPulseError(
+          () => client.request("ping", {}, { timeoutMs: 5_000 }),
+          "ERR_HOST_EXECUTION",
+        );
+        expect(pulseErr.message).toBe("Keystore read failed");
+        expect(Date.now() - startedAt).toBeLessThan(1_500);
+
+        // Also verify non-PulseError failures wrap into PulseError("ERR_HOST_EXECUTION", ...).
+        callCount = 0;
+        throwOnCall = new Error("Disk I/O error");
+        const genericStart = Date.now();
+        const wrappedErr = await expectPulseError(
+          () => client.request("ping", {}, { timeoutMs: 5_000 }),
+          "ERR_HOST_EXECUTION",
+        );
+        expect(wrappedErr.message).toBe("Failed to load agent credential");
+        expect(Date.now() - genericStart).toBeLessThan(1_500);
+      } finally {
+        await client.disconnect();
         await server.stop();
       }
     });

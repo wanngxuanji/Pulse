@@ -1,4 +1,4 @@
-import { PulseAppIdSchema, PulseError, type PulseAppId } from "@pulse/protocol";
+import { ClientIdSchema, PulseAppIdSchema, PulseError, type PulseAppId } from "@pulse/protocol";
 import type { SecretStore } from "./types.js";
 
 function assertValidApp(app: PulseAppId): void {
@@ -8,8 +8,8 @@ function assertValidApp(app: PulseAppId): void {
 }
 
 function assertValidClientId(clientId: string): void {
-  if (typeof clientId !== "string" || clientId.length === 0) {
-    throw new PulseError("ERR_INVALID_PARAMS", "clientId must be a non-empty string");
+  if (!ClientIdSchema.safeParse(clientId).success) {
+    throw new PulseError("ERR_INVALID_PARAMS", "Invalid clientId");
   }
 }
 

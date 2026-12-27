@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { PulseErrorCodeSchema } from "./errors.js";
-import { PermissionTierSchema, PulseAppIdSchema } from "./rpc.js";
+import { ClientIdSchema, PermissionTierSchema, PulseAppIdSchema } from "./rpc.js";
 
 export const ActionLogStatusSchema = z.enum(["running", "success", "blocked", "error"]);
 export type ActionLogStatus = z.infer<typeof ActionLogStatusSchema>;
@@ -8,7 +8,7 @@ export type ActionLogStatus = z.infer<typeof ActionLogStatusSchema>;
 export const ActionLogEntrySchema = z.object({
   id: z.string().min(1),
   app: PulseAppIdSchema,
-  clientId: z.string().min(1),
+  clientId: ClientIdSchema,
   method: z.string().min(1),
   tier: PermissionTierSchema,
   summary: z.string().min(1),

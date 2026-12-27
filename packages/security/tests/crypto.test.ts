@@ -195,14 +195,26 @@ describe("@pulse/security crypto core", () => {
     });
 
     it("validates createPairingBundle arguments", async () => {
-      await expectPulseError(
-        () =>
-          createPairingBundle({
-            app: "after-effects",
-            clientId: "",
-          }),
-        "ERR_INVALID_PARAMS",
-      );
+      for (const badId of [
+        "",
+        ".",
+        "..",
+        "../evil",
+        "..\\evil",
+        "a/b",
+        "bad id",
+        "a:b",
+        "a".repeat(129),
+      ]) {
+        await expectPulseError(
+          () =>
+            createPairingBundle({
+              app: "after-effects",
+              clientId: badId,
+            }),
+          "ERR_INVALID_PARAMS",
+        );
+      }
       await expectPulseError(
         () =>
           createPairingBundle({
@@ -330,10 +342,22 @@ describe("@pulse/security crypto core", () => {
     });
 
     it("rejects invalid encryptFrame options", async () => {
-      await expectPulseError(
-        () => encryptFrame(sampleRequest, { clientId: "", secret: randomBytes(32) }),
-        "ERR_INVALID_PARAMS",
-      );
+      for (const badId of [
+        "",
+        ".",
+        "..",
+        "../evil",
+        "..\\evil",
+        "a/b",
+        "bad id",
+        "a:b",
+        "a".repeat(129),
+      ]) {
+        await expectPulseError(
+          () => encryptFrame(sampleRequest, { clientId: badId, secret: randomBytes(32) }),
+          "ERR_INVALID_PARAMS",
+        );
+      }
       await expectPulseError(
         () => encryptFrame(sampleRequest, { clientId: "c1", secret: randomBytes(16) }),
         "ERR_INVALID_PARAMS",

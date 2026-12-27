@@ -7,6 +7,16 @@ export type PulseAppId = z.infer<typeof PulseAppIdSchema>;
 export const PermissionTierSchema = z.enum(["read", "mutate", "destructive"]);
 export type PermissionTier = z.infer<typeof PermissionTierSchema>;
 
+export const ClientIdSchema = z
+  .string()
+  .min(1)
+  .max(128)
+  .regex(/^[a-zA-Z0-9._-]+$/)
+  .refine((v) => v !== "." && v !== "..", {
+    message: "clientId cannot be '.' or '..'",
+  });
+export type ClientId = z.infer<typeof ClientIdSchema>;
+
 export const JsonRpcIdSchema = z.union([z.string().min(1), z.number().finite()]);
 export type JsonRpcId = z.infer<typeof JsonRpcIdSchema>;
 
@@ -59,7 +69,7 @@ export const RpcResponseSchema: z.ZodType<RpcResponse> = z.union([
 
 export const EncryptedFrameEnvelopeSchema = z.object({
   v: z.literal(1),
-  clientId: z.string().min(1),
+  clientId: ClientIdSchema,
   timestamp: z.number().int().nonnegative(),
   nonce: z.string().min(1),
   iv: z.string().min(1),

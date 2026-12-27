@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, randomBytes, randomInt, scrypt } from "node:crypto";
-import { PulseAppIdSchema, PulseError, type PulseAppId } from "@pulse/protocol";
+import { ClientIdSchema, PulseAppIdSchema, PulseError, type PulseAppId } from "@pulse/protocol";
 import { z } from "zod";
 
 const PAIRING_KEY_PREFIX = "pulse-pair-v1.";
@@ -27,7 +27,7 @@ const PairingEnvelopeSchema = z
 const PairingPayloadSchema = z
   .object({
     app: PulseAppIdSchema,
-    clientId: z.string().min(1),
+    clientId: ClientIdSchema,
     secret: z.string().regex(BASE64URL_REGEX),
   })
   .strict();
@@ -114,8 +114,9 @@ export async function createPairingBundle(input: CreatePairingBundleInput): Prom
   if (!appResult.success) {
     throw new PulseError("ERR_INVALID_PARAMS", "Invalid Pulse app identifier");
   }
-  if (typeof input.clientId !== "string" || input.clientId.length === 0) {
-    throw new PulseError("ERR_INVALID_PARAMS", "clientId must be a non-empty string");
+  const clientIdResult = ClientIdSchema.safeParse(input.clientId);
+  if (!clientIdResult.success) {
+    throw new PulseError("ERR_INVALID_PARAMS", "Invalid clientId");
   }
   if (
     input.secret !== undefined &&
@@ -146,7 +147,7 @@ export async function createPairingBundle(input: CreatePairingBundleInput): Prom
     const plaintext = Buffer.from(
       JSON.stringify({
         app: appResult.data,
-        clientId: input.clientId,
+        clientId: clientIdResult.data,
         secret: secret.toString("base64url"),
       }),
       "utf8",

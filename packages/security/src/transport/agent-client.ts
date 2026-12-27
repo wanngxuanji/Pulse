@@ -215,7 +215,17 @@ export class PulseAgentClient {
       return;
     }
 
-    const secret = await this.secretStore.getAgentSecret(this.app, this.clientId);
+    let secret: Buffer | null;
+    try {
+      secret = await this.secretStore.getAgentSecret(this.app, this.clientId);
+    } catch (err) {
+      this.rejectAllPending(
+        err instanceof PulseError
+          ? err
+          : new PulseError("ERR_HOST_EXECUTION", "Failed to load agent credential"),
+      );
+      return;
+    }
     if (secret === null) {
       this.rejectAllPending(
         new PulseError("ERR_AUTH_REVOKED", "Agent credential is missing or revoked"),

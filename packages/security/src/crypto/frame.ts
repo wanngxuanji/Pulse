@@ -7,6 +7,7 @@ import {
   timingSafeEqual,
 } from "node:crypto";
 import {
+  ClientIdSchema,
   EncryptedFrameEnvelopeSchema,
   PulseError,
   type EncryptedFrameEnvelope,
@@ -84,8 +85,8 @@ function computeHmac(macKey: Buffer, canonical: string): Buffer {
 
 /** Encrypts a JSON-serializable payload with AES-256-GCM and authenticates it with HKDF-derived HMAC-SHA256. */
 export function encryptFrame(payload: unknown, opts: EncryptFrameOptions): EncryptedFrameEnvelope {
-  if (typeof opts.clientId !== "string" || opts.clientId.length === 0) {
-    throw new PulseError("ERR_INVALID_PARAMS", "clientId must be a non-empty string");
+  if (!ClientIdSchema.safeParse(opts.clientId).success) {
+    throw new PulseError("ERR_INVALID_PARAMS", "Invalid clientId");
   }
   const timestamp = opts.nowMs ?? Date.now();
   if (!Number.isInteger(timestamp) || timestamp < 0) {

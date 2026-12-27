@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
   ActionLogEntrySchema,
+  ClientIdSchema,
   EncryptedFrameEnvelopeSchema,
   HostCapabilitiesSchema,
   PermissionTierSchema,
   PulseAppIdSchema,
   PulseError,
   PulseErrorCodeSchema,
+  RpcErrorSchema,
   RpcRequestSchema,
   RpcResponseSchema,
   TransportErrorFrameSchema,
@@ -87,6 +89,59 @@ describe("@pulse/protocol", () => {
           error: { code: "ERR_TIMEOUT", message: "Timed out" },
         }),
       ).toThrow();
+    });
+  });
+
+  describe("ClientIdSchema", () => {
+    const invalidClientIds = [
+      "",
+      ".",
+      "..",
+      "../evil",
+      "..\\evil",
+      "a/b",
+      "bad id",
+      "a:b",
+      "a".repeat(129),
+    ];
+
+    it("accepts canonical clientIds and rejects traversal, delimiter, whitespace, and overlong values", () => {
+      for (const validId of ["claude-code", "agent.ae_1-ok", "a", "a".repeat(128)]) {
+        expect(ClientIdSchema.parse(validId)).toBe(validId);
+      }
+      for (const badId of invalidClientIds) {
+        expect(() => ClientIdSchema.parse(badId)).toThrow();
+      }
+    });
+
+    it("enforces ClientIdSchema on EncryptedFrameEnvelopeSchema and ActionLogEntrySchema", () => {
+      const validEnvelope = {
+        v: 1,
+        clientId: "claude-code",
+        timestamp: 1700000000000,
+        nonce: "abc1234567890123",
+        iv: "base64iv",
+        ciphertext: "base64ct",
+        authTag: "base64tag",
+        hmac: "hexmac",
+      };
+      const validLog = {
+        id: "act-1",
+        app: "after-effects",
+        clientId: "claude-code",
+        method: "ae.apply_effect",
+        tier: "mutate",
+        summary: "Applying Glow",
+        status: "running",
+        startedAt: 1700000000000,
+      };
+
+      for (const badId of invalidClientIds) {
+        expect(() =>
+          EncryptedFrameEnvelopeSchema.parse({ ...validEnvelope, clientId: badId }),
+        ).toThrow();
+        expect(() => ActionLogEntrySchema.parse({ ...validLog, clientId: badId })).toThrow();
+      }
     });
   });
 
@@ -292,6 +347,22 @@ describe("@pulse/protocol", () => {
         code: "ERR_TIMESTAMP_SKEW",
         message: "Clock skew too high",
         details: { skewMs: 31_000 },
+      });
+    });
+
+    it("normalizes empty or whitespace-only messages to the error code so toRpcError() satisfies RpcErrorSchema", () => {
+      const emptyErr = new PulseError("ERR_HOST_EXECUTION", "");
+      expect(emptyErr.message).toBe("ERR_HOST_EXECUTION");
+      expect(RpcErrorSchema.parse(emptyErr.toRpcError())).toEqual({
+        code: "ERR_HOST_EXECUTION",
+        message: "ERR_HOST_EXECUTION",
+      });
+
+      const whitespaceErr = new PulseError("ERR_TIMEOUT", "   \t\n  ");
+      expect(whitespaceErr.message).toBe("ERR_TIMEOUT");
+      expect(RpcErrorSchema.parse(whitespaceErr.toRpcError())).toEqual({
+        code: "ERR_TIMEOUT",
+        message: "ERR_TIMEOUT",
       });
     });
 

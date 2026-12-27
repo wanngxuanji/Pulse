@@ -37,7 +37,8 @@ export class PulseError extends Error {
     details?: Record<string, unknown>,
     options?: ErrorOptions,
   ) {
-    super(message, options);
+    const normalizedMessage = message.trim().length === 0 ? code : message;
+    super(normalizedMessage, options);
     this.name = "PulseError";
     this.code = code;
     if (details !== undefined) {

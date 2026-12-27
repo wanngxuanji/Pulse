@@ -3,10 +3,9 @@ import { randomUUID } from "node:crypto";
 import { mkdir, open, readdir, readFile, rename, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
-import { PulseAppIdSchema, PulseError, type PulseAppId } from "@pulse/protocol";
+import { ClientIdSchema, PulseAppIdSchema, PulseError, type PulseAppId } from "@pulse/protocol";
 import type { SecretStore } from "./types.js";
 
-const CLIENT_ID_REGEX = /^[a-zA-Z0-9._-]+$/;
 const DPAPI_EXTENSION = ".dpapi";
 const DEFAULT_DPAPI_TIMEOUT_MS = 10_000;
 
@@ -55,13 +54,7 @@ function assertValidApp(app: PulseAppId): void {
 }
 
 function assertValidClientId(clientId: string): void {
-  if (
-    typeof clientId !== "string" ||
-    clientId.length === 0 ||
-    clientId === "." ||
-    clientId === ".." ||
-    !CLIENT_ID_REGEX.test(clientId)
-  ) {
+  if (!ClientIdSchema.safeParse(clientId).success) {
     throw new PulseError("ERR_INVALID_PARAMS", "Invalid clientId");
   }
 }
@@ -264,12 +257,7 @@ export class WindowsDpapiSecretStore implements SecretStore {
         continue;
       }
       const clientId = name.slice(prefix.length, name.length - DPAPI_EXTENSION.length);
-      if (
-        clientId.length > 0 &&
-        clientId !== "." &&
-        clientId !== ".." &&
-        CLIENT_ID_REGEX.test(clientId)
-      ) {
+      if (ClientIdSchema.safeParse(clientId).success) {
         ids.push(clientId);
       }
     }
