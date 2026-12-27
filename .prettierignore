@@ -1,0 +1,9 @@
+.agents/
+docs/reference-skills/
+.superpowers/
+dist/
+build/
+out/
+node_modules/
+.turbo/
+pnpm-lock.yaml
