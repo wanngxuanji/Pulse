@@ -1,0 +1,476 @@
+import type { ActivePairingDisplay, ConnectionState } from "@pulse/panel-ui";
+import {
+  AE_METHODS,
+  type ActionLogEntry,
+  type AeEffectInfo,
+  type AeListEffectsResult,
+  type ApprovalDecision,
+  type ApprovalRequest,
+  type HostAdapter,
+  type HostCapabilities,
+} from "@pulse/protocol";
+import { PulsePanelServer, createPairingBundle, type SecretStore } from "@pulse/security";
+
+const APP_ID = "after-effects" as const;
+const DEFAULT_MAX_ACTION_LOGS = 500;
+
+export interface AePanelRuntimeOptions {
+  adapter: HostAdapter;
+  secretStore: SecretStore;
+  port?: number;
+  discoveryFilePath?: string;
+  approvalTimeoutMs?: number;
+  maxActionLogs?: number;
+  now?: () => number;
+}
+
+export interface AePanelRuntimeSnapshot {
+  connectionState: ConnectionState;
+  port: number | null;
+  connectedClients: string[];
+  pairedClients: string[];
+  capabilities: HostCapabilities | null;
+  actionLogs: ActionLogEntry[];
+  effects: AeEffectInfo[];
+  isScanningEffects: boolean;
+  pendingApproval: ApprovalRequest | null;
+  confirmMutations: boolean;
+  allowDestructive: boolean;
+  approveAllUntil: number | null;
+  activePairing: ActivePairingDisplay | null;
+  lastError: string | null;
+}
+
+interface DeferredApproval {
+  request: ApprovalRequest;
+  settled: boolean;
+  resolve: (decision: ApprovalDecision) => void;
+}
+
+function formatErrorMessage(err: unknown): string {
+  if (err instanceof Error && err.message.trim().length > 0) {
+    return err.message;
+  }
+  return String(err);
+}
+
+function normalizeMaxActionLogs(value: number | undefined): number {
+  if (value === undefined) {
+    return DEFAULT_MAX_ACTION_LOGS;
+  }
+  if (!Number.isInteger(value) || value <= 0) {
+    return DEFAULT_MAX_ACTION_LOGS;
+  }
+  return value;
+}
+
+/**
+ * Coordinates the After Effects `PulsePanelServer`, DPAPI/injected secret store,
+ * pairing lifecycle, approval queue, and immutable UI snapshots for React.
+ */
+export class AePanelRuntime {
+  private readonly adapter: HostAdapter;
+  private readonly secretStore: SecretStore;
+  private readonly server: PulsePanelServer;
+  private readonly maxActionLogs: number;
+  private readonly now: () => number;
+  private readonly listeners = new Set<() => void>();
+  private readonly approvalQueue: DeferredApproval[] = [];
+
+  private unsubscribeLogs: (() => void) | null = null;
+  private lifecycleEpoch = 0;
+  private running = false;
+  private locked = false;
+  private snapshot: AePanelRuntimeSnapshot;
+
+  constructor(options: AePanelRuntimeOptions) {
+    this.adapter = options.adapter;
+    this.secretStore = options.secretStore;
+    this.maxActionLogs = normalizeMaxActionLogs(options.maxActionLogs);
+    this.now = options.now ?? (() => Date.now());
+
+    this.server = new PulsePanelServer({
+      app: APP_ID,
+      adapter: this.adapter,
+      secretStore: this.secretStore,
+      port: options.port,
+      discoveryFilePath: options.discoveryFilePath,
+      approvalTimeoutMs: options.approvalTimeoutMs,
+      approvalGate: (request) => this.enqueueApproval(request),
+      now: this.now,
+    });
+
+    const policy = this.server.getSecurityPolicy();
+    this.snapshot = {
+      connectionState: "pairing_required",
+      port: null,
+      connectedClients: [],
+      pairedClients: [],
+      capabilities: null,
+      actionLogs: [],
+      effects: [],
+      isScanningEffects: false,
+      pendingApproval: null,
+      confirmMutations: policy.confirmMutations,
+      allowDestructive: policy.allowDestructive,
+      approveAllUntil: policy.approveAllUntil,
+      activePairing: null,
+      lastError: null,
+    };
+  }
+
+  readonly getSnapshot = (): AePanelRuntimeSnapshot => {
+    return this.snapshot;
+  };
+
+  readonly subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  private updateSnapshot(patch: Partial<AePanelRuntimeSnapshot>): void {
+    this.snapshot = {
+      ...this.snapshot,
+      ...patch,
+    };
+    for (const listener of this.listeners) {
+      try {
+        listener();
+      } catch {
+        // Isolate subscriber errors from runtime state updates.
+      }
+    }
+  }
+
+  private syncPolicyPatch(): Pick<
+    AePanelRuntimeSnapshot,
+    "confirmMutations" | "allowDestructive" | "approveAllUntil"
+  > {
+    const policy = this.server.getSecurityPolicy();
+    return {
+      confirmMutations: policy.confirmMutations,
+      allowDestructive: policy.allowDestructive,
+      approveAllUntil: policy.approveAllUntil,
+    };
+  }
+
+  private enqueueApproval(request: ApprovalRequest): Promise<ApprovalDecision> {
+    if (!this.running || this.locked) {
+      return Promise.resolve("reject");
+    }
+
+    return new Promise<ApprovalDecision>((resolve) => {
+      const entry: DeferredApproval = {
+        request,
+        settled: false,
+        resolve,
+      };
+      this.approvalQueue.push(entry);
+      if (this.snapshot.pendingApproval === null) {
+        this.updateSnapshot({ pendingApproval: request });
+      }
+    });
+  }
+
+  private settleApprovalEntry(entry: DeferredApproval, decision: ApprovalDecision): void {
+    if (entry.settled) {
+      return;
+    }
+    entry.settled = true;
+    entry.resolve(decision);
+  }
+
+  private dismissApprovals(predicate: (entry: DeferredApproval) => boolean): boolean {
+    let removed = false;
+    for (let i = this.approvalQueue.length - 1; i >= 0; i -= 1) {
+      const entry = this.approvalQueue[i];
+      if (entry && predicate(entry)) {
+        this.approvalQueue.splice(i, 1);
+        this.settleApprovalEntry(entry, "reject");
+        removed = true;
+      }
+    }
+    return removed;
+  }
+
+  private clearAllApprovals(): void {
+    const entries = this.approvalQueue.splice(0);
+    for (const entry of entries) {
+      this.settleApprovalEntry(entry, "reject");
+    }
+  }
+
+  private handleActionLog(entry: ActionLogEntry): void {
+    let nextPending = this.snapshot.pendingApproval;
+    if (entry.status !== "running") {
+      const removed = this.dismissApprovals((item) => item.request.requestId === entry.id);
+      if (removed) {
+        nextPending = this.approvalQueue[0]?.request ?? null;
+      }
+    }
+
+    const existingIndex = this.snapshot.actionLogs.findIndex((item) => item.id === entry.id);
+    let nextLogs: ActionLogEntry[];
+    if (existingIndex >= 0) {
+      nextLogs = [...this.snapshot.actionLogs];
+      nextLogs[existingIndex] = entry;
+    } else {
+      nextLogs = [...this.snapshot.actionLogs, entry];
+    }
+
+    if (nextLogs.length > this.maxActionLogs) {
+      nextLogs = nextLogs.slice(-this.maxActionLogs);
+    }
+
+    this.updateSnapshot({
+      actionLogs: nextLogs,
+      pendingApproval: nextPending,
+      ...this.syncPolicyPatch(),
+    });
+  }
+
+  async start(): Promise<{ port: number }> {
+    if (this.running && !this.locked && this.snapshot.port !== null) {
+      return { port: this.snapshot.port };
+    }
+
+    const epoch = ++this.lifecycleEpoch;
+    this.locked = false;
+
+    this.unsubscribeLogs?.();
+    this.unsubscribeLogs = this.server.onActionLog((entry) => {
+      this.handleActionLog(entry);
+    });
+
+    let port: number;
+    try {
+      const started = await this.server.start();
+      port = started.port;
+    } catch (err) {
+      if (epoch === this.lifecycleEpoch) {
+        this.unsubscribeLogs?.();
+        this.unsubscribeLogs = null;
+        this.running = false;
+        this.updateSnapshot({
+          connectionState: "error",
+          port: null,
+          lastError: formatErrorMessage(err),
+        });
+      }
+      throw err;
+    }
+
+    if (epoch !== this.lifecycleEpoch) {
+      await this.server.stop();
+      throw new Error("Panel runtime startup was cancelled");
+    }
+
+    this.running = true;
+
+    let pairedClients: string[] = [];
+    let capabilities: HostCapabilities | null = this.snapshot.capabilities;
+    let lastError: string | null = null;
+
+    try {
+      pairedClients = await this.secretStore.listAgentIds(APP_ID);
+    } catch (err) {
+      lastError = formatErrorMessage(err);
+    }
+
+    if (epoch !== this.lifecycleEpoch) {
+      return { port };
+    }
+
+    try {
+      capabilities = await this.adapter.getCapabilities();
+    } catch (err) {
+      capabilities = null;
+      lastError = formatErrorMessage(err);
+    }
+
+    if (epoch !== this.lifecycleEpoch) {
+      return { port };
+    }
+
+    this.updateSnapshot({
+      connectionState: "listening",
+      port,
+      pairedClients,
+      capabilities,
+      lastError,
+      ...this.syncPolicyPatch(),
+    });
+
+    try {
+      await this.rescanEffects();
+    } catch (err) {
+      if (epoch === this.lifecycleEpoch) {
+        this.updateSnapshot({
+          lastError: formatErrorMessage(err),
+        });
+      }
+    }
+
+    return { port };
+  }
+
+  async stop(): Promise<void> {
+    this.lifecycleEpoch += 1;
+    this.running = false;
+    this.unsubscribeLogs?.();
+    this.unsubscribeLogs = null;
+    this.clearAllApprovals();
+    this.server.clearFiveMinuteApproval();
+
+    this.updateSnapshot({
+      connectionState: "locked",
+      port: null,
+      connectedClients: [],
+      pendingApproval: null,
+      isScanningEffects: false,
+      ...this.syncPolicyPatch(),
+    });
+
+    await this.server.stop();
+  }
+
+  async startPairing(clientId: string): Promise<ActivePairingDisplay> {
+    const bundle = await createPairingBundle({
+      app: APP_ID,
+      clientId,
+      nowMs: this.now(),
+    });
+
+    try {
+      await this.secretStore.saveAgentSecret(APP_ID, clientId, bundle.secret);
+    } catch (err) {
+      this.updateSnapshot({ lastError: formatErrorMessage(err) });
+      throw err;
+    } finally {
+      bundle.secret.fill(0);
+    }
+
+    const pairedClients = await this.secretStore.listAgentIds(APP_ID);
+    const activePairing: ActivePairingDisplay = {
+      clientId,
+      pin: bundle.pin,
+      pairingKey: bundle.pairingKey,
+      expiresAt: bundle.expiresAt,
+    };
+
+    this.updateSnapshot({
+      pairedClients,
+      activePairing,
+      lastError: null,
+    });
+
+    return activePairing;
+  }
+
+  async revokeClient(clientId: string): Promise<void> {
+    const removedApproval = this.dismissApprovals((entry) => entry.request.clientId === clientId);
+    await this.server.revokeClient(clientId);
+
+    const pairedClients = await this.secretStore.listAgentIds(APP_ID);
+    const connectedClients = this.snapshot.connectedClients.filter((id) => id !== clientId);
+    const activePairing =
+      this.snapshot.activePairing?.clientId === clientId ? null : this.snapshot.activePairing;
+    const pendingApproval = removedApproval
+      ? (this.approvalQueue[0]?.request ?? null)
+      : this.snapshot.pendingApproval;
+
+    this.updateSnapshot({
+      pairedClients,
+      connectedClients,
+      activePairing,
+      pendingApproval,
+      lastError: null,
+    });
+  }
+
+  async rescanEffects(): Promise<AeEffectInfo[]> {
+    const epoch = this.lifecycleEpoch;
+    this.updateSnapshot({ isScanningEffects: true });
+
+    try {
+      const result = await this.adapter.execute<Record<string, never>, AeListEffectsResult>(
+        AE_METHODS.LIST_EFFECTS,
+        {},
+        {
+          requestId: `rescan-${this.now()}`,
+          clientId: "panel-ui",
+          tier: "read",
+        },
+      );
+      const effects = Array.isArray(result.effects) ? result.effects : [];
+      if (epoch === this.lifecycleEpoch) {
+        this.updateSnapshot({
+          effects,
+          isScanningEffects: false,
+          lastError: null,
+        });
+      }
+      return effects;
+    } catch (err) {
+      if (epoch === this.lifecycleEpoch) {
+        this.updateSnapshot({
+          isScanningEffects: false,
+          lastError: formatErrorMessage(err),
+        });
+      }
+      throw err;
+    }
+  }
+
+  resolveApproval(requestId: string, decision: ApprovalDecision): void {
+    const index = this.approvalQueue.findIndex((entry) => entry.request.requestId === requestId);
+    if (index < 0) {
+      return;
+    }
+
+    const [entry] = this.approvalQueue.splice(index, 1);
+    if (!entry) {
+      return;
+    }
+
+    this.settleApprovalEntry(entry, decision);
+    this.updateSnapshot({
+      pendingApproval: this.approvalQueue[0]?.request ?? null,
+    });
+  }
+
+  setConfirmMutations(enabled: boolean): void {
+    this.server.setConfirmMutations(enabled);
+    this.updateSnapshot(this.syncPolicyPatch());
+  }
+
+  setAllowDestructive(enabled: boolean): void {
+    this.server.setAllowDestructive(enabled);
+    this.updateSnapshot(this.syncPolicyPatch());
+  }
+
+  async toggleLock(): Promise<void> {
+    if (this.locked || !this.running) {
+      this.locked = false;
+      await this.start();
+      return;
+    }
+
+    this.locked = true;
+    await this.stop();
+  }
+
+  async undoLast(): Promise<void> {
+    await this.adapter.execute(
+      AE_METHODS.UNDO_LAST,
+      {},
+      {
+        requestId: `undo-${this.now()}`,
+        clientId: "panel-ui",
+        tier: "mutate",
+      },
+    );
+  }
+}

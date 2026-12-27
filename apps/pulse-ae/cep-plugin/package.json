@@ -3,17 +3,17 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "main": "./dist/ae-host-adapter.js",
-  "types": "./dist/ae-host-adapter.d.ts",
+  "main": "./dist/lib/index.js",
+  "types": "./dist/lib/index.d.ts",
   "exports": {
     ".": {
-      "types": "./dist/ae-host-adapter.d.ts",
-      "default": "./dist/ae-host-adapter.js"
+      "types": "./dist/lib/index.d.ts",
+      "default": "./dist/lib/index.js"
     }
   },
   "scripts": {
     "build:host": "node host/build-host.mjs",
-    "build": "pnpm build:host && tsc -p tsconfig.lib.json",
+    "build": "pnpm build:host && tsc -p tsconfig.lib.json && vite build",
     "typecheck": "tsc -p tsconfig.test.json --noEmit && tsc -p host/tsconfig.json --noEmit",
     "test": "vitest run"
   },
