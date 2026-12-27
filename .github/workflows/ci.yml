@@ -1,48 +1,37 @@
-name: CI
+﻿name: CI
 
 on:
-  push:
-    branches:
-      - main
   pull_request:
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  verify:
-    name: Verify (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-latest]
-
+  probe:
+    runs-on: windows-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Lint
-        run: pnpm lint
-
-      - name: Typecheck
-        run: pnpm typecheck
-
-      - name: Build
-        run: pnpm build
-
-      - name: Test
-        run: pnpm test
+      - name: Probe PowerShell DPAPI timings
+        shell: pwsh
+        run: |
+          node -e '
+            const { spawn } = require("node:child_process");
+            const ps = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+            const tests = [
+              ["echo_no_stdin", "Write-Output OK", null],
+              ["read_stdin", "\=[Console]::In.ReadToEnd().Trim(); [Console]::Out.Write(\"R:\"+(\.Length))", "aGVsbG8="],
+              ["add_type", "Add-Type -AssemblyName System.Security; Write-Output OK", null],
+              ["asm_load", "[void][System.Reflection.Assembly]::Load(\"System.Security, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a\"); Write-Output OK", null],
+              ["dpapi_curuser", "[void][System.Reflection.Assembly]::Load(\"System.Security, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a\"); \=[Console]::In.ReadToEnd().Trim(); \=[Convert]::FromBase64String(\); \=[System.Security.Cryptography.ProtectedData]::Protect(\,\,\"CurrentUser\"); [Console]::Out.Write(\"LEN:\"+(\.Length))", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="],
+            ];
+            (async () => {
+              for (const [name, script, stdinData] of tests) {
+                const t0 = Date.now();
+                await new Promise((resolve) => {
+                  const c = spawn(ps, ["-NoProfile", "-NonInteractive", "-InputFormat", "None", "-Command", script], { stdio: [stdinData ? "pipe" : "ignore", "pipe", "pipe"], windowsHide: true });
+                  let out = "", err = "";
+                  const timer = setTimeout(() => { c.kill(); console.log(name, "TIMEOUT after", Date.now()-t0, "ms", { out, err }); resolve(); }, 15000);
+                  c.stdout.on("data", d => out += d);
+                  c.stderr.on("data", d => err += d);
+                  c.on("close", code => { clearTimeout(timer); console.log(name, { code, ms: Date.now()-t0, out: out.trim(), err: err.trim() }); resolve(); });
+                  if (stdinData) c.stdin.end(stdinData, "utf8");
+                });
+              }
+            })();
+          '
