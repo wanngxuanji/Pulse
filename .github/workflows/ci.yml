@@ -7,30 +7,15 @@ jobs:
   probe:
     runs-on: windows-latest
     steps:
-      - name: Probe PowerShell DPAPI timings
-        shell: pwsh
-        run: |
-          node -e '
-            const { spawn } = require("node:child_process");
-            const ps = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
-            const tests = [
-              ["read_stdin_console", "$r=[Console]::In.ReadToEnd().Trim(); [Console]::Out.Write($r.Length)", "aGVsbG8="],
-              ["read_stdin_stream", "$sr=[System.IO.StreamReader]::new([Console]::OpenStandardInput()); $r=$sr.ReadToEnd().Trim(); [Console]::Out.Write($r.Length)", "aGVsbG8="],
-              ["dpapi_curuser_no_stdin", "Add-Type -AssemblyName System.Security; $b=[byte[]]@(1,2,3,4); $p=[System.Security.Cryptography.ProtectedData]::Protect($b,$null,\"CurrentUser\"); $u=[System.Security.Cryptography.ProtectedData]::Unprotect($p,$null,\"CurrentUser\"); [Console]::Out.Write($u.Length)", null],
-              ["dpapi_curuser_stdin", "Add-Type -AssemblyName System.Security; $r=[Console]::In.ReadToEnd().Trim(); $b=[Convert]::FromBase64String($r); $p=[System.Security.Cryptography.ProtectedData]::Protect($b,$null,\"CurrentUser\"); [Console]::Out.Write($p.Length)", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="],
-            ];
-            (async () => {
-              for (const [name, script, stdinData] of tests) {
-                const t0 = Date.now();
-                await new Promise((resolve) => {
-                  const c = spawn(ps, ["-NoProfile", "-NonInteractive", "-InputFormat", "None", "-Command", script], { stdio: [stdinData ? "pipe" : "ignore", "pipe", "pipe"], windowsHide: true });
-                  let out = "", err = "";
-                  const timer = setTimeout(() => { c.kill(); console.log(name, "TIMEOUT", Date.now()-t0, "ms", { out, err }); resolve(); }, 12000);
-                  c.stdout.on("data", d => out += d);
-                  c.stderr.on("data", d => err += d);
-                  c.on("close", code => { clearTimeout(timer); console.log(name, { code, ms: Date.now()-t0, out: out.trim(), err: err.trim() }); resolve(); });
-                  if (stdinData) c.stdin.end(stdinData, "utf8");
-                });
-              }
-            })();
-          '
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Direct vitest (NO turbo)
+        run: pnpm --filter @pulse/security exec vitest run tests/keystore-discovery.test.ts -t "WindowsDpapiSecretStore"
+      - name: Print env inside turbo
+        run: pnpm turbo run test --filter=@pulse/security --force
