@@ -1,0 +1,8 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "dist/lib"
+  },
+  "include": ["src/index.ts", "src/ae-host-adapter.ts", "src/panel-runtime.ts"]
+}

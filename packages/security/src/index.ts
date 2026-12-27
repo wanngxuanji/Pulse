@@ -31,7 +31,11 @@ export {
   type EndpointRecord,
 } from "./transport/discovery.js";
 
-export { PulsePanelServer, type PulsePanelServerOptions } from "./transport/panel-server.js";
+export {
+  PulsePanelServer,
+  type ApprovalGate,
+  type PulsePanelServerOptions,
+} from "./transport/panel-server.js";
 
 export {
   PulseAgentClient,
