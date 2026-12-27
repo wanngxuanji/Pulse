@@ -23,6 +23,8 @@ const FIVE_MINUTES_MS = 5 * 60 * 1000;
 interface TestHarness {
   server: PulsePanelServer;
   client: PulseAgentClient;
+  port: number;
+  adapter: HostAdapter;
   logs: ActionLogEntry[];
   executedMethods: string[];
   setNow(ms: number): void;
@@ -69,6 +71,7 @@ describe("PulsePanelServer Confirm Mode and destructive gate", () => {
     allowDestructive?: boolean;
     approvalTimeoutMs?: number;
     approvalGate?: (request: ApprovalRequest) => Promise<ApprovalDecision>;
+    resolveMethodTier?: (method: string) => "read" | "mutate" | "destructive";
     initialNow?: number;
   }): Promise<TestHarness> {
     let clock = opts?.initialNow ?? 1_700_000_000_000;
@@ -107,6 +110,7 @@ describe("PulsePanelServer Confirm Mode and destructive gate", () => {
       allowDestructive: opts?.allowDestructive,
       approvalTimeoutMs: opts?.approvalTimeoutMs,
       approvalGate: opts?.approvalGate,
+      resolveMethodTier: opts?.resolveMethodTier,
       now: () => clock,
     });
     servers.push(server);
@@ -127,6 +131,8 @@ describe("PulsePanelServer Confirm Mode and destructive gate", () => {
     return {
       server,
       client,
+      port,
+      adapter,
       logs,
       executedMethods,
       setNow(ms: number) {
@@ -171,13 +177,45 @@ describe("PulsePanelServer Confirm Mode and destructive gate", () => {
     expect(blocked.errorCode).toBe("ERR_PERMISSION_DENIED");
   });
 
-  it("allows destructive calls after setAllowDestructive(true)", async () => {
+  it("fails closed for destructive calls when allowDestructive is true without an approvalGate", async () => {
     const h = await setupHarness();
     h.server.setAllowDestructive(true);
     expect(h.server.getSecurityPolicy().allowDestructive).toBe(true);
 
+    await expectPulseError(
+      () => h.client.request("ae.purge_unused", {}, { tier: "destructive" }),
+      "ERR_PERMISSION_DENIED",
+    );
+    expect(h.executedMethods).toHaveLength(0);
+    expect(h.logs).toHaveLength(1);
+    expect(h.logs[0]?.status).toBe("blocked");
+    expect(h.logs[0]?.errorCode).toBe("ERR_PERMISSION_DENIED");
+  });
+
+  it("always requires approvalGate confirmation for destructive calls even when confirmMutations is false or approve_5m is active", async () => {
+    let gateCalls = 0;
+    const h = await setupHarness({
+      confirmMutations: false,
+      allowDestructive: true,
+      approvalGate: async () => {
+        gateCalls += 1;
+        return gateCalls === 1 ? "approve_5m" : "reject";
+      },
+    });
+
+    h.server.grantFiveMinuteApproval();
+    expect(h.server.getSecurityPolicy().approveAllUntil).not.toBeNull();
+
     const res = await h.client.request("ae.purge_unused", {}, { tier: "destructive" });
     expect(res).toEqual({ method: "ae.purge_unused", params: {} });
+    expect(gateCalls).toBe(1);
+    expect(h.executedMethods).toEqual(["ae.purge_unused"]);
+
+    await expectPulseError(
+      () => h.client.request("ae.purge_unused", {}, { tier: "destructive" }),
+      "ERR_PERMISSION_DENIED",
+    );
+    expect(gateCalls).toBe(2);
     expect(h.executedMethods).toEqual(["ae.purge_unused"]);
   });
 
@@ -570,5 +608,261 @@ describe("PulsePanelServer Confirm Mode and destructive gate", () => {
     expect(h.executedMethods).toHaveLength(0);
     expect(h.logs[0]?.status).toBe("blocked");
     expect(h.logs[0]?.errorCode).toBe("ERR_PERMISSION_DENIED");
+  });
+
+  it("enforces max(resolveMethodTier(method), client.tier) against spoofed read tier", async () => {
+    const seenApprovals: ApprovalRequest[] = [];
+    const seenCtxTiers: string[] = [];
+    const secretStore = new MemorySecretStore();
+    const bundle = await createPairingBundle({ app: APP_ID, clientId: "claude-code" });
+    const redeemed = await redeemPairingBundle({ pairingKey: bundle.pairingKey, pin: bundle.pin });
+    await secretStore.saveAgentSecret(APP_ID, "claude-code", redeemed.secret);
+    bundle.secret.fill(0);
+    redeemed.secret.fill(0);
+
+    const adapter: HostAdapter = {
+      async getCapabilities() {
+        return HostCapabilitiesSchema.parse({
+          app: APP_ID,
+          hostVersion: "25.0",
+          adapterKind: "mock",
+          supportsAtomicUndoGroup: true,
+          supportsSequenceSnapshot: false,
+          canEnumerateInstalledEffects: true,
+          canCaptureFrame: true,
+        });
+      },
+      async execute<TParams, TResult>(
+        method: string,
+        params: TParams,
+        ctx: { tier: string },
+      ): Promise<TResult> {
+        seenCtxTiers.push(ctx.tier);
+        return { method, params } as TResult;
+      },
+    };
+
+    const server = new PulsePanelServer({
+      app: APP_ID,
+      adapter,
+      secretStore,
+      port: 0,
+      confirmMutations: true,
+      allowDestructive: false,
+      approvalGate: async (req) => {
+        seenApprovals.push(req);
+        return "approve";
+      },
+      resolveMethodTier: (method) => (method === "ae.create_comp" ? "mutate" : "read"),
+    });
+    servers.push(server);
+    const logs: ActionLogEntry[] = [];
+    unsubscribers.push(server.onActionLog((entry) => logs.push(entry)));
+    const { port } = await server.start();
+
+    const client = new PulseAgentClient({
+      app: APP_ID,
+      clientId: "claude-code",
+      secretStore,
+      port,
+    });
+    clients.push(client);
+    await client.connect();
+
+    // Spoofed tier: "read" must still be escalated to "mutate" by resolveMethodTier.
+    await client.request("ae.create_comp", { name: "Escalated" }, { tier: "read" });
+    expect(seenApprovals).toHaveLength(1);
+    expect(seenApprovals[0]?.tier).toBe("mutate");
+    expect(seenCtxTiers).toEqual(["mutate"]);
+    expect(logs.every((entry) => entry.tier === "mutate")).toBe(true);
+
+    // Higher client-declared tier ("destructive") must never be downgraded by resolveMethodTier ("read").
+    await expectPulseError(
+      () => client.request("ae.get_project_state", {}, { tier: "destructive" }),
+      "ERR_PERMISSION_DENIED",
+    );
+    expect(logs[logs.length - 1]?.tier).toBe("destructive");
+  });
+
+  it("closes socket on mutate timeout so server cancels pending approval and never executes stale mutation, while read timeout keeps socket open", async () => {
+    const gateEntered = createDeferred<void>();
+    const gateDecision = createDeferred<ApprovalDecision>();
+    const h = await setupHarness({
+      confirmMutations: true,
+      approvalTimeoutMs: 5_000,
+      approvalGate: () => {
+        gateEntered.resolve();
+        return gateDecision.promise;
+      },
+    });
+
+    const mutateAssertion = expectPulseError(
+      () =>
+        h.client.request(
+          "ae.create_comp",
+          { name: "TimedOutMutate" },
+          { tier: "mutate", timeoutMs: 60 },
+        ),
+      "ERR_TIMEOUT",
+    );
+    await gateEntered.promise;
+    await mutateAssertion;
+
+    // Wait briefly for socket close cancellation to run on server.
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    gateDecision.resolve("approve");
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    expect(h.executedMethods).toHaveLength(0);
+    expect(
+      h.logs.some((l) => l.status === "blocked" && l.errorCode === "ERR_PERMISSION_DENIED"),
+    ).toBe(true);
+
+    // Reconnect and verify a read request timeout leaves the socket open for subsequent requests.
+    await h.client.connect();
+    const slowReadGate = createDeferred<void>();
+    const origExec = h.adapter.execute.bind(h.adapter);
+    h.adapter.execute = async <TParams, TResult>(
+      method: string,
+      params: TParams,
+      ctx: { requestId: string; clientId: string; tier: "read" | "mutate" | "destructive" },
+    ): Promise<TResult> => {
+      if (method === "ae.slow_read") {
+        await slowReadGate.promise;
+      }
+      return origExec<TParams, TResult>(method, params, ctx);
+    };
+
+    await expectPulseError(
+      () => h.client.request("ae.slow_read", {}, { tier: "read", timeoutMs: 50 }),
+      "ERR_TIMEOUT",
+    );
+    slowReadGate.resolve();
+
+    const followUp = await h.client.request("ae.get_project_state", {}, { tier: "read" });
+    expect(followUp).toEqual({ method: "ae.get_project_state", params: {} });
+  });
+
+  it("clears approveAllUntil synchronously on revokeClient so other clients must re-approve", async () => {
+    let gateCalls = 0;
+    const h = await setupHarness({
+      confirmMutations: true,
+      initialNow: 1_700_000_000_000,
+      approvalGate: async () => {
+        gateCalls += 1;
+        return "approve";
+      },
+    });
+
+    const codexBundle = await createPairingBundle({ app: APP_ID, clientId: "codex" });
+    const codexRedeemed = await redeemPairingBundle({
+      pairingKey: codexBundle.pairingKey,
+      pin: codexBundle.pin,
+    });
+    await h.secretStore.saveAgentSecret(APP_ID, "codex", codexRedeemed.secret);
+    codexBundle.secret.fill(0);
+    codexRedeemed.secret.fill(0);
+
+    const codexClient = new PulseAgentClient({
+      app: APP_ID,
+      clientId: "codex",
+      secretStore: h.secretStore,
+      port: h.port,
+    });
+    clients.push(codexClient);
+    await codexClient.connect();
+
+    h.server.grantFiveMinuteApproval();
+    expect(h.server.getSecurityPolicy().approveAllUntil).not.toBeNull();
+
+    const revokePromise = h.server.revokeClient("claude-code");
+    expect(h.server.getSecurityPolicy().approveAllUntil).toBeNull();
+    await revokePromise;
+
+    await codexClient.request("ae.create_comp", { name: "AfterRevoke" }, { tier: "mutate" });
+    expect(gateCalls).toBe(1);
+  });
+
+  it("emits sorted deduplicated connected client IDs and serializes runSerialized with RPC FIFO queue", async () => {
+    const h = await setupHarness();
+    const snapshots: string[][] = [];
+    unsubscribers.push(h.server.onConnectedClientsChange((ids) => snapshots.push(ids)));
+
+    expect(h.server.getConnectedClientIds()).toEqual([]);
+
+    const codexBundle = await createPairingBundle({ app: APP_ID, clientId: "codex" });
+    const codexRedeemed = await redeemPairingBundle({
+      pairingKey: codexBundle.pairingKey,
+      pin: codexBundle.pin,
+    });
+    await h.secretStore.saveAgentSecret(APP_ID, "codex", codexRedeemed.secret);
+    codexBundle.secret.fill(0);
+    codexRedeemed.secret.fill(0);
+
+    const codexClient = new PulseAgentClient({
+      app: APP_ID,
+      clientId: "codex",
+      secretStore: h.secretStore,
+      port: h.port,
+    });
+    const claudeDup = new PulseAgentClient({
+      app: APP_ID,
+      clientId: "claude-code",
+      secretStore: h.secretStore,
+      port: h.port,
+    });
+    clients.push(codexClient, claudeDup);
+    await Promise.all([codexClient.connect(), claudeDup.connect()]);
+
+    await codexClient.request("ae.get_project_state", {}, { tier: "read" });
+    await h.client.request("ae.get_project_state", {}, { tier: "read" });
+    await claudeDup.request("ae.get_project_state", {}, { tier: "read" });
+
+    expect(h.server.getConnectedClientIds()).toEqual(["claude-code", "codex"]);
+    expect(snapshots).toEqual([["codex"], ["claude-code", "codex"]]);
+
+    // Verify runSerialized shares FIFO queue with RPC calls and recovers after rejection.
+    const order: string[] = [];
+    const blockRpc = createDeferred<void>();
+    const origExec = h.adapter.execute.bind(h.adapter);
+    h.adapter.execute = async <TParams, TResult>(
+      method: string,
+      params: TParams,
+      ctx: { requestId: string; clientId: string; tier: "read" | "mutate" | "destructive" },
+    ): Promise<TResult> => {
+      order.push(`rpc-start:${method}`);
+      if (method === "ae.block") {
+        await blockRpc.promise;
+      }
+      const res = await origExec<TParams, TResult>(method, params, ctx);
+      order.push(`rpc-end:${method}`);
+      return res;
+    };
+
+    const pRpc = h.client.request("ae.block", {}, { tier: "read" });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const pSerialFail = h.server
+      .runSerialized(async () => {
+        order.push("serial-fail");
+        throw new Error("serial boom");
+      })
+      .catch((err: unknown) => err);
+    const pSerialOk = h.server.runSerialized(async () => {
+      order.push("serial-ok");
+      return 42;
+    });
+
+    blockRpc.resolve();
+    await pRpc;
+    expect(await pSerialFail).toBeInstanceOf(Error);
+    expect(await pSerialOk).toBe(42);
+    expect(order).toEqual(["rpc-start:ae.block", "rpc-end:ae.block", "serial-fail", "serial-ok"]);
+
+    await h.server.revokeClient("codex");
+    expect(h.server.getConnectedClientIds()).toEqual(["claude-code"]);
+
+    await h.server.stop();
+    expect(h.server.getConnectedClientIds()).toEqual([]);
+    expect(snapshots[snapshots.length - 1]).toEqual([]);
   });
 });

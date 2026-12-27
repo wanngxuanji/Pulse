@@ -23,11 +23,15 @@ export function handleCaptureFrame(params: Record<string, unknown>): Record<stri
   var comp = resolveComp(params as CompSelector);
   var scale = typeof params.scale === "number" ? params.scale : 0.5;
   var rawTime = typeof params.time === "number" ? params.time : comp.time;
+  var maxCaptureTime =
+    comp.duration > 0
+      ? Math.max(0, comp.duration - (comp.frameRate > 0 ? 1 / comp.frameRate : 0))
+      : 0;
   var captureTime = rawTime;
   if (captureTime < 0) {
     captureTime = 0;
-  } else if (comp.duration > 0 && captureTime > comp.duration) {
-    captureTime = comp.duration;
+  } else if (captureTime > maxCaptureTime) {
+    captureTime = maxCaptureTime;
   }
 
   var factor = resolutionFactorForScale(scale);

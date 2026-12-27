@@ -6,7 +6,7 @@ import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 import { AE_METHODS, PulseError, type ExecutionContext } from "@pulse/protocol";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { AeCepHostAdapter } from "../src/ae-host-adapter.js";
+import { AeCepHostAdapter, resolveAeMethodTier } from "../src/ae-host-adapter.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -549,6 +549,108 @@ describe("ExtendScript ES3 host bundle", () => {
       })),
     );
   });
+
+  it("clamps captureTime upper bound to the last valid frame instead of comp.duration", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const savedTimes: number[] = [];
+    const comp = {
+      id: 1,
+      name: "Main",
+      width: 1920,
+      height: 1080,
+      frameRate: 25,
+      duration: 10,
+      pixelAspect: 1,
+      time: 0,
+      numLayers: 0,
+      selectedLayers: [] as unknown[],
+      resolutionFactor: [1, 1] as [number, number],
+      saveFrameToPng: (t: number) => {
+        savedTimes.push(t);
+      },
+    };
+    function CompItem() {}
+    Object.setPrototypeOf(comp, CompItem.prototype);
+
+    const vmCtx = vm.createContext({
+      $: { global: {} },
+      app: {
+        version: "25.1.0",
+        effects: [],
+        project: {
+          file: null,
+          numItems: 1,
+          activeItem: comp,
+          item: () => comp,
+        },
+      },
+      CompItem,
+      TextLayer: function TextLayer() {},
+      ShapeLayer: function ShapeLayer() {},
+      AVLayer: function AVLayer() {},
+      CameraLayer: function CameraLayer() {},
+      LightLayer: function LightLayer() {},
+      PropertyType: { PROPERTY: 6212, INDEXED_GROUP: 6213, NAMED_GROUP: 6214 },
+      PropertyValueType: {
+        NO_VALUE: 6412,
+        ThreeD_SPATIAL: 6413,
+        ThreeD: 6414,
+        TwoD_SPATIAL: 6415,
+        TwoD: 6416,
+        OneD: 6417,
+        COLOR: 6418,
+        CUSTOM_VALUE: 6419,
+        MARKER: 6420,
+        LAYER_INDEX: 6421,
+        MASK_INDEX: 6422,
+        SHAPE: 6423,
+        TEXT_DOCUMENT: 6424,
+      },
+      File: function File(this: { fsName: string }, p: string) {
+        this.fsName = p;
+      },
+      KeyframeEase: function KeyframeEase(
+        this: { speed: number; influence: number },
+        speed: number,
+        influence: number,
+      ) {
+        this.speed = speed;
+        this.influence = influence;
+      },
+    });
+    vm.runInContext(bundle, vmCtx);
+    const dispatch = vmCtx.__pulseAeDispatch as (payload: string) => string;
+
+    const captureAt = (time: number): number => {
+      const res = JSON.parse(
+        dispatch(
+          JSON.stringify({
+            method: AE_METHODS.CAPTURE_FRAME,
+            params: { time, scale: 0.5, outputPath: "C:\\tmp\\frame.png" },
+          }),
+        ),
+      ) as { ok: boolean; data: { time: number } };
+      expect(res.ok).toBe(true);
+      return res.data.time;
+    };
+
+    expect(captureAt(10)).toBeCloseTo(9.96, 6);
+    expect(captureAt(12)).toBeCloseTo(9.96, 6);
+    expect(captureAt(-1)).toBe(0);
+
+    comp.frameRate = 0;
+    expect(captureAt(12)).toBe(10);
+
+    comp.frameRate = 25;
+    comp.duration = 0;
+    expect(captureAt(1)).toBe(0);
+
+    expect(savedTimes[0]).toBeCloseTo(9.96, 6);
+    expect(savedTimes[1]).toBeCloseTo(9.96, 6);
+    expect(savedTimes[2]).toBe(0);
+    expect(savedTimes[3]).toBe(10);
+    expect(savedTimes[4]).toBe(0);
+  });
 });
 
 describe("AeCepHostAdapter", () => {
@@ -1009,5 +1111,37 @@ describe("AeCepHostAdapter", () => {
       (err: unknown) => err instanceof PulseError && err.code === "ERR_HOST_EXECUTION",
     );
     await expect(fs.access(missingTempPath)).rejects.toThrow();
+  });
+
+  it("exports canonical resolveAeMethodTier and rejects weaker ctx.tier with ERR_PERMISSION_DENIED", async () => {
+    expect(resolveAeMethodTier(AE_METHODS.HEALTH_CHECK)).toBe("read");
+    expect(resolveAeMethodTier(AE_METHODS.GET_PROJECT_STATE)).toBe("read");
+    expect(resolveAeMethodTier(AE_METHODS.LIST_EFFECTS)).toBe("read");
+    expect(resolveAeMethodTier(AE_METHODS.GET_COMP_DETAIL)).toBe("read");
+    expect(resolveAeMethodTier(AE_METHODS.GET_LAYER_PROPERTIES)).toBe("read");
+    expect(resolveAeMethodTier(AE_METHODS.CAPTURE_FRAME)).toBe("read");
+    expect(resolveAeMethodTier(AE_METHODS.CREATE_COMP)).toBe("mutate");
+    expect(resolveAeMethodTier(AE_METHODS.ADD_LAYER)).toBe("mutate");
+    expect(resolveAeMethodTier(AE_METHODS.APPLY_EFFECT)).toBe("mutate");
+    expect(resolveAeMethodTier(AE_METHODS.SET_PROPERTY)).toBe("mutate");
+    expect(resolveAeMethodTier(AE_METHODS.UNDO_LAST)).toBe("mutate");
+    expect(resolveAeMethodTier("ae.unknown_future_method")).toBe("mutate");
+    expect(resolveAeMethodTier("toString")).toBe("mutate");
+
+    const evalScript = vi.fn(async () => "{}");
+    const adapter = new AeCepHostAdapter({ evalScript });
+    const readCtx: ExecutionContext = { requestId: "r-1", clientId: "spoof", tier: "read" };
+
+    await expect(
+      adapter.execute(AE_METHODS.CREATE_COMP, { name: "Bypass" }, readCtx),
+    ).rejects.toSatisfy(
+      (err: unknown) => err instanceof PulseError && err.code === "ERR_PERMISSION_DENIED",
+    );
+    await expect(
+      adapter.execute(AE_METHODS.APPLY_EFFECT, { matchName: "ADBE Glo2" }, readCtx),
+    ).rejects.toSatisfy(
+      (err: unknown) => err instanceof PulseError && err.code === "ERR_PERMISSION_DENIED",
+    );
+    expect(evalScript).not.toHaveBeenCalled();
   });
 });

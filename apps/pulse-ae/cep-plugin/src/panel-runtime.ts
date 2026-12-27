@@ -10,6 +10,7 @@ import {
   type HostCapabilities,
 } from "@pulse/protocol";
 import { PulsePanelServer, createPairingBundle, type SecretStore } from "@pulse/security";
+import { resolveAeMethodTier } from "./ae-host-adapter.js";
 
 const APP_ID = "after-effects" as const;
 const DEFAULT_MAX_ACTION_LOGS = 500;
@@ -78,6 +79,7 @@ export class AePanelRuntime {
   private readonly approvalQueue: DeferredApproval[] = [];
 
   private unsubscribeLogs: (() => void) | null = null;
+  private unsubscribeClients: (() => void) | null = null;
   private lifecycleQueue: Promise<void> = Promise.resolve();
   private lifecycleEpoch = 0;
   private running = false;
@@ -98,6 +100,7 @@ export class AePanelRuntime {
       discoveryFilePath: options.discoveryFilePath,
       approvalTimeoutMs: options.approvalTimeoutMs,
       approvalGate: (request) => this.enqueueApproval(request),
+      resolveMethodTier: resolveAeMethodTier,
       now: this.now,
     });
 
@@ -203,6 +206,23 @@ export class AePanelRuntime {
     }
   }
 
+  private handleConnectedClientsChange(clientIds: string[]): void {
+    if (!this.running || this.locked) {
+      return;
+    }
+    this.updateSnapshot({
+      connectedClients: clientIds,
+      connectionState: clientIds.length > 0 ? "connected" : "listening",
+    });
+  }
+
+  private runOnHost<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.running) {
+      return this.server.runSerialized(fn);
+    }
+    return fn();
+  }
+
   private handleActionLog(entry: ActionLogEntry): void {
     let nextPending = this.snapshot.pendingApproval;
     if (entry.status !== "running") {
@@ -257,6 +277,10 @@ export class AePanelRuntime {
     this.unsubscribeLogs = this.server.onActionLog((entry) => {
       this.handleActionLog(entry);
     });
+    this.unsubscribeClients?.();
+    this.unsubscribeClients = this.server.onConnectedClientsChange((clientIds) => {
+      this.handleConnectedClientsChange(clientIds);
+    });
 
     let port: number;
     try {
@@ -266,6 +290,8 @@ export class AePanelRuntime {
       if (epoch === this.lifecycleEpoch) {
         this.unsubscribeLogs?.();
         this.unsubscribeLogs = null;
+        this.unsubscribeClients?.();
+        this.unsubscribeClients = null;
         this.running = false;
         this.updateSnapshot({
           connectionState: "error",
@@ -295,9 +321,11 @@ export class AePanelRuntime {
       lastError = formatErrorMessage(err);
     }
 
+    const connectedClients = this.server.getConnectedClientIds();
     this.updateSnapshot({
-      connectionState: "listening",
+      connectionState: connectedClients.length > 0 ? "connected" : "listening",
       port,
+      connectedClients,
       pairedClients,
       capabilities,
       lastError,
@@ -326,6 +354,8 @@ export class AePanelRuntime {
     this.running = false;
     this.unsubscribeLogs?.();
     this.unsubscribeLogs = null;
+    this.unsubscribeClients?.();
+    this.unsubscribeClients = null;
     this.clearAllApprovals();
     this.server.clearFiveMinuteApproval();
 
@@ -382,19 +412,31 @@ export class AePanelRuntime {
       });
     }
 
-    await this.server.revokeClient(clientId);
+    try {
+      await this.server.revokeClient(clientId);
+    } finally {
+      this.updateSnapshot(this.syncPolicyPatch());
+    }
 
     const pairedClients = await this.secretStore.listAgentIds(APP_ID);
-    const connectedClients = this.snapshot.connectedClients.filter((id) => id !== clientId);
+    const connectedClients = this.server.getConnectedClientIds();
     const activePairing =
       this.snapshot.activePairing?.clientId === clientId ? null : this.snapshot.activePairing;
+    const connectionState: ConnectionState =
+      this.running && !this.locked
+        ? connectedClients.length > 0
+          ? "connected"
+          : "listening"
+        : this.snapshot.connectionState;
 
     this.updateSnapshot({
+      connectionState,
       pairedClients,
       connectedClients,
       activePairing,
       pendingApproval: this.approvalQueue[0]?.request ?? null,
       lastError: null,
+      ...this.syncPolicyPatch(),
     });
   }
 
@@ -403,14 +445,16 @@ export class AePanelRuntime {
     this.updateSnapshot({ isScanningEffects: true });
 
     try {
-      const result = await this.adapter.execute<Record<string, never>, AeListEffectsResult>(
-        AE_METHODS.LIST_EFFECTS,
-        {},
-        {
-          requestId: `rescan-${this.now()}`,
-          clientId: "panel-ui",
-          tier: "read",
-        },
+      const result = await this.runOnHost(() =>
+        this.adapter.execute<Record<string, never>, AeListEffectsResult>(
+          AE_METHODS.LIST_EFFECTS,
+          {},
+          {
+            requestId: `rescan-${this.now()}`,
+            clientId: "panel-ui",
+            tier: "read",
+          },
+        ),
       );
       const effects = Array.isArray(result.effects) ? result.effects : [];
       if (epoch === this.lifecycleEpoch) {
@@ -473,14 +517,16 @@ export class AePanelRuntime {
   }
 
   async undoLast(): Promise<void> {
-    await this.adapter.execute(
-      AE_METHODS.UNDO_LAST,
-      {},
-      {
-        requestId: `undo-${this.now()}`,
-        clientId: "panel-ui",
-        tier: "mutate",
-      },
+    await this.runOnHost(() =>
+      this.adapter.execute(
+        AE_METHODS.UNDO_LAST,
+        {},
+        {
+          requestId: `undo-${this.now()}`,
+          clientId: "panel-ui",
+          tier: "mutate",
+        },
+      ),
     );
   }
 }

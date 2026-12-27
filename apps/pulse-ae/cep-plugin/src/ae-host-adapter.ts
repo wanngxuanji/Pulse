@@ -28,6 +28,7 @@ import {
   type ExecutionContext,
   type HostAdapter,
   type HostCapabilities,
+  type PermissionTier,
 } from "@pulse/protocol";
 import { z } from "zod";
 
@@ -165,9 +166,16 @@ const HostEnvelopeSchema = z.union([
   }),
 ]);
 
+const TIER_RANK: Record<PermissionTier, number> = {
+  read: 0,
+  mutate: 1,
+  destructive: 2,
+};
+
 interface MethodContract {
   paramsSchema: z.ZodTypeAny;
   resultSchema: z.ZodTypeAny;
+  tier: PermissionTier;
   allowUndefinedParams?: boolean;
 }
 
@@ -175,55 +183,76 @@ const METHOD_CONTRACTS: Record<string, MethodContract> = {
   [AE_METHODS.HEALTH_CHECK]: {
     paramsSchema: EmptyObjectSchema,
     resultSchema: AeHealthCheckResultSchema,
+    tier: "read",
     allowUndefinedParams: true,
   },
   [AE_METHODS.GET_PROJECT_STATE]: {
     paramsSchema: EmptyObjectSchema,
     resultSchema: AeProjectStateSchema,
+    tier: "read",
     allowUndefinedParams: true,
   },
   [AE_METHODS.LIST_EFFECTS]: {
     paramsSchema: AeListEffectsParamsSchema,
     resultSchema: AeListEffectsResultSchema,
+    tier: "read",
     allowUndefinedParams: true,
   },
   [AE_METHODS.GET_COMP_DETAIL]: {
     paramsSchema: AeGetCompDetailParamsSchema,
     resultSchema: AeCompDetailResultSchema,
+    tier: "read",
     allowUndefinedParams: true,
   },
   [AE_METHODS.GET_LAYER_PROPERTIES]: {
     paramsSchema: AeGetLayerPropertiesParamsSchema,
     resultSchema: AeLayerPropertiesResultSchema,
+    tier: "read",
     allowUndefinedParams: true,
   },
   [AE_METHODS.CREATE_COMP]: {
     paramsSchema: AeCreateCompParamsSchema,
     resultSchema: AeCreateCompResultSchema,
+    tier: "mutate",
   },
   [AE_METHODS.ADD_LAYER]: {
     paramsSchema: AeAddLayerParamsSchema,
     resultSchema: AeAddLayerResultSchema,
+    tier: "mutate",
   },
   [AE_METHODS.APPLY_EFFECT]: {
     paramsSchema: AeApplyEffectParamsSchema,
     resultSchema: AeApplyEffectResultSchema,
+    tier: "mutate",
   },
   [AE_METHODS.SET_PROPERTY]: {
     paramsSchema: AeSetPropertyParamsSchema,
     resultSchema: AeSetPropertyResultSchema,
+    tier: "mutate",
   },
   [AE_METHODS.UNDO_LAST]: {
     paramsSchema: EmptyObjectSchema,
     resultSchema: AeUndoLastResultSchema,
+    tier: "mutate",
     allowUndefinedParams: true,
   },
   [AE_METHODS.CAPTURE_FRAME]: {
     paramsSchema: AeCaptureFrameParamsSchema,
     resultSchema: RawCaptureFrameHostResultSchema,
+    tier: "read",
     allowUndefinedParams: true,
   },
 };
+
+/**
+ * Returns the canonical server-side permission tier for an After Effects RPC method.
+ * Unknown methods default conservatively to `"mutate"`.
+ */
+export function resolveAeMethodTier(method: string): PermissionTier {
+  return Object.prototype.hasOwnProperty.call(METHOD_CONTRACTS, method)
+    ? METHOD_CONTRACTS[method]!.tier
+    : "mutate";
+}
 
 /**
  * Encodes a string as a safe ES3 JavaScript string literal, including escaping
@@ -382,9 +411,18 @@ export class AeCepHostAdapter implements HostAdapter {
     params: TParams,
     ctx: ExecutionContext,
   ): Promise<TResult> {
-    const contract = METHOD_CONTRACTS[method];
+    const contract = Object.prototype.hasOwnProperty.call(METHOD_CONTRACTS, method)
+      ? METHOD_CONTRACTS[method]
+      : undefined;
     if (!contract) {
       throw new PulseError("ERR_INVALID_PARAMS", `Unknown After Effects method: ${method}`);
+    }
+
+    if (TIER_RANK[ctx.tier] < TIER_RANK[contract.tier]) {
+      throw new PulseError(
+        "ERR_PERMISSION_DENIED",
+        `Method "${method}" requires "${contract.tier}" tier (got "${ctx.tier}")`,
+      );
     }
 
     const inputParams =

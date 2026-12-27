@@ -1,5 +1,6 @@
 export {
   AeCepHostAdapter,
+  resolveAeMethodTier,
   type AeCepHostAdapterOptions,
   type EvalScriptFn,
 } from "./ae-host-adapter.js";

@@ -37,6 +37,20 @@ export interface AeRpcInvoker {
 
 const EmptyParamsSchema = z.object({});
 
+const READ_TIMEOUT_MS = 30_000;
+const CAPTURE_FRAME_TIMEOUT_MS = 45_000;
+const MUTATION_TIMEOUT_MS = 75_000;
+
+const AeCaptureFrameMcpParamsSchema = AeCaptureFrameParamsSchema.omit({
+  quality: true,
+}).extend({
+  format: z.enum(["png"]).default("png"),
+});
+
+function timeoutMsForTier(tier: PermissionTier): number {
+  return tier === "read" ? READ_TIMEOUT_MS : MUTATION_TIMEOUT_MS;
+}
+
 const READ_ANNOTATIONS = {
   readOnlyHint: true,
   idempotentHint: true,
@@ -138,6 +152,7 @@ function registerJsonTool<TResult>(
         }
         const raw = await invoker.invoke<unknown, unknown>(spec.method, parsedParams.data, {
           tier: spec.tier,
+          timeoutMs: timeoutMsForTier(spec.tier),
         });
         const validated = validateResult(spec.method, spec.resultSchema, raw);
         return {
@@ -206,13 +221,13 @@ export function registerAeTools(server: McpServer, invoker: AeRpcInvoker): void 
     "ae_capture_frame",
     {
       description:
-        "Render a composition frame from After Effects and return it as a native MCP image alongside frame metadata.",
-      inputSchema: AeCaptureFrameParamsSchema,
+        "Render a composition frame from After Effects as PNG (PNG-only in M1) and return it as a native MCP image alongside frame metadata.",
+      inputSchema: AeCaptureFrameMcpParamsSchema,
       annotations: READ_ANNOTATIONS,
     },
     async (args: unknown) => {
       try {
-        const parsedParams = AeCaptureFrameParamsSchema.safeParse(args ?? {});
+        const parsedParams = AeCaptureFrameMcpParamsSchema.safeParse(args ?? {});
         if (!parsedParams.success) {
           throw new PulseError(
             "ERR_INVALID_PARAMS",
@@ -221,6 +236,7 @@ export function registerAeTools(server: McpServer, invoker: AeRpcInvoker): void 
         }
         const raw = await invoker.invoke(AE_METHODS.CAPTURE_FRAME, parsedParams.data, {
           tier: "read",
+          timeoutMs: CAPTURE_FRAME_TIMEOUT_MS,
         });
         const result = validateResult(AE_METHODS.CAPTURE_FRAME, AeCaptureFrameResultSchema, raw);
         return {

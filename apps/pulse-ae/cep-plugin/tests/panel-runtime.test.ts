@@ -515,6 +515,290 @@ describe("AePanelRuntime", () => {
     );
     expect(effects.totalCount).toBe(INITIAL_EFFECTS.length);
   });
+
+  it("gates spoofed tier: read on ae.create_comp and ae.apply_effect through Confirm Mode with tier mutate", async () => {
+    const discoveryFilePath = await makeDiscoveryPath();
+    const secretStore = new MemorySecretStore();
+    const seenCtxTiers: Array<{ method: string; tier: string }> = [];
+    const adapter = createMockAdapter({
+      onExecute: async (method, params, ctx) => {
+        seenCtxTiers.push({ method, tier: ctx.tier });
+        if (method === AE_METHODS.LIST_EFFECTS) {
+          return { effects: INITIAL_EFFECTS, totalCount: INITIAL_EFFECTS.length };
+        }
+        if (method === AE_METHODS.CREATE_COMP) {
+          return {
+            comp: {
+              id: 9,
+              name: (params as { name?: string }).name ?? "Spoofed",
+              width: 1920,
+              height: 1080,
+              frameRate: 30,
+              duration: 10,
+              numLayers: 0,
+            },
+          };
+        }
+        return {
+          compName: "Main",
+          layerIndex: 1,
+          effectName: "Glow",
+          effectMatchName: "ADBE Glo2",
+          effectIndex: 1,
+        };
+      },
+    });
+    const runtime = new AePanelRuntime({
+      adapter,
+      secretStore,
+      port: 0,
+      discoveryFilePath,
+      approvalTimeoutMs: 5_000,
+    });
+    runtimes.push(runtime);
+    const { port } = await runtime.start();
+    await runtime.startPairing("claude-code");
+    runtime.setConfirmMutations(true);
+
+    const client = new PulseAgentClient({
+      app: "after-effects",
+      clientId: "claude-code",
+      secretStore,
+      port,
+    });
+    clients.push(client);
+    await client.connect();
+
+    // Spoofed tier: "read" on ae.create_comp must still trigger Confirm Mode as "mutate".
+    const createPromise = client.request(
+      AE_METHODS.CREATE_COMP,
+      { name: "SpoofedComp" },
+      { tier: "read" },
+    );
+    await waitFor(() => runtime.getSnapshot().pendingApproval !== null);
+    expect(runtime.getSnapshot().pendingApproval?.method).toBe(AE_METHODS.CREATE_COMP);
+    expect(runtime.getSnapshot().pendingApproval?.tier).toBe("mutate");
+    runtime.resolveApproval(runtime.getSnapshot().pendingApproval!.requestId, "approve");
+    await createPromise;
+
+    // Spoofed tier: "read" on ae.apply_effect must also be gated as "mutate" and rejected cleanly.
+    const applyPromise = client
+      .request(AE_METHODS.APPLY_EFFECT, { matchName: "ADBE Glo2" }, { tier: "read" })
+      .catch((err: unknown) => err);
+    await waitFor(() => runtime.getSnapshot().pendingApproval !== null);
+    expect(runtime.getSnapshot().pendingApproval?.method).toBe(AE_METHODS.APPLY_EFFECT);
+    expect(runtime.getSnapshot().pendingApproval?.tier).toBe("mutate");
+    runtime.resolveApproval(runtime.getSnapshot().pendingApproval!.requestId, "reject");
+    const applyOutcome = await applyPromise;
+    expect(applyOutcome).toBeInstanceOf(PulseError);
+    expect((applyOutcome as PulseError).code).toBe("ERR_PERMISSION_DENIED");
+
+    expect(seenCtxTiers).toEqual([
+      { method: AE_METHODS.LIST_EFFECTS, tier: "read" },
+      { method: AE_METHODS.CREATE_COMP, tier: "mutate" },
+    ]);
+    const createLog = runtime
+      .getSnapshot()
+      .actionLogs.find((e) => e.method === AE_METHODS.CREATE_COMP);
+    const applyLog = runtime
+      .getSnapshot()
+      .actionLogs.find((e) => e.method === AE_METHODS.APPLY_EFFECT);
+    expect(createLog?.tier).toBe("mutate");
+    expect(createLog?.status).toBe("success");
+    expect(applyLog?.tier).toBe("mutate");
+    expect(applyLog?.status).toBe("blocked");
+  });
+
+  it("tracks live connectedClients, transitions connectionState listening/connected, and clears approveAllUntil on revokeClient", async () => {
+    const nowMs = 1_700_000_000_000;
+    const discoveryFilePath = await makeDiscoveryPath();
+    const secretStore = new MemorySecretStore();
+    const runtime = new AePanelRuntime({
+      adapter: createMockAdapter(),
+      secretStore,
+      port: 0,
+      discoveryFilePath,
+      now: () => nowMs,
+    });
+    runtimes.push(runtime);
+    const { port } = await runtime.start();
+    expect(runtime.getSnapshot().connectionState).toBe("listening");
+    expect(runtime.getSnapshot().connectedClients).toEqual([]);
+
+    await runtime.startPairing("claude-code");
+    await runtime.startPairing("codex");
+    runtime.setConfirmMutations(true);
+
+    const claudeClient = new PulseAgentClient({
+      app: "after-effects",
+      clientId: "claude-code",
+      secretStore,
+      port,
+    });
+    const codexClient = new PulseAgentClient({
+      app: "after-effects",
+      clientId: "codex",
+      secretStore,
+      port,
+    });
+    clients.push(claudeClient, codexClient);
+    await Promise.all([claudeClient.connect(), codexClient.connect()]);
+
+    await codexClient.request(AE_METHODS.LIST_EFFECTS, {}, { tier: "read" });
+    await waitFor(() => runtime.getSnapshot().connectionState === "connected");
+    expect(runtime.getSnapshot().connectedClients).toEqual(["codex"]);
+
+    const approve5m = claudeClient.request(
+      AE_METHODS.CREATE_COMP,
+      { name: "Window" },
+      { tier: "mutate" },
+    );
+    await waitFor(() => runtime.getSnapshot().pendingApproval !== null);
+    expect(runtime.getSnapshot().connectedClients).toEqual(["claude-code", "codex"]);
+    runtime.resolveApproval(runtime.getSnapshot().pendingApproval!.requestId, "approve_5m");
+    await approve5m;
+    expect(runtime.getSnapshot().approveAllUntil).toBe(nowMs + 5 * 60 * 1000);
+
+    await runtime.revokeClient("codex");
+    expect(runtime.getSnapshot().approveAllUntil).toBeNull();
+    expect(runtime.getSnapshot().connectedClients).toEqual(["claude-code"]);
+    expect(runtime.getSnapshot().connectionState).toBe("connected");
+
+    await claudeClient.disconnect();
+    await waitFor(() => runtime.getSnapshot().connectedClients.length === 0);
+    expect(runtime.getSnapshot().connectionState).toBe("listening");
+  });
+
+  it("serializes rescanEffects and undoLast through PulsePanelServer FIFO queue alongside in-flight AI RPC", async () => {
+    const discoveryFilePath = await makeDiscoveryPath();
+    const secretStore = new MemorySecretStore();
+    let activeCount = 0;
+    let maxActive = 0;
+    const order: string[] = [];
+    let releaseAi!: () => void;
+    const aiBlocked = new Promise<void>((resolve) => {
+      releaseAi = resolve;
+    });
+    let aiEntered!: () => void;
+    const aiStarted = new Promise<void>((resolve) => {
+      aiEntered = resolve;
+    });
+
+    const adapter = createMockAdapter({
+      onExecute: async (method) => {
+        activeCount += 1;
+        maxActive = Math.max(maxActive, activeCount);
+        order.push(`start:${method}`);
+        try {
+          if (method === AE_METHODS.CREATE_COMP) {
+            aiEntered();
+            await aiBlocked;
+            return {
+              comp: {
+                id: 5,
+                name: "InFlight",
+                width: 1920,
+                height: 1080,
+                frameRate: 30,
+                duration: 10,
+                numLayers: 0,
+              },
+            };
+          }
+          if (method === AE_METHODS.LIST_EFFECTS) {
+            return { effects: INITIAL_EFFECTS, totalCount: INITIAL_EFFECTS.length };
+          }
+          return { undone: true };
+        } finally {
+          order.push(`end:${method}`);
+          activeCount -= 1;
+        }
+      },
+    });
+    const runtime = new AePanelRuntime({
+      adapter,
+      secretStore,
+      port: 0,
+      discoveryFilePath,
+    });
+    runtimes.push(runtime);
+    const { port } = await runtime.start();
+    order.length = 0; // ignore initial startup rescan
+    await runtime.startPairing("claude-code");
+
+    const client = new PulseAgentClient({
+      app: "after-effects",
+      clientId: "claude-code",
+      secretStore,
+      port,
+    });
+    clients.push(client);
+    await client.connect();
+
+    const aiPromise = client.request(
+      AE_METHODS.CREATE_COMP,
+      { name: "InFlight" },
+      { tier: "mutate" },
+    );
+    await aiStarted;
+
+    const rescanPromise = runtime.rescanEffects();
+    const undoPromise = runtime.undoLast();
+
+    // Give microtasks a chance to expose any overlap if unserialized.
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(order).toEqual(["start:ae.create_comp"]);
+
+    releaseAi();
+    await Promise.all([aiPromise, rescanPromise, undoPromise]);
+
+    expect(maxActive).toBe(1);
+    expect(order).toEqual([
+      "start:ae.create_comp",
+      "end:ae.create_comp",
+      "start:ae.list_effects",
+      "end:ae.list_effects",
+      "start:ae.undo_last",
+      "end:ae.undo_last",
+    ]);
+  });
+
+  it("cancels lingering pendingApproval banner when client mutate request times out", async () => {
+    const discoveryFilePath = await makeDiscoveryPath();
+    const secretStore = new MemorySecretStore();
+    const runtime = new AePanelRuntime({
+      adapter: createMockAdapter(),
+      secretStore,
+      port: 0,
+      discoveryFilePath,
+      approvalTimeoutMs: 60_000,
+    });
+    runtimes.push(runtime);
+    const { port } = await runtime.start();
+    await runtime.startPairing("claude-code");
+    runtime.setConfirmMutations(true);
+
+    const client = new PulseAgentClient({
+      app: "after-effects",
+      clientId: "claude-code",
+      secretStore,
+      port,
+    });
+    clients.push(client);
+    await client.connect();
+
+    const timedOut = client
+      .request(AE_METHODS.CREATE_COMP, { name: "TimeoutBanner" }, { tier: "mutate", timeoutMs: 60 })
+      .catch((err: unknown) => err);
+
+    await waitFor(() => runtime.getSnapshot().pendingApproval !== null);
+    const outcome = await timedOut;
+    expect(outcome).toBeInstanceOf(PulseError);
+    expect((outcome as PulseError).code).toBe("ERR_TIMEOUT");
+
+    await waitFor(() => runtime.getSnapshot().pendingApproval === null);
+    expect(runtime.getSnapshot().pendingApproval).toBeNull();
+  });
 });
 
 describe("CEP 12 dist/cep/index.html", () => {

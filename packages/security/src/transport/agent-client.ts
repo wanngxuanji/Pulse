@@ -298,12 +298,13 @@ export class PulseAgentClient {
     }
 
     const id = randomUUID();
+    const tier = opts.tier ?? "read";
     const rpcRequest: RpcRequest = {
       jsonrpc: "2.0",
       id,
       method,
       ...(params !== undefined ? { params: params as Record<string, unknown> } : {}),
-      tier: opts.tier ?? "read",
+      tier,
     };
 
     let envelope;
@@ -317,7 +318,27 @@ export class PulseAgentClient {
     return await new Promise<TResult>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(new PulseError("ERR_TIMEOUT", `Request '${method}' timed out`));
+        const timeoutErr = new PulseError("ERR_TIMEOUT", `Request '${method}' timed out`);
+        if (tier !== "read") {
+          if (this.ws === socket) {
+            this.ws = null;
+          }
+          this.rejectAllPending(
+            new PulseError("ERR_HOST_UNREACHABLE", `Disconnected from ${this.app} host`),
+          );
+          const terminateTimer = setTimeout(() => {
+            socket.terminate();
+          }, CLOSE_GRACE_MS);
+          terminateTimer.unref?.();
+          socket.once("close", () => clearTimeout(terminateTimer));
+          try {
+            socket.close(1000, "Mutation request timed out");
+          } catch {
+            clearTimeout(terminateTimer);
+            socket.terminate();
+          }
+        }
+        reject(timeoutErr);
       }, timeoutMs);
 
       this.pending.set(id, {

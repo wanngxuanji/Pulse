@@ -8,6 +8,7 @@ import {
   type ApprovalDecision,
   type ApprovalRequest,
   type HostAdapter,
+  type PermissionTier,
   type PulseAppId,
   type PulseErrorCode,
   type RpcRequest,
@@ -31,6 +32,16 @@ const MAX_PARAMS_PREVIEW_CHARS = 500;
 const MAX_PREVIEW_DEPTH = 4;
 const MAX_PREVIEW_ENTRIES = 32;
 
+const TIER_RANK: Record<PermissionTier, number> = {
+  read: 0,
+  mutate: 1,
+  destructive: 2,
+};
+
+function maxPermissionTier(a: PermissionTier, b: PermissionTier): PermissionTier {
+  return TIER_RANK[a] >= TIER_RANK[b] ? a : b;
+}
+
 export type ApprovalGate = (request: ApprovalRequest) => Promise<ApprovalDecision>;
 
 export interface PulsePanelServerOptions {
@@ -43,6 +54,7 @@ export interface PulsePanelServerOptions {
   allowDestructive?: boolean;
   approvalTimeoutMs?: number;
   approvalGate?: ApprovalGate;
+  resolveMethodTier?: (method: string) => PermissionTier;
   now?: () => number;
 }
 
@@ -335,9 +347,11 @@ export class PulsePanelServer {
   private readonly discoveryFilePath?: string;
   private readonly approvalTimeoutMs: number;
   private readonly approvalGate?: ApprovalGate;
+  private readonly resolveMethodTier?: (method: string) => PermissionTier;
   private readonly now: () => number;
   private readonly replayGuard = new ReplayGuard();
   private readonly actionLogListeners = new Set<(entry: ActionLogEntry) => void>();
+  private readonly connectedClientsListeners = new Set<(clientIds: string[]) => void>();
   private readonly activeSockets = new Set<WebSocket>();
   private readonly socketsByClient = new Map<string, Set<WebSocket>>();
   private readonly clientBySocket = new WeakMap<WebSocket, string>();
@@ -365,6 +379,7 @@ export class PulsePanelServer {
     this.allowDestructive = opts.allowDestructive ?? false;
     this.approvalTimeoutMs = normalizeApprovalTimeoutMs(opts.approvalTimeoutMs);
     this.approvalGate = opts.approvalGate;
+    this.resolveMethodTier = opts.resolveMethodTier;
     this.now = opts.now ?? (() => Date.now());
   }
 
@@ -480,6 +495,26 @@ export class PulsePanelServer {
     };
   }
 
+  getConnectedClientIds(): string[] {
+    return [...this.socketsByClient.keys()].sort();
+  }
+
+  onConnectedClientsChange(listener: (clientIds: string[]) => void): () => void {
+    this.connectedClientsListeners.add(listener);
+    return () => {
+      this.connectedClientsListeners.delete(listener);
+    };
+  }
+
+  runSerialized<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.fifoQueue.then(fn, fn);
+    this.fifoQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
   private getRevocationEpoch(clientId: string): number {
     return this.revocationEpoch.get(clientId) ?? 0;
   }
@@ -498,6 +533,17 @@ export class PulsePanelServer {
     }
   }
 
+  private emitConnectedClients(): void {
+    const clientIds = this.getConnectedClientIds();
+    for (const listener of this.connectedClientsListeners) {
+      try {
+        listener([...clientIds]);
+      } catch {
+        // Isolate listener errors from transport handling.
+      }
+    }
+  }
+
   private trackAuthenticatedSocket(ws: WebSocket, clientId: string): void {
     if (this.revokedSockets.has(ws)) {
       return;
@@ -506,43 +552,48 @@ export class PulsePanelServer {
     if (existingClient === clientId) {
       return;
     }
+    let changed = false;
     if (existingClient !== undefined) {
-      this.untrackClientSocket(ws, existingClient);
+      changed = this.untrackClientSocket(ws, existingClient) || changed;
     }
     this.clientBySocket.set(ws, clientId);
     let set = this.socketsByClient.get(clientId);
     if (set === undefined) {
       set = new Set<WebSocket>();
       this.socketsByClient.set(clientId, set);
+      changed = true;
     }
     set.add(ws);
+    if (changed) {
+      this.emitConnectedClients();
+    }
   }
 
-  private untrackClientSocket(ws: WebSocket, clientId: string): void {
+  private untrackClientSocket(ws: WebSocket, clientId: string): boolean {
     const set = this.socketsByClient.get(clientId);
     if (set === undefined) {
-      return;
+      return false;
     }
     set.delete(ws);
     if (set.size === 0) {
       this.socketsByClient.delete(clientId);
+      return true;
     }
+    return false;
   }
 
   private async closeAsRevoked(ws: WebSocket, message: string): Promise<void> {
     this.revokedSockets.add(ws);
     const clientId = this.clientBySocket.get(ws);
-    if (clientId !== undefined) {
-      this.untrackClientSocket(ws, clientId);
+    if (clientId !== undefined && this.untrackClientSocket(ws, clientId)) {
+      this.emitConnectedClients();
     }
     await sendTransportError(ws, "ERR_AUTH_REVOKED", message);
     await closeSocketGracefully(ws, REVOKED_CLOSE_CODE, "ERR_AUTH_REVOKED");
   }
 
   private enqueueFifo(task: () => Promise<void>): Promise<void> {
-    const run = this.fifoQueue.then(task, task);
-    this.fifoQueue = run.catch(() => {});
-    return run;
+    return this.runSerialized(task);
   }
 
   private handleConnection(ws: WebSocket): void {
@@ -554,8 +605,11 @@ export class PulsePanelServer {
       this.cancelPendingApprovals((entry) => entry.ws === ws);
       const clientId = this.clientBySocket.get(ws);
       if (clientId !== undefined) {
-        this.untrackClientSocket(ws, clientId);
+        const removedClient = this.untrackClientSocket(ws, clientId);
         this.clientBySocket.delete(ws);
+        if (removedClient) {
+          this.emitConnectedClients();
+        }
       }
     });
 
@@ -737,6 +791,9 @@ export class PulsePanelServer {
 
     const requestId = String(rpcRequest.id);
     const startedAt = this.now();
+    const effectiveTier: PermissionTier = this.resolveMethodTier
+      ? maxPermissionTier(this.resolveMethodTier(rpcRequest.method), rpcRequest.tier)
+      : rpcRequest.tier;
 
     const emitBlockedAndReply = async (code: PulseErrorCode, message: string): Promise<void> => {
       this.emitActionLog({
@@ -744,7 +801,7 @@ export class PulsePanelServer {
         app: this.app,
         clientId,
         method: rpcRequest.method,
-        tier: rpcRequest.tier,
+        tier: effectiveTier,
         summary: rpcRequest.method,
         status: "blocked",
         startedAt,
@@ -759,15 +816,14 @@ export class PulsePanelServer {
       });
     };
 
-    if (rpcRequest.tier === "destructive" && !this.allowDestructive) {
+    if (effectiveTier === "destructive" && !this.allowDestructive) {
       await emitBlockedAndReply("ERR_PERMISSION_DENIED", "Destructive actions are disabled");
       return;
     }
 
     const needsApproval =
-      this.confirmMutations &&
-      rpcRequest.tier !== "read" &&
-      !(rpcRequest.tier === "mutate" && this.isFiveMinuteApprovalActive());
+      effectiveTier === "destructive" ||
+      (this.confirmMutations && effectiveTier === "mutate" && !this.isFiveMinuteApprovalActive());
 
     if (needsApproval) {
       if (this.approvalGate === undefined) {
@@ -779,22 +835,29 @@ export class PulsePanelServer {
         requestId,
         clientId,
         method: rpcRequest.method,
-        tier: rpcRequest.tier,
+        tier: effectiveTier,
         summary: rpcRequest.method,
         paramsPreview: formatParamsPreview(rpcRequest.params),
         requestedAt: startedAt,
       };
       const outcome = await this.waitForApproval(ws, clientId, approvalRequest);
 
-      if (this.stopped || ws.readyState !== WebSocket.OPEN) {
+      if (this.stopped) {
+        return;
+      }
+      if (outcome.kind === "cancelled") {
+        if (this.isRevoked(ws, clientId, observedEpoch)) {
+          await this.closeAsRevoked(ws, "Client revoked");
+          return;
+        }
+        await emitBlockedAndReply("ERR_PERMISSION_DENIED", "Approval request cancelled");
+        return;
+      }
+      if (ws.readyState !== WebSocket.OPEN) {
         return;
       }
       if (this.isRevoked(ws, clientId, observedEpoch)) {
         await this.closeAsRevoked(ws, "Client revoked");
-        return;
-      }
-      if (outcome.kind === "cancelled") {
-        await emitBlockedAndReply("ERR_PERMISSION_DENIED", "Approval request cancelled");
         return;
       }
       if (outcome.kind === "timeout") {
@@ -816,14 +879,14 @@ export class PulsePanelServer {
       if (this.stopped || ws.readyState !== WebSocket.OPEN) {
         return;
       }
-      if (rpcRequest.tier === "destructive" && !this.allowDestructive) {
+      if (effectiveTier === "destructive" && !this.allowDestructive) {
         await emitBlockedAndReply("ERR_PERMISSION_DENIED", "Destructive actions are disabled");
         return;
       }
 
       if (
         outcome.decision === "approve_5m" &&
-        rpcRequest.tier === "mutate" &&
+        effectiveTier === "mutate" &&
         this.confirmMutations
       ) {
         this.grantFiveMinuteApproval();
@@ -835,7 +898,7 @@ export class PulsePanelServer {
       app: this.app,
       clientId,
       method: rpcRequest.method,
-      tier: rpcRequest.tier,
+      tier: effectiveTier,
       summary: rpcRequest.method,
       status: "running",
       startedAt,
@@ -846,7 +909,7 @@ export class PulsePanelServer {
       const result = await this.adapter.execute(rpcRequest.method, rpcRequest.params ?? {}, {
         requestId,
         clientId,
-        tier: rpcRequest.tier,
+        tier: effectiveTier,
       });
       response = {
         jsonrpc: "2.0",
@@ -860,7 +923,7 @@ export class PulsePanelServer {
         app: this.app,
         clientId,
         method: rpcRequest.method,
-        tier: rpcRequest.tier,
+        tier: effectiveTier,
         summary: rpcRequest.method,
         status: "success",
         startedAt,
@@ -887,7 +950,7 @@ export class PulsePanelServer {
         app: this.app,
         clientId,
         method: rpcRequest.method,
-        tier: rpcRequest.tier,
+        tier: effectiveTier,
         summary: rpcRequest.method,
         status: "error",
         startedAt,
@@ -999,12 +1062,16 @@ export class PulsePanelServer {
 
   async revokeClient(clientId: string): Promise<void> {
     this.revocationEpoch.set(clientId, this.getRevocationEpoch(clientId) + 1);
+    this.clearFiveMinuteApproval();
     const sockets = this.socketsByClient.get(clientId);
     const targets = sockets === undefined ? [] : [...sockets];
     for (const ws of targets) {
       this.revokedSockets.add(ws);
     }
-    this.socketsByClient.delete(clientId);
+    const hadClient = this.socketsByClient.delete(clientId);
+    if (hadClient) {
+      this.emitConnectedClients();
+    }
     this.cancelPendingApprovals((entry) => entry.clientId === clientId);
 
     await this.secretStore.revokeAgentSecret(this.app, clientId);
@@ -1016,7 +1083,11 @@ export class PulsePanelServer {
     this.cancelPendingApprovals(() => true);
     const sockets = [...this.activeSockets];
     this.activeSockets.clear();
+    const hadClients = this.socketsByClient.size > 0;
     this.socketsByClient.clear();
+    if (hadClients) {
+      this.emitConnectedClients();
+    }
 
     await Promise.all(sockets.map((ws) => closeSocketGracefully(ws, 1001, "Server shutting down")));
 

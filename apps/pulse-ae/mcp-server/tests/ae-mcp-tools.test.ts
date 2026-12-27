@@ -132,6 +132,17 @@ describe("@pulse/ae-mcp tools", () => {
       "propertyPath",
       "value",
     ]);
+
+    const captureFrame = tools.find((t) => t.name === "ae_capture_frame");
+    expect(captureFrame?.description).toContain("PNG-only in M1");
+    const captureProps = captureFrame?.inputSchema.properties as Record<
+      string,
+      { enum?: string[]; default?: unknown }
+    >;
+    expect(captureProps).toBeDefined();
+    expect(captureProps.quality).toBeUndefined();
+    expect(captureProps.format?.enum).toEqual(["png"]);
+    expect(captureProps.format?.default).toBe("png");
   });
 
   it("dispatches ae_list_effects with tier read and returns parsed JSON text", async () => {
@@ -159,7 +170,7 @@ describe("@pulse/ae-mcp tools", () => {
     expect(invokeMock).toHaveBeenCalledWith(
       AE_METHODS.LIST_EFFECTS,
       { includeBuiltIn: true, search: "blur" },
-      expect.objectContaining({ tier: "read" }),
+      { tier: "read", timeoutMs: 30_000 },
     );
 
     const parsed = JSON.parse(getTextBlock(result.content as ToolResultContent));
@@ -252,25 +263,25 @@ describe("@pulse/ae-mcp tools", () => {
       1,
       AE_METHODS.HEALTH_CHECK,
       {},
-      expect.objectContaining({ tier: "read" }),
+      { tier: "read", timeoutMs: 30_000 },
     );
     expect(invokeMock).toHaveBeenNthCalledWith(
       2,
       AE_METHODS.GET_PROJECT_STATE,
       {},
-      expect.objectContaining({ tier: "read" }),
+      { tier: "read", timeoutMs: 30_000 },
     );
     expect(invokeMock).toHaveBeenNthCalledWith(
       3,
       AE_METHODS.GET_COMP_DETAIL,
       { compName: "Main", offset: 0, limit: 25 },
-      expect.objectContaining({ tier: "read" }),
+      { tier: "read", timeoutMs: 30_000 },
     );
     expect(invokeMock).toHaveBeenNthCalledWith(
       4,
       AE_METHODS.GET_LAYER_PROPERTIES,
       { compName: "Main", layerIndex: 1, maxDepth: 3 },
-      expect.objectContaining({ tier: "read" }),
+      { tier: "read", timeoutMs: 30_000 },
     );
   });
 
@@ -351,7 +362,7 @@ describe("@pulse/ae-mcp tools", () => {
         pixelAspect: 1,
         openInViewer: true,
       },
-      expect.objectContaining({ tier: "mutate" }),
+      { tier: "mutate", timeoutMs: 75_000 },
     );
 
     const r2 = await client.callTool({
@@ -362,7 +373,7 @@ describe("@pulse/ae-mcp tools", () => {
     expect(invokeMock).toHaveBeenLastCalledWith(
       AE_METHODS.ADD_LAYER,
       { compName: "Intro", kind: "text", name: "Headline", text: "Hello Pulse" },
-      expect.objectContaining({ tier: "mutate" }),
+      { tier: "mutate", timeoutMs: 75_000 },
     );
 
     const r3 = await client.callTool({
@@ -373,7 +384,7 @@ describe("@pulse/ae-mcp tools", () => {
     expect(invokeMock).toHaveBeenLastCalledWith(
       AE_METHODS.APPLY_EFFECT,
       { compName: "Intro", layerIndex: 1, matchName: "ADBE Glo2" },
-      expect.objectContaining({ tier: "mutate" }),
+      { tier: "mutate", timeoutMs: 75_000 },
     );
 
     const r4 = await client.callTool({
@@ -394,7 +405,7 @@ describe("@pulse/ae-mcp tools", () => {
         propertyPath: ["Transform", "Opacity"],
         value: 80,
       },
-      expect.objectContaining({ tier: "mutate" }),
+      { tier: "mutate", timeoutMs: 75_000 },
     );
 
     const r5 = await client.callTool({ name: "ae_undo_last", arguments: {} });
@@ -402,7 +413,7 @@ describe("@pulse/ae-mcp tools", () => {
     expect(invokeMock).toHaveBeenLastCalledWith(
       AE_METHODS.UNDO_LAST,
       {},
-      expect.objectContaining({ tier: "mutate" }),
+      { tier: "mutate", timeoutMs: 75_000 },
     );
   });
 
@@ -432,10 +443,16 @@ describe("@pulse/ae-mcp tools", () => {
         time: 2.5,
         scale: 0.5,
         format: "png",
-        quality: 80,
       },
-      expect.objectContaining({ tier: "read" }),
+      { tier: "read", timeoutMs: 45_000 },
     );
+
+    const badFormat = await client.callTool({
+      name: "ae_capture_frame",
+      arguments: { compName: "Main Comp", format: "jpeg" },
+    });
+    expect(badFormat.isError).toBe(true);
+    expect(invokeMock).toHaveBeenCalledTimes(1);
 
     const content = result.content as ToolResultContent;
     const imageBlock = content.find(
