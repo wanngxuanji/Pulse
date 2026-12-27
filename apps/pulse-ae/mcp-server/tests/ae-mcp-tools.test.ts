@@ -6,6 +6,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { AE_METHODS, PulseError, type PermissionTier } from "@pulse/protocol";
 import type { PulseAgentClient } from "@pulse/security";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { parseCliArgs } from "../src/cli.js";
 import { createAeMcpServer, createPulseAgentInvoker, type AeRpcInvoker } from "../src/index.js";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -517,7 +518,7 @@ describe("@pulse/ae-mcp tools", () => {
     expect(getTextBlock(r2.content as ToolResultContent)).toContain("ERR_APPROVAL_TIMEOUT");
   });
 
-  it("lazily connects and reconnects once on ERR_HOST_UNREACHABLE in createPulseAgentInvoker", async () => {
+  it("lazily connects and retries once on ERR_HOST_UNREACHABLE for read requests", async () => {
     const connect = vi.fn(async () => {});
     const request = vi
       .fn()
@@ -532,6 +533,130 @@ describe("@pulse/ae-mcp tools", () => {
     expect(res).toEqual({ ok: true });
     expect(connect).toHaveBeenCalledTimes(2);
     expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["mutate", "destructive"] as const)(
+    "does NOT retry %s requests on mid-flight ERR_HOST_UNREACHABLE, but marks disconnected",
+    async (tier) => {
+      const connect = vi.fn(async () => {});
+      const request = vi
+        .fn()
+        .mockRejectedValueOnce(new PulseError("ERR_HOST_UNREACHABLE", "Socket dropped mid-flight"))
+        .mockResolvedValueOnce({ comp: { id: 1 } });
+
+      const invoker = createPulseAgentInvoker({
+        client: { connect, request } as unknown as PulseAgentClient,
+      });
+
+      await expect(
+        invoker.invoke(AE_METHODS.CREATE_COMP, { name: "Once" }, { tier }),
+      ).rejects.toMatchObject({ code: "ERR_HOST_UNREACHABLE" });
+
+      expect(connect).toHaveBeenCalledTimes(1);
+      expect(request).toHaveBeenCalledTimes(1);
+
+      // Subsequent call reconnects cleanly because the failed request invalidated the connection.
+      const next = await invoker.invoke(AE_METHODS.CREATE_COMP, { name: "Next" }, { tier });
+      expect(next).toEqual({ comp: { id: 1 } });
+      expect(connect).toHaveBeenCalledTimes(2);
+      expect(request).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("uses connection generations so stale concurrent failures do not trigger redundant reconnects", async () => {
+    const connect = vi.fn(async () => {});
+    let rejectFirstRead!: (err: PulseError) => void;
+    let rejectSecondRead!: (err: PulseError) => void;
+    let resolveBothStarted!: () => void;
+    let startedCount = 0;
+    const bothStarted = new Promise<void>((resolve) => {
+      resolveBothStarted = resolve;
+    });
+    const markStarted = () => {
+      startedCount += 1;
+      if (startedCount === 2) {
+        resolveBothStarted();
+      }
+    };
+
+    const request = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectFirstRead = reject;
+            markStarted();
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectSecondRead = reject;
+            markStarted();
+          }),
+      )
+      .mockResolvedValueOnce({ ok: 1 })
+      .mockResolvedValueOnce({ ok: 2 });
+
+    const invoker = createPulseAgentInvoker({
+      client: { connect, request } as unknown as PulseAgentClient,
+    });
+
+    const p1 = invoker.invoke(AE_METHODS.HEALTH_CHECK, {}, { tier: "read" });
+    const p2 = invoker.invoke(AE_METHODS.GET_PROJECT_STATE, {}, { tier: "read" });
+    await bothStarted;
+
+    // First failure reconnects from gen 1 -> gen 2 and resolves.
+    rejectFirstRead(new PulseError("ERR_HOST_UNREACHABLE", "drop 1"));
+    expect(await p1).toEqual({ ok: 1 });
+    expect(connect).toHaveBeenCalledTimes(2);
+
+    // Second failure is stale (gen 1 !== gen 2): retries on gen 2 without a 3rd connect().
+    rejectSecondRead(new PulseError("ERR_HOST_UNREACHABLE", "drop 2"));
+    expect(await p2).toEqual({ ok: 2 });
+    expect(connect).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenCalledTimes(4);
+  });
+
+  it("parses CLI args with defaults, flags, equals syntax, env precedence, and validation errors", () => {
+    expect(parseCliArgs([], {})).toEqual({ clientId: "mcp-client" });
+
+    expect(
+      parseCliArgs([], {
+        PULSE_CLIENT_ID: "env-agent",
+        PULSE_DISCOVERY_FILE: "C:\\Pulse\\endpoints.json",
+      }),
+    ).toEqual({
+      clientId: "env-agent",
+      discoveryFilePath: "C:\\Pulse\\endpoints.json",
+    });
+
+    expect(
+      parseCliArgs(["--client-id", "flag-agent", "--discovery-file", "D:\\ep.json"], {
+        PULSE_CLIENT_ID: "env-agent",
+        PULSE_DISCOVERY_FILE: "C:\\Pulse\\endpoints.json",
+      }),
+    ).toEqual({
+      clientId: "flag-agent",
+      discoveryFilePath: "D:\\ep.json",
+    });
+
+    expect(parseCliArgs(["--client-id=eq-agent", "--discovery-file=E:\\ep.json"], {})).toEqual({
+      clientId: "eq-agent",
+      discoveryFilePath: "E:\\ep.json",
+    });
+
+    expect(parseCliArgs([], { PULSE_CLIENT_ID: "   ", PULSE_DISCOVERY_FILE: "  " })).toEqual({
+      clientId: "mcp-client",
+    });
+
+    expect(() => parseCliArgs(["--client-id", "../evil"], {})).toThrow(/Invalid clientId/);
+    expect(() => parseCliArgs(["--client-id"], {})).toThrow(/Missing value for --client-id/);
+    expect(() => parseCliArgs(["--client-id="], {})).toThrow(/Missing value for --client-id/);
+    expect(() => parseCliArgs(["--discovery-file"], {})).toThrow(
+      /Missing value for --discovery-file/,
+    );
+    expect(() => parseCliArgs(["--unknown"], {})).toThrow(/Unknown option: --unknown/);
   });
 
   it("[Review Focus #5] contains zero console.log or process.stdout.write calls in src/", async () => {

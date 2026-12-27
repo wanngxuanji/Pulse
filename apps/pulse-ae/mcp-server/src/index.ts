@@ -9,26 +9,32 @@ export interface CreatePulseAgentInvokerOptions {
   client: PulseAgentClient;
 }
 
-/** Creates an `AeRpcInvoker` that lazily connects and reconnects once on `ERR_HOST_UNREACHABLE`. */
+/**
+ * Creates an `AeRpcInvoker` that lazily connects, tracks connection generations,
+ * and retries `ERR_HOST_UNREACHABLE` once only for idempotent `read` requests.
+ */
 export function createPulseAgentInvoker(opts: CreatePulseAgentInvokerOptions): AeRpcInvoker {
   let connected = false;
-  let connecting: Promise<void> | null = null;
+  let connectionGen = 0;
+  let connecting: Promise<number> | null = null;
 
-  const ensureConnected = async (): Promise<void> => {
+  const ensureConnected = async (): Promise<number> => {
     if (connected) {
-      return;
+      return connectionGen;
     }
     if (connecting === null) {
       connecting = opts.client
         .connect()
         .then(() => {
           connected = true;
+          connectionGen += 1;
+          return connectionGen;
         })
         .finally(() => {
           connecting = null;
         });
     }
-    await connecting;
+    return await connecting;
   };
 
   return {
@@ -37,14 +43,19 @@ export function createPulseAgentInvoker(opts: CreatePulseAgentInvokerOptions): A
       params: TParams,
       reqOpts: { tier: PermissionTier; timeoutMs?: number },
     ): Promise<TResult> {
-      await ensureConnected();
+      const reqGen = await ensureConnected();
       try {
         return await opts.client.request<TParams, TResult>(method, params, reqOpts);
       } catch (err) {
         if (!(err instanceof PulseError) || err.code !== "ERR_HOST_UNREACHABLE") {
           throw err;
         }
-        connected = false;
+        if (reqGen === connectionGen) {
+          connected = false;
+        }
+        if (reqOpts.tier !== "read") {
+          throw err;
+        }
         await ensureConnected();
         return await opts.client.request<TParams, TResult>(method, params, reqOpts);
       }

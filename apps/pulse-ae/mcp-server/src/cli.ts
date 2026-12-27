@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { ClientIdSchema } from "@pulse/protocol";
 import { PulseAgentClient, WindowsDpapiSecretStore } from "@pulse/security";
@@ -6,7 +8,7 @@ import { createAeMcpServer, createPulseAgentInvoker } from "./index.js";
 
 const DEFAULT_CLIENT_ID = "mcp-client";
 
-interface CliConfig {
+export interface CliConfig {
   clientId: string;
   discoveryFilePath?: string;
 }
@@ -27,7 +29,7 @@ function readOptionValue(argv: string[], index: number, flag: string): [string, 
   return [value, index];
 }
 
-function parseCliArgs(argv: string[], env: NodeJS.ProcessEnv): CliConfig {
+export function parseCliArgs(argv: string[], env: NodeJS.ProcessEnv): CliConfig {
   let rawClientId = env.PULSE_CLIENT_ID?.trim() || DEFAULT_CLIENT_ID;
   let discoveryFilePath = env.PULSE_DISCOVERY_FILE?.trim() || undefined;
 
@@ -74,12 +76,12 @@ async function main(): Promise<void> {
   const server = createAeMcpServer({ invoker });
   const transport = new StdioServerTransport();
 
-  let closing = false;
+  let shuttingDown = false;
   const shutdown = async (): Promise<void> => {
-    if (closing) {
+    if (shuttingDown) {
       return;
     }
-    closing = true;
+    shuttingDown = true;
     await Promise.allSettled([server.close(), client.disconnect()]);
     process.exit(0);
   };
@@ -90,12 +92,38 @@ async function main(): Promise<void> {
   process.once("SIGTERM", () => {
     void shutdown();
   });
+  process.stdin.once("end", () => {
+    void shutdown();
+  });
+  process.stdin.once("close", () => {
+    void shutdown();
+  });
 
   await server.connect(transport);
+  const previousOnClose = transport.onclose;
+  transport.onclose = () => {
+    previousOnClose?.();
+    void shutdown();
+  };
 }
 
-main().catch((err: unknown) => {
-  const message = err instanceof Error ? err.message : String(err);
-  process.stderr.write(`[pulse-ae-mcp] ${message}\n`);
-  process.exit(1);
-});
+function isEntryModule(): boolean {
+  const entryPath = process.argv[1];
+  if (!entryPath) {
+    return false;
+  }
+  const resolvedEntry = path.resolve(entryPath);
+  const resolvedSelf = path.resolve(fileURLToPath(import.meta.url));
+  if (process.platform === "win32") {
+    return resolvedEntry.toLowerCase() === resolvedSelf.toLowerCase();
+  }
+  return resolvedEntry === resolvedSelf;
+}
+
+if (isEntryModule()) {
+  main().catch((err: unknown) => {
+    const message = err instanceof Error ? err.message : String(err);
+    process.stderr.write(`[pulse-ae-mcp] ${message}\n`);
+    process.exit(1);
+  });
+}
