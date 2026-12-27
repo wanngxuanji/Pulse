@@ -83,6 +83,7 @@ Pulse/
 ### Task 1: Monorepo Scaffold, Tooling, Docs & CI Pipeline
 
 **Files:**
+
 - Create: `package.json`
 - Create: `pnpm-workspace.yaml`
 - Create: `turbo.json`
@@ -94,25 +95,29 @@ Pulse/
 - Create: `CONTRIBUTING.md`
 
 **Interfaces:**
+
 - Consumes: Existing `.gitignore`, `docs/superpowers/specs/2026-12-27-pulse-architecture-design.md`, `docs/skills-catalog.md`
 - Produces: Working workspace scripts `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build` orchestrated by Turborepo, plus GitHub Actions CI running on `ubuntu-latest` and `windows-latest`.
 
 - [ ] **Step 1: Create root workspace configuration files**
 
 Create `pnpm-workspace.yaml` containing:
+
 ```yaml
 packages:
   - "packages/*"
   - "apps/*/*"
   - "tools/*"
 ```
+
 Create `package.json` (`"name": "pulse-monorepo"`, `"private": true`, `"packageManager": "pnpm@11.21.0"`, `"engines": { "node": ">=20.0.0" }`) with scripts:
+
 - `"build": "turbo run build"`
 - `"typecheck": "turbo run typecheck"`
 - `"test": "turbo run test"`
 - `"lint": "eslint ."`
 - `"format:check": "prettier --check \"**/*.{ts,tsx,js,mjs,json,md}\" --ignore-path .gitignore"`
-And root `devDependencies`: `typescript`, `turbo`, `vitest`, `eslint`, `@eslint/js`, `typescript-eslint`, `prettier`, `@types/node`.
+  And root `devDependencies`: `typescript`, `turbo`, `vitest`, `eslint`, `@eslint/js`, `typescript-eslint`, `prettier`, `@types/node`.
 
 Create `turbo.json` configuring `build` (`dependsOn: ["^build"]`, `outputs: ["dist/**"]`), `typecheck` (`dependsOn: ["^build"]`), and `test` (`dependsOn: ["^build"]`).
 
@@ -143,6 +148,7 @@ git commit -m "chore: scaffold Pulse pnpm monorepo, strict TS config, lint, and 
 ### Task 2: `@pulse/protocol` — Shared RPC, Error, Action Log & HostAdapter Contracts
 
 **Files:**
+
 - Create: `packages/protocol/package.json`
 - Create: `packages/protocol/tsconfig.json`
 - Create: `packages/protocol/src/errors.ts`
@@ -153,6 +159,7 @@ git commit -m "chore: scaffold Pulse pnpm monorepo, strict TS config, lint, and 
 - Test: `packages/protocol/tests/protocol.test.ts`
 
 **Interfaces:**
+
 - Consumes: Root `tsconfig.base.json`, `zod`, `vitest`.
 - Produces (exported from `@pulse/protocol`):
   - `PulseAppIdSchema`, `type PulseAppId = "premiere" | "after-effects"`
@@ -167,6 +174,7 @@ git commit -m "chore: scaffold Pulse pnpm monorepo, strict TS config, lint, and 
 Create `packages/protocol/package.json` (`"name": "@pulse/protocol"`, `"type": "module"`, exports `./dist/index.js`, dependency `zod`, scripts `build`, `typecheck`, `test`) and `packages/protocol/tsconfig.json`.
 
 Write `packages/protocol/tests/protocol.test.ts` asserting:
+
 1. `RpcRequestSchema.parse` accepts valid JSON-RPC 2.0 `{ jsonrpc: "2.0", id: "req-1", method: "ae.list_effects", params: {}, tier: "read" }` and rejects missing `method` or invalid `tier`.
 2. `EncryptedFrameEnvelopeSchema.parse` accepts `{ v: 1, clientId: "claude-code", timestamp: 1700000000000, nonce: "abc1234567890123", iv: "base64iv", ciphertext: "base64ct", authTag: "base64tag", hmac: "hexmac" }` and rejects `v: 2` or empty `clientId`.
 3. `ActionLogEntrySchema.parse` accepts valid running/success/error entries (including optional `undoToken` and `errorCode`) and rejects negative `durationMs`.
@@ -181,6 +189,7 @@ Expected: FAIL because `src/index.ts` and schema modules do not exist yet.
 - [ ] **Step 3: Implement `@pulse/protocol` modules**
 
 Implement:
+
 - `packages/protocol/src/errors.ts`: `PulseErrorCodeSchema` containing all 13 spec error codes (`ERR_PAIRING_EXPIRED`, `ERR_PAIRING_INVALID_PIN`, `ERR_AUTH_INVALID`, `ERR_AUTH_REVOKED`, `ERR_REPLAY_DETECTED`, `ERR_TIMESTAMP_SKEW`, `ERR_FORBIDDEN_ORIGIN`, `ERR_HOST_UNREACHABLE`, `ERR_PERMISSION_DENIED`, `ERR_APPROVAL_TIMEOUT`, `ERR_INVALID_PARAMS`, `ERR_HOST_EXECUTION`, `ERR_TIMEOUT`), `RpcErrorSchema`, and `PulseError`.
 - `packages/protocol/src/rpc.ts`: `PulseAppIdSchema`, `PermissionTierSchema`, `RpcRequestSchema`, `RpcResponseSchema` (discriminated union of `result` vs `error`), `EncryptedFrameEnvelopeSchema`, and `TransportErrorFrameSchema` (used for pre-decrypt transport rejections such as `ERR_AUTH_REVOKED`, `ERR_AUTH_INVALID`, `ERR_REPLAY_DETECTED`, and `ERR_TIMESTAMP_SKEW`).
 - `packages/protocol/src/action-log.ts`: `ActionLogEntrySchema` with `durationMs: z.number().nonnegative().optional()`.
@@ -204,6 +213,7 @@ git commit -m "feat(protocol): add Zod RPC envelopes, error codes, action log, a
 ### Task 3: `@pulse/security` Crypto Core — Encrypted Pairing, Frame Cipher & Replay Guard
 
 **Files:**
+
 - Create: `packages/security/package.json`
 - Create: `packages/security/tsconfig.json`
 - Create: `packages/security/src/crypto/pairing.ts`
@@ -213,6 +223,7 @@ git commit -m "feat(protocol): add Zod RPC envelopes, error codes, action log, a
 - Test: `packages/security/tests/crypto.test.ts`
 
 **Interfaces:**
+
 - Consumes: `@pulse/protocol` (`PulseAppId`, `EncryptedFrameEnvelope`, `EncryptedFrameEnvelopeSchema`, `PulseError`).
 - Produces (exported from `@pulse/security`):
   - `createPairingBundle(input: { app: PulseAppId; clientId: string; secret?: Buffer; nowMs?: number; ttlMs?: number }): Promise<{ pin: string; pairingKey: string; secret: Buffer; expiresAt: number }>` (default `ttlMs = 300_000`, 6-digit numeric PIN, `scrypt` key derivation + `AES-256-GCM`)
@@ -226,6 +237,7 @@ git commit -m "feat(protocol): add Zod RPC envelopes, error codes, action log, a
 Create `packages/security/package.json` (`"name": "@pulse/security"`, dependencies: `@pulse/protocol: "workspace:*"`, `ws`, `zod`; devDependencies: `@types/ws`) and `packages/security/tsconfig.json`.
 
 Write `packages/security/tests/crypto.test.ts` testing:
+
 1. `createPairingBundle` generates a 6-digit `pin` (`/^\d{6}$/`), a 32-byte `secret`, and an encrypted `pairingKey` string (`pulse-pair-v1:...`) that does NOT contain the raw secret hex/base64; `redeemPairingBundle` with the same `pin` recovers identical `app`, `clientId`, and `secret`.
 2. **[Review Focus #1]** `redeemPairingBundle` throws `PulseError` with `code === "ERR_PAIRING_INVALID_PIN"` when one digit of `pin` is altered, and throws `PulseError` with `code === "ERR_PAIRING_EXPIRED"` when `nowMs` exceeds `expiresAt` (5 minutes + 1ms).
 3. `encryptFrame` + `decryptFrame` round-trips a JSON-RPC request object; tampering with any byte of `ciphertext`, `iv`, `clientId`, or `hmac` throws `PulseError` with `code === "ERR_AUTH_INVALID"`.
@@ -260,6 +272,7 @@ git commit -m "feat(security): implement encrypted pairing, AES-256-GCM/HMAC fra
 ### Task 4: `@pulse/security` Credential Store, Atomic Discovery & Loopback WebSocket Transport
 
 **Files:**
+
 - Create: `packages/security/src/keystore/types.ts`
 - Create: `packages/security/src/keystore/memory.ts`
 - Create: `packages/security/src/keystore/windows-dpapi.ts`
@@ -270,6 +283,7 @@ git commit -m "feat(security): implement encrypted pairing, AES-256-GCM/HMAC fra
 - Test: `packages/security/tests/keystore-discovery.test.ts`
 
 **Interfaces:**
+
 - Consumes: `@pulse/protocol` (`PulseAppId`, `RpcRequest`, `RpcResponse`, `ActionLogEntry`, `HostAdapter`, `PulseError`), Task 3 crypto exports (`encryptFrame`, `decryptFrame`, `ReplayGuard`).
 - Produces (exported from `@pulse/security`):
   - `interface SecretStore` (`saveAgentSecret`, `getAgentSecret`, `listAgentIds`, `revokeAgentSecret`)
@@ -285,6 +299,7 @@ git commit -m "feat(security): implement encrypted pairing, AES-256-GCM/HMAC fra
 - [ ] **Step 1: Write failing tests for Keystore, Discovery, and Windows DPAPI (including Review Focus #5)**
 
 Write `packages/security/tests/keystore-discovery.test.ts` asserting:
+
 1. `MemorySecretStore` saves, retrieves, lists, and revokes independent secrets per `(app, clientId)` pair without cross-talk between `premiere` and `after-effects`.
 2. On Windows (`process.platform === "win32"`), `WindowsDpapiSecretStore` saves a 32-byte secret to a temp directory, verifies the file on disk does NOT contain the raw secret bytes, and decrypts back the exact 32-byte `Buffer`; revoking deletes the file and returns `null` afterward.
 3. `writeEndpointDiscovery` writes atomically (no leftover `.tmp` files) and merges `premiere` + `after-effects` entries in the same `endpoints.json`.
@@ -302,7 +317,7 @@ Expected: FAIL because keystore and transport modules do not exist yet.
 - `transport/discovery.ts`: Write to `${filePath}.${process.pid}.${randomUUID()}.tmp`, flush, and `fs.rename` onto `filePath`. On read, catch `ENOENT` and `SyntaxError` and return `null`.
 - `transport/panel-server.ts`:
   - Listen strictly on `host: "127.0.0.1"`.
-  - In `verifyClient` / HTTP `upgrade` handler: if `req.headers.origin` is present (any non-empty value), destroy socket with `HTTP/1.1 403 Forbidden\r\n\r\n` *(Review Focus #3)*.
+  - In `verifyClient` / HTTP `upgrade` handler: if `req.headers.origin` is present (any non-empty value), destroy socket with `HTTP/1.1 403 Forbidden\r\n\r\n` _(Review Focus #3)_.
   - Track active sockets by `clientId` once authenticated on first valid frame.
   - On each incoming frame: parse `EncryptedFrameEnvelopeSchema`, look up `secretStore.getAgentSecret(app, envelope.clientId)` (if missing, send `TransportErrorFrameSchema` with `code: "ERR_AUTH_REVOKED"` and close with code `4001`), decrypt via `decryptFrame` with shared `ReplayGuard` (on `PulseError`, send `TransportErrorFrameSchema` with that exact error code), validate `RpcRequestSchema`, enqueue execution onto a strict single-flight **FIFO Promise queue** so concurrent agents never overlap `adapter.execute(...)`, emit `ActionLogEntry` (`running` then `success`/`error`) to all listeners, encrypt `RpcResponse`, and send back.
   - `revokeClient(clientId)`: calls `secretStore.revokeAgentSecret(app, clientId)` and immediately sends `TransportErrorFrameSchema` (`ERR_AUTH_REVOKED`) + terminates any open WebSocket belonging to `clientId` with close code `4001`.
@@ -328,15 +343,18 @@ git commit -m "feat(security): add DPAPI secret store, atomic endpoint discovery
 ### Task 5: End-to-End Security & Multi-Agent Concurrency Contract Test Suite
 
 **Files:**
+
 - Create: `packages/security/tests/transport-contract.test.ts`
 
 **Interfaces:**
+
 - Consumes: All exports from `@pulse/protocol` and `@pulse/security`.
 - Produces: Comprehensive contract test suite verifying the full M0 exit criteria in CI without requiring Adobe installed.
 
 - [ ] **Step 1: Write the end-to-end transport & security contract test suite (pinning Review Focus #2, #3, #4)**
 
 Write `packages/security/tests/transport-contract.test.ts` using a deterministic `MockHostAdapter` (recording exact call start/end timestamps to prove strict FIFO serialization) and ephemeral port `0` on `127.0.0.1`, testing:
+
 1. **Full Pairing → Authenticated RPC → Action Log:** Pair `claude-code` via `createPairingBundle`/`redeemPairingBundle`, store secret in `MemorySecretStore`, connect `PulseAgentClient`, call `ae.list_effects`, assert decrypted result matches mock output AND `onActionLog` receives `running` followed by `success` with `clientId: "claude-code"` and `durationMs >= 0`.
 2. **[Review Focus #3] Browser `Origin` Rejection:** Raw `WebSocket("ws://127.0.0.1:<port>", { headers: { Origin: "https://evil.example" } })` fails HTTP upgrade with `403` and never receives any message.
 3. **[Review Focus #2] Live Wire Replay Rejection:** Intercept a valid encrypted frame sent over the socket and re-send the identical raw string to the server; assert the server responds with a `TransportErrorFrame` carrying `code: "ERR_REPLAY_DETECTED"` and `MockHostAdapter.execute` was called strictly **once**.
