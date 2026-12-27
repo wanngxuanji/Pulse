@@ -24,8 +24,9 @@ powershell -ExecutionPolicy Bypass -File .\apps\pulse-ae\scripts\dev-deploy-win.
 
 ## 3. Pair an MCP client once
 
-- In the Pulse panel, start pairing for a client ID (for example `claude-code`).
-- Redeem the displayed pairing key and 6-digit PIN into Windows DPAPI storage so the client recovers its shared secret.
+- In the Pulse panel's **Security** tab (**Pair New Client**), enter a client ID (for example `claude-code`) and click **Start Pairing**.
+- Verify the UI displays the 6-digit **Pairing PIN**, the `pulse-pair-v1.*` pairing key (with **Copy**), and the live expiration TTL countdown.
+- On a single Windows 11 user account in M1, both the AE CEP panel and `@pulse/ae-mcp` share `%LOCALAPPDATA%\Pulse\secrets` via `WindowsDpapiSecretStore`, so clicking **Start Pairing** immediately persists the DPAPI-encrypted secret for `claude-code` (no separate redemption command is needed yet; the standalone `pulse pair` CLI for cross-account or automated setup lands in M3).
 - Configure your MCP client to launch `pulse-ae-mcp` over stdio (for example `node apps/pulse-ae/mcp-server/dist/cli.js --client-id claude-code`) and confirm `ae_health_check` succeeds with `ok: true` and `scriptingWriteFilesEnabled: true`.
 
 ## 4. Rescan real installed plugins
@@ -50,4 +51,4 @@ From the paired MCP client, run a full read → mutate → vision pass:
 
 - Each mutating RPC call runs inside `app.beginUndoGroup("Pulse: <method>")` / `app.endUndoGroup()`.
 - Focus After Effects 2025 after running a multi-value mutation such as `ae_set_property` (keyframes + expression) and press **`Ctrl+Z` once**.
-- Confirm the entire RPC mutation reverts in a single atomic Undo step (and verify **Undo Last** in the panel / `ae_undo_last` behaves identically).
+- Confirm the entire RPC mutation reverts in a single atomic Undo step (and verify clicking **Undo** inside the expanded mutation entry in the **Activity Log** / calling `ae_undo_last` behaves identically).
