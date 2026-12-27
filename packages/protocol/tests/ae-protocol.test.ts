@@ -248,6 +248,47 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
         },
       });
       expect(result.applied.keyframesSet).toBe(1);
+
+      // Keyframe input must explicitly include 'value'
+      expect(() => AeKeyframeInputSchema.parse({ time: 0 })).toThrow();
+      expect(AeKeyframeInputSchema.parse({ time: 0, value: null }).value).toBeNull();
+
+      // KeyframeEase influence must be in [0.1, 100]
+      expect(
+        AeKeyframeInputSchema.parse({
+          time: 0,
+          value: 10,
+          easeIn: { speed: 0, influence: 0.1 },
+          easeOut: { speed: 0, influence: 100 },
+        }).easeIn?.influence,
+      ).toBe(0.1);
+      expect(() =>
+        AeKeyframeInputSchema.parse({
+          time: 0,
+          value: 10,
+          easeIn: { speed: 0, influence: 0 },
+        }),
+      ).toThrow();
+      expect(() =>
+        AeKeyframeInputSchema.parse({
+          time: 0,
+          value: 10,
+          easeOut: { speed: 0, influence: 100.1 },
+        }),
+      ).toThrow();
+
+      // AeSetPropertyParamsSchema must include at least one of value, keyframes, or expression
+      expect(() =>
+        AeSetPropertyParamsSchema.parse({
+          propertyPath: ["Transform", "Opacity"],
+        }),
+      ).toThrow();
+      expect(
+        AeSetPropertyParamsSchema.parse({
+          propertyPath: ["Transform", "Opacity"],
+          expression: null,
+        }).expression,
+      ).toBeNull();
     });
 
     it("validates remaining AE param and result schemas with defaults", () => {

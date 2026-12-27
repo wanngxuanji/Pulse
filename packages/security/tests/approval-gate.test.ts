@@ -338,4 +338,237 @@ describe("PulsePanelServer Confirm Mode and destructive gate", () => {
     expect(h.executedMethods).toHaveLength(0);
     expect(h.server.getSecurityPolicy().approveAllUntil).toBeNull();
   });
+
+  it("does not let approve_5m bypass or be granted by destructive calls when allowDestructive and confirmMutations are true", async () => {
+    let gateCalls = 0;
+    const h = await setupHarness({
+      confirmMutations: true,
+      allowDestructive: true,
+      approvalGate: async () => {
+        gateCalls += 1;
+        return "approve_5m";
+      },
+    });
+
+    await h.client.request("ae.purge_unused", {}, { tier: "destructive" });
+    expect(gateCalls).toBe(1);
+    expect(h.server.getSecurityPolicy().approveAllUntil).toBeNull();
+
+    h.server.grantFiveMinuteApproval();
+    expect(h.server.getSecurityPolicy().approveAllUntil).not.toBeNull();
+
+    await h.client.request("ae.purge_unused", {}, { tier: "destructive" });
+    expect(gateCalls).toBe(2);
+    expect(h.executedMethods).toEqual(["ae.purge_unused", "ae.purge_unused"]);
+  });
+
+  it("fails closed when approvalGate throws synchronously or rejects, keeping FIFO queue healthy", async () => {
+    let callNum = 0;
+    const h = await setupHarness({
+      confirmMutations: true,
+      approvalGate: () => {
+        callNum += 1;
+        if (callNum === 1) {
+          throw new Error("sync boom");
+        }
+        return Promise.reject(new Error("async boom"));
+      },
+    });
+
+    await expectPulseError(
+      () => h.client.request("ae.create_comp", { name: "SyncThrow" }, { tier: "mutate" }),
+      "ERR_PERMISSION_DENIED",
+    );
+    await expectPulseError(
+      () => h.client.request("ae.create_comp", { name: "AsyncReject" }, { tier: "mutate" }),
+      "ERR_PERMISSION_DENIED",
+    );
+
+    const readResult = await h.client.request("ae.get_project_state", {}, { tier: "read" });
+    expect(readResult).toEqual({ method: "ae.get_project_state", params: {} });
+    expect(h.executedMethods).toEqual(["ae.get_project_state"]);
+    expect(h.logs[0]?.status).toBe("blocked");
+    expect(h.logs[1]?.status).toBe("blocked");
+  });
+
+  it("ignores late approve_5m resolution after timeout and keeps FIFO queue healthy", async () => {
+    const deferred = createDeferred<ApprovalDecision>();
+    const h = await setupHarness({
+      confirmMutations: true,
+      approvalTimeoutMs: 50,
+      approvalGate: () => deferred.promise,
+    });
+
+    await expectPulseError(
+      () => h.client.request("ae.apply_effect", { matchName: "ADBE Glow2" }, { tier: "mutate" }),
+      "ERR_APPROVAL_TIMEOUT",
+    );
+
+    deferred.resolve("approve_5m");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(h.executedMethods).toHaveLength(0);
+    expect(h.server.getSecurityPolicy().approveAllUntil).toBeNull();
+
+    const readResult = await h.client.request("ae.get_project_state", {}, { tier: "read" });
+    expect(readResult).toEqual({ method: "ae.get_project_state", params: {} });
+  });
+
+  it("truncates large nested paramsPreview to <= 500 UTF-16 code units without lone surrogates", async () => {
+    const seen: ApprovalRequest[] = [];
+    const h = await setupHarness({
+      confirmMutations: true,
+      approvalGate: async (req) => {
+        seen.push(req);
+        return "reject";
+      },
+    });
+
+    const deepPayload = {
+      text: `${"a".repeat(490)}${"😀".repeat(200)}`,
+      nested: {
+        level1: {
+          level2: {
+            level3: {
+              level4: { value: "too-deep" },
+            },
+          },
+        },
+      },
+      extra: Array.from({ length: 100 }, (_, i) => `item-${i}`),
+    };
+
+    await expectPulseError(
+      () => h.client.request("ae.set_property", deepPayload, { tier: "mutate" }),
+      "ERR_PERMISSION_DENIED",
+    );
+
+    expect(seen).toHaveLength(1);
+    const preview = seen[0]?.paramsPreview ?? "";
+    expect(preview.length).toBeGreaterThan(0);
+    expect(preview.length).toBeLessThanOrEqual(500);
+    expect(
+      /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(preview),
+    ).toBe(false);
+  });
+
+  it("validates approvalTimeoutMs bounds and clamps values above 2_147_483_647", async () => {
+    const secretStore = new MemorySecretStore();
+    const adapter: HostAdapter = {
+      async getCapabilities() {
+        return HostCapabilitiesSchema.parse({
+          app: APP_ID,
+          hostVersion: "25.0",
+          adapterKind: "mock",
+          supportsAtomicUndoGroup: true,
+          supportsSequenceSnapshot: false,
+          canEnumerateInstalledEffects: true,
+          canCaptureFrame: true,
+        });
+      },
+      async execute<TParams, TResult>(method: string, params: TParams): Promise<TResult> {
+        return { method, params } as TResult;
+      },
+    };
+
+    for (const badTimeout of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -1]) {
+      expect(
+        () =>
+          new PulsePanelServer({
+            app: APP_ID,
+            adapter,
+            secretStore,
+            port: 0,
+            approvalTimeoutMs: badTimeout,
+          }),
+      ).toThrow(PulseError);
+
+      try {
+        new PulsePanelServer({
+          app: APP_ID,
+          adapter,
+          secretStore,
+          port: 0,
+          approvalTimeoutMs: badTimeout,
+        });
+      } catch (err) {
+        expect((err as PulseError).code).toBe("ERR_INVALID_PARAMS");
+      }
+    }
+
+    const gateDecision = createDeferred<ApprovalDecision>();
+    const h = await setupHarness({
+      confirmMutations: true,
+      approvalTimeoutMs: 5_000_000_000,
+      approvalGate: () => gateDecision.promise,
+    });
+
+    const pending = h.client.request("ae.create_comp", { name: "Clamped" }, { tier: "mutate" });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    gateDecision.resolve("approve");
+
+    const res = await pending;
+    expect(res).toEqual({ method: "ae.create_comp", params: { name: "Clamped" } });
+  });
+
+  it("does not grant approve_5m if confirmMutations was disabled while awaiting approval", async () => {
+    const gateEntered = createDeferred<void>();
+    const gateDecision = createDeferred<ApprovalDecision>();
+    const h = await setupHarness({
+      confirmMutations: true,
+      approvalGate: () => {
+        gateEntered.resolve();
+        return gateDecision.promise;
+      },
+    });
+
+    const pending = h.client.request("ae.create_comp", { name: "ToggleOff" }, { tier: "mutate" });
+    await gateEntered.promise;
+
+    h.server.setConfirmMutations(false);
+    gateDecision.resolve("approve_5m");
+
+    await pending;
+    expect(h.executedMethods).toEqual(["ae.create_comp"]);
+    expect(h.server.getSecurityPolicy().approveAllUntil).toBeNull();
+  });
+
+  it("re-checks allowDestructive after verifyActiveCredential following approval", async () => {
+    const gateEntered = createDeferred<void>();
+    const gateDecision = createDeferred<ApprovalDecision>();
+    let gateOpened = false;
+    let toggled = false;
+    const h = await setupHarness({
+      confirmMutations: true,
+      allowDestructive: true,
+      approvalGate: () => {
+        gateOpened = true;
+        gateEntered.resolve();
+        return gateDecision.promise;
+      },
+    });
+
+    const origGet = h.secretStore.getAgentSecret.bind(h.secretStore);
+    h.secretStore.getAgentSecret = async (app, clientId) => {
+      const secret = await origGet(app, clientId);
+      // Toggle allowDestructive off during the post-approval credential verification step.
+      if (gateOpened && !toggled) {
+        toggled = true;
+        h.server.setAllowDestructive(false);
+      }
+      return secret;
+    };
+
+    const pendingAssertion = expectPulseError(
+      () => h.client.request("ae.purge_unused", {}, { tier: "destructive" }),
+      "ERR_PERMISSION_DENIED",
+    );
+    await gateEntered.promise;
+    gateDecision.resolve("approve");
+
+    await pendingAssertion;
+    expect(h.executedMethods).toHaveLength(0);
+    expect(h.logs[0]?.status).toBe("blocked");
+    expect(h.logs[0]?.errorCode).toBe("ERR_PERMISSION_DENIED");
+  });
 });

@@ -26,7 +26,10 @@ const REVOKED_CLOSE_CODE = 4001;
 const CLOSE_GRACE_MS = 200;
 const FIVE_MINUTES_MS = 5 * 60 * 1000;
 const DEFAULT_APPROVAL_TIMEOUT_MS = 60_000;
+const MAX_TIMEOUT_MS = 2_147_483_647;
 const MAX_PARAMS_PREVIEW_CHARS = 500;
+const MAX_PREVIEW_DEPTH = 4;
+const MAX_PREVIEW_ENTRIES = 32;
 
 export type ApprovalGate = (request: ApprovalRequest) => Promise<ApprovalDecision>;
 
@@ -55,19 +58,195 @@ type ApprovalOutcome =
   | { kind: "cancelled" }
   | { kind: "error" };
 
+interface PreviewState {
+  out: string;
+  budget: number;
+  truncated: boolean;
+  seen: WeakSet<object>;
+}
+
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+function truncateSurrogateSafe(value: string, maxChars: number): string {
+  if (maxChars <= 0) {
+    return "";
+  }
+  if (value.length <= maxChars) {
+    return value;
+  }
+  let end = maxChars;
+  if (isHighSurrogate(value.charCodeAt(end - 1))) {
+    end -= 1;
+  }
+  return value.slice(0, end);
+}
+
+function appendPreview(state: PreviewState, chunk: string): boolean {
+  if (state.truncated) {
+    return false;
+  }
+  if (state.out.length + chunk.length > state.budget) {
+    state.truncated = true;
+    return false;
+  }
+  state.out += chunk;
+  return true;
+}
+
+function writeJsonStringBounded(state: PreviewState, value: string): void {
+  if (!appendPreview(state, '"')) {
+    return;
+  }
+  let i = 0;
+  while (i < value.length && !state.truncated) {
+    const code = value.charCodeAt(i);
+    let unit: string;
+    if (isHighSurrogate(code) && i + 1 < value.length && isLowSurrogate(value.charCodeAt(i + 1))) {
+      unit = value.slice(i, i + 2);
+      i += 2;
+    } else {
+      unit = value[i] ?? "";
+      i += 1;
+    }
+    const escaped = JSON.stringify(unit).slice(1, -1);
+    if (!appendPreview(state, escaped)) {
+      return;
+    }
+  }
+  appendPreview(state, '"');
+}
+
+function writePreviewValue(state: PreviewState, value: unknown, depth: number): void {
+  if (state.truncated) {
+    return;
+  }
+  if (value === null) {
+    appendPreview(state, "null");
+    return;
+  }
+  switch (typeof value) {
+    case "boolean":
+      appendPreview(state, value ? "true" : "false");
+      return;
+    case "number":
+      appendPreview(state, Number.isFinite(value) ? String(value) : "null");
+      return;
+    case "bigint":
+      writeJsonStringBounded(state, value.toString());
+      return;
+    case "string":
+      writeJsonStringBounded(state, value);
+      return;
+    case "undefined":
+    case "function":
+    case "symbol":
+      appendPreview(state, "null");
+      return;
+    case "object":
+      break;
+  }
+
+  if (state.seen.has(value)) {
+    appendPreview(state, '"[Circular]"');
+    return;
+  }
+  if (depth >= MAX_PREVIEW_DEPTH) {
+    appendPreview(state, Array.isArray(value) ? '"[Array]"' : '"[Object]"');
+    return;
+  }
+
+  state.seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      if (!appendPreview(state, "[")) {
+        return;
+      }
+      const limit = Math.min(value.length, MAX_PREVIEW_ENTRIES);
+      for (let i = 0; i < limit && !state.truncated; i += 1) {
+        if (i > 0 && !appendPreview(state, ",")) {
+          return;
+        }
+        writePreviewValue(state, value[i], depth + 1);
+      }
+      if (value.length > MAX_PREVIEW_ENTRIES) {
+        state.truncated = true;
+        return;
+      }
+      appendPreview(state, "]");
+      return;
+    }
+
+    if (!appendPreview(state, "{")) {
+      return;
+    }
+    const record = value as Record<string, unknown>;
+    let written = 0;
+    for (const key in record) {
+      if (!Object.prototype.hasOwnProperty.call(record, key)) {
+        continue;
+      }
+      const propVal = record[key];
+      if (propVal === undefined || typeof propVal === "function" || typeof propVal === "symbol") {
+        continue;
+      }
+      if (written >= MAX_PREVIEW_ENTRIES) {
+        state.truncated = true;
+        return;
+      }
+      if (written > 0 && !appendPreview(state, ",")) {
+        return;
+      }
+      writeJsonStringBounded(state, key);
+      if (!appendPreview(state, ":")) {
+        return;
+      }
+      writePreviewValue(state, propVal, depth + 1);
+      if (state.truncated) {
+        return;
+      }
+      written += 1;
+    }
+    appendPreview(state, "}");
+  } finally {
+    state.seen.delete(value);
+  }
+}
+
 function formatParamsPreview(params: unknown): string {
   try {
-    const serialized = JSON.stringify(params ?? {});
-    if (serialized === undefined) {
-      return "{}";
+    const state: PreviewState = {
+      out: "",
+      budget: MAX_PARAMS_PREVIEW_CHARS - 3,
+      truncated: false,
+      seen: new WeakSet<object>(),
+    };
+    writePreviewValue(state, params ?? {}, 0);
+    if (!state.truncated) {
+      return state.out;
     }
-    if (serialized.length <= MAX_PARAMS_PREVIEW_CHARS) {
-      return serialized;
-    }
-    return `${serialized.slice(0, MAX_PARAMS_PREVIEW_CHARS)}...`;
+    return `${truncateSurrogateSafe(state.out, MAX_PARAMS_PREVIEW_CHARS - 3)}...`;
   } catch {
     return "[unserializable]";
   }
+}
+
+function normalizeApprovalTimeoutMs(raw: number | undefined): number {
+  if (raw === undefined) {
+    return DEFAULT_APPROVAL_TIMEOUT_MS;
+  }
+  if (!Number.isFinite(raw) || raw < 0) {
+    throw new PulseError(
+      "ERR_INVALID_PARAMS",
+      "approvalTimeoutMs must be a non-negative finite number",
+    );
+  }
+  return Math.min(Math.floor(raw), MAX_TIMEOUT_MS);
 }
 
 function rawDataToString(data: RawData): string {
@@ -184,7 +363,7 @@ export class PulsePanelServer {
     this.discoveryFilePath = opts.discoveryFilePath;
     this.confirmMutations = opts.confirmMutations ?? false;
     this.allowDestructive = opts.allowDestructive ?? false;
-    this.approvalTimeoutMs = Math.max(0, opts.approvalTimeoutMs ?? DEFAULT_APPROVAL_TIMEOUT_MS);
+    this.approvalTimeoutMs = normalizeApprovalTimeoutMs(opts.approvalTimeoutMs);
     this.approvalGate = opts.approvalGate;
     this.now = opts.now ?? (() => Date.now());
   }
@@ -631,18 +810,22 @@ export class PulsePanelServer {
         return;
       }
 
-      if (rpcRequest.tier === "destructive" && !this.allowDestructive) {
-        await emitBlockedAndReply("ERR_PERMISSION_DENIED", "Destructive actions are disabled");
-        return;
-      }
       if (!(await this.verifyActiveCredential(ws, clientId, observedEpoch))) {
         return;
       }
       if (this.stopped || ws.readyState !== WebSocket.OPEN) {
         return;
       }
+      if (rpcRequest.tier === "destructive" && !this.allowDestructive) {
+        await emitBlockedAndReply("ERR_PERMISSION_DENIED", "Destructive actions are disabled");
+        return;
+      }
 
-      if (outcome.decision === "approve_5m" && rpcRequest.tier === "mutate") {
+      if (
+        outcome.decision === "approve_5m" &&
+        rpcRequest.tier === "mutate" &&
+        this.confirmMutations
+      ) {
         this.grantFiveMinuteApproval();
       }
     }

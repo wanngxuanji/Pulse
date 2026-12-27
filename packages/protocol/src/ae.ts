@@ -206,28 +206,39 @@ export type AeApplyEffectResult = z.infer<typeof AeApplyEffectResultSchema>;
 
 export const AeKeyframeEaseSchema = z.object({
   speed: z.number().finite(),
-  influence: z.number().finite(),
+  influence: z.number().finite().min(0.1).max(100),
 });
 export type AeKeyframeEase = z.infer<typeof AeKeyframeEaseSchema>;
 
-export const AeKeyframeInputSchema = z.object({
-  time: z.number().finite(),
-  value: z.unknown(),
-  easeIn: AeKeyframeEaseSchema.optional(),
-  easeOut: AeKeyframeEaseSchema.optional(),
-});
+export const AeKeyframeInputSchema = z
+  .object({
+    time: z.number().finite(),
+    value: z.unknown(),
+    easeIn: AeKeyframeEaseSchema.optional(),
+    easeOut: AeKeyframeEaseSchema.optional(),
+  })
+  .refine((val) => Object.prototype.hasOwnProperty.call(val, "value"), {
+    message: "Keyframe input must include 'value'",
+  });
 export type AeKeyframeInput = z.infer<typeof AeKeyframeInputSchema>;
 
-export const AeSetPropertyParamsSchema = z.object({
-  compId: z.number().int().positive().optional(),
-  compName: z.string().min(1).optional(),
-  layerIndex: z.number().int().positive().optional(),
-  layerName: z.string().min(1).optional(),
-  propertyPath: z.array(z.string().min(1)).min(1),
-  value: z.unknown().optional(),
-  keyframes: z.array(AeKeyframeInputSchema).optional(),
-  expression: z.string().nullable().optional(),
-});
+export const AeSetPropertyParamsSchema = z
+  .object({
+    compId: z.number().int().positive().optional(),
+    compName: z.string().min(1).optional(),
+    layerIndex: z.number().int().positive().optional(),
+    layerName: z.string().min(1).optional(),
+    propertyPath: z.array(z.string().min(1)).min(1),
+    value: z.unknown().optional(),
+    keyframes: z.array(AeKeyframeInputSchema).optional(),
+    expression: z.string().nullable().optional(),
+  })
+  .refine(
+    (val) => val.value !== undefined || val.keyframes !== undefined || val.expression !== undefined,
+    {
+      message: "At least one of value, keyframes, or expression must be provided",
+    },
+  );
 export type AeSetPropertyParams = z.infer<typeof AeSetPropertyParamsSchema>;
 
 export const AeSetPropertyResultSchema = z.object({
