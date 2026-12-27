@@ -1,0 +1,707 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import vm from "node:vm";
+import { fileURLToPath } from "node:url";
+import { AE_METHODS, PulseError, type ExecutionContext } from "@pulse/protocol";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { AeCepHostAdapter } from "../src/ae-host-adapter.js";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const pluginRoot = path.resolve(__dirname, "..");
+const hostBuildScript = path.join(pluginRoot, "host", "build-host.mjs");
+const hostBundlePath = path.join(pluginRoot, "dist", "cep", "host", "pulse-ae-host.jsx");
+const mutateSourcePath = path.join(pluginRoot, "host", "src", "mutate.ts");
+const visionSourcePath = path.join(pluginRoot, "host", "src", "vision.ts");
+
+const defaultCtx: ExecutionContext = {
+  requestId: "req-1",
+  clientId: "client-1",
+  tier: "mutate",
+};
+
+/**
+ * Strips line comments, block comments, and single/double-quoted string literals
+ * so static ES3 checks inspect executable syntax tokens only.
+ */
+function stripCommentsAndStrings(source: string): string {
+  let out = "";
+  let i = 0;
+  while (i < source.length) {
+    const ch = source[i];
+    const next = source[i + 1];
+
+    if (ch === "/" && next === "/") {
+      i += 2;
+      while (i < source.length && source[i] !== "\n") {
+        i += 1;
+      }
+      continue;
+    }
+
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < source.length && !(source[i] === "*" && source[i + 1] === "/")) {
+        i += 1;
+      }
+      i += 2;
+      continue;
+    }
+
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      out += '""';
+      i += 1;
+      while (i < source.length) {
+        if (source[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (source[i] === quote) {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+/** Extracts the body of each exported function declaration from a TypeScript file. */
+function extractExportedFunctions(source: string): Array<{ name: string; body: string }> {
+  const results: Array<{ name: string; body: string }> = [];
+  const fnRegex = /export\s+function\s+([A-Za-z0-9_]+)\s*\([^)]*\)[^{]*\{/g;
+  let match: RegExpExecArray | null;
+  while ((match = fnRegex.exec(source)) !== null) {
+    const name = match[1] ?? "";
+    let depth = 1;
+    let idx = match.index + match[0].length;
+    while (idx < source.length && depth > 0) {
+      if (source[idx] === "{") {
+        depth += 1;
+      } else if (source[idx] === "}") {
+        depth -= 1;
+      }
+      idx += 1;
+    }
+    results.push({ name, body: source.slice(match.index, idx) });
+  }
+  return results;
+}
+
+const tempDirs: string[] = [];
+
+async function makeTempDir(): Promise<string> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pulse-ae-test-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(async () => {
+  await Promise.all(tempDirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })));
+});
+
+describe("ExtendScript ES3 host bundle", () => {
+  beforeAll(() => {
+    execFileSync(process.execPath, [hostBuildScript], { cwd: pluginRoot, stdio: "pipe" });
+  });
+
+  it("builds dist/cep/host/pulse-ae-host.jsx with zero ES6+ syntax and exposes __pulseAeDispatch", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+
+    expect(bundle).toMatch(/function\s+__pulseAeDispatch\s*\(/);
+
+    const stripped = stripCommentsAndStrings(bundle);
+    expect(stripped).not.toMatch(/\b(const|let|class|import|export|async|await)\b/);
+    expect(stripped).not.toContain("=>");
+    expect(stripped).not.toContain("`");
+    expect(stripped).not.toMatch(/\bSymbol\b/);
+    expect(stripped).not.toMatch(/\bPromise\b/);
+    expect(stripped).not.toMatch(/\bObject\.defineProperty\b/);
+
+    // Verify the bundle evaluates and dispatches in an isolated ES3-like context with mocked AE globals
+    const context: Record<string, unknown> = {
+      $: { global: {} },
+      app: {
+        version: "25.1.0",
+        effects: [
+          {
+            displayName: "Gaussian Blur",
+            matchName: "ADBE Gaussian Blur 2",
+            category: "Blur & Sharpen",
+            version: "2.0",
+          },
+          {
+            displayName: "Deep Glow",
+            matchName: "PEDG",
+            category: "Plugin Everything",
+            version: "1.5",
+          },
+        ],
+        preferences: {
+          getPrefAsLong: () => 1,
+        },
+        project: {
+          file: { name: "Demo.aep", fsName: "C:\\Projects\\Demo.aep" },
+          numItems: 0,
+          activeItem: null,
+          item: () => null,
+        },
+      },
+      CompItem: function CompItem() {},
+      TextLayer: function TextLayer() {},
+      ShapeLayer: function ShapeLayer() {},
+      AVLayer: function AVLayer() {},
+      CameraLayer: function CameraLayer() {},
+      LightLayer: function LightLayer() {},
+      PropertyType: { PROPERTY: 6212, INDEXED_GROUP: 6213, NAMED_GROUP: 6214 },
+      PropertyValueType: {
+        NO_VALUE: 6412,
+        ThreeD_SPATIAL: 6413,
+        ThreeD: 6414,
+        TwoD_SPATIAL: 6415,
+        TwoD: 6416,
+        OneD: 6417,
+        COLOR: 6418,
+        CUSTOM_VALUE: 6419,
+        MARKER: 6420,
+        LAYER_INDEX: 6421,
+        MASK_INDEX: 6422,
+        SHAPE: 6423,
+        TEXT_DOCUMENT: 6424,
+      },
+      File: function File(this: { fsName: string }, p: string) {
+        this.fsName = p;
+      },
+      KeyframeEase: function KeyframeEase(
+        this: { speed: number; influence: number },
+        speed: number,
+        influence: number,
+      ) {
+        this.speed = speed;
+        this.influence = influence;
+      },
+    };
+    const vmCtx = vm.createContext(context);
+    vm.runInContext(bundle, vmCtx);
+
+    const dispatch = vmCtx.__pulseAeDispatch as (payload: string) => string;
+    expect(typeof dispatch).toBe("function");
+
+    const effectsRes = JSON.parse(
+      dispatch(JSON.stringify({ method: AE_METHODS.LIST_EFFECTS, params: {} })),
+    ) as {
+      ok: boolean;
+      data: { effects: Array<{ matchName: string; isThirdParty: boolean }>; totalCount: number };
+    };
+    expect(effectsRes.ok).toBe(true);
+    expect(effectsRes.data.totalCount).toBe(2);
+    expect(effectsRes.data.effects[0]?.isThirdParty).toBe(false);
+    expect(effectsRes.data.effects[1]?.isThirdParty).toBe(true);
+
+    const healthRes = JSON.parse(
+      dispatch(JSON.stringify({ method: AE_METHODS.HEALTH_CHECK, params: {} })),
+    ) as { ok: boolean; data: { appVersion: string; scriptingWriteFilesEnabled: boolean } };
+    expect(healthRes.ok).toBe(true);
+    expect(healthRes.data.appVersion).toBe("25.1.0");
+    expect(healthRes.data.scriptingWriteFilesEnabled).toBe(true);
+
+    const badJsonRes = JSON.parse(dispatch("{not-json")) as {
+      ok: boolean;
+      error: { code: string; message: string };
+    };
+    expect(badJsonRes.ok).toBe(false);
+    expect(badJsonRes.error.code).toBe("ERR_INVALID_PARAMS");
+  });
+
+  it("wraps every mutating handler in mutate.ts with beginUndoGroup / finally endUndoGroup", async () => {
+    const mutateSrc = await fs.readFile(mutateSourcePath, "utf8");
+    const fns = extractExportedFunctions(mutateSrc);
+    const mutatingHandlers = fns.filter((fn) => fn.name !== "handleUndoLast");
+
+    expect(mutatingHandlers.map((fn) => fn.name)).toEqual(
+      expect.arrayContaining([
+        "handleCreateComp",
+        "handleAddLayer",
+        "handleApplyEffect",
+        "handleSetProperty",
+      ]),
+    );
+
+    for (const fn of mutatingHandlers) {
+      expect(fn.body, `${fn.name} must call app.beginUndoGroup(`).toContain("app.beginUndoGroup(");
+      expect(fn.body, `${fn.name} must close undo group in finally`).toMatch(
+        /finally\s*\{[\s\S]*app\.endUndoGroup\s*\(\s*\)/,
+      );
+    }
+
+    const undoFn = fns.find((fn) => fn.name === "handleUndoLast");
+    expect(undoFn).toBeDefined();
+    expect(undoFn?.body).toContain("app.executeCommand(16)");
+  });
+
+  it("restores comp.resolutionFactor in finally inside vision.ts", async () => {
+    const visionSrc = await fs.readFile(visionSourcePath, "utf8");
+    expect(visionSrc).toContain("comp.resolutionFactor");
+    expect(visionSrc).toMatch(/finally\s*\{[\s\S]*comp\.resolutionFactor\s*=\s*origRes/);
+  });
+
+  it("closes undo groups and restores resolutionFactor on runtime errors in __pulseAeDispatch", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const undoEvents: string[] = [];
+    const resolutionHistory: Array<[number, number]> = [];
+    const comp = {
+      id: 1,
+      name: "Main",
+      width: 1920,
+      height: 1080,
+      frameRate: 30,
+      duration: 10,
+      pixelAspect: 1,
+      time: 2,
+      numLayers: 1,
+      selectedLayers: [] as unknown[],
+      _res: [1, 1] as [number, number],
+      get resolutionFactor(): [number, number] {
+        return this._res;
+      },
+      set resolutionFactor(next: [number, number]) {
+        this._res = [next[0], next[1]];
+        resolutionHistory.push([next[0], next[1]]);
+      },
+      layer: () => ({
+        index: 1,
+        name: "Layer 1",
+        property: (name: string) =>
+          name === "ADBE Effect Parade"
+            ? {
+                canAddProperty: () => true,
+                addProperty: () => {
+                  throw new Error("Effect apply boom");
+                },
+              }
+            : null,
+      }),
+      saveFrameToPng: () => {
+        throw new Error("saveFrameToPng boom");
+      },
+    };
+    function CompItem() {}
+    Object.setPrototypeOf(comp, CompItem.prototype);
+
+    const vmCtx = vm.createContext({
+      $: { global: {} },
+      app: {
+        version: "25.1.0",
+        effects: [],
+        beginUndoGroup: (label: string) => undoEvents.push("begin:" + label),
+        endUndoGroup: () => undoEvents.push("end"),
+        executeCommand: (cmd: number) => undoEvents.push("cmd:" + String(cmd)),
+        project: {
+          file: null,
+          numItems: 1,
+          activeItem: comp,
+          item: () => comp,
+        },
+      },
+      CompItem,
+      TextLayer: function TextLayer() {},
+      ShapeLayer: function ShapeLayer() {},
+      AVLayer: function AVLayer() {},
+      CameraLayer: function CameraLayer() {},
+      LightLayer: function LightLayer() {},
+      PropertyType: { PROPERTY: 6212, INDEXED_GROUP: 6213, NAMED_GROUP: 6214 },
+      PropertyValueType: {
+        NO_VALUE: 6412,
+        ThreeD_SPATIAL: 6413,
+        ThreeD: 6414,
+        TwoD_SPATIAL: 6415,
+        TwoD: 6416,
+        OneD: 6417,
+        COLOR: 6418,
+        CUSTOM_VALUE: 6419,
+        MARKER: 6420,
+        LAYER_INDEX: 6421,
+        MASK_INDEX: 6422,
+        SHAPE: 6423,
+        TEXT_DOCUMENT: 6424,
+      },
+      File: function File(this: { fsName: string }, p: string) {
+        this.fsName = p;
+      },
+      KeyframeEase: function KeyframeEase(
+        this: { speed: number; influence: number },
+        speed: number,
+        influence: number,
+      ) {
+        this.speed = speed;
+        this.influence = influence;
+      },
+    });
+    vm.runInContext(bundle, vmCtx);
+    const dispatch = vmCtx.__pulseAeDispatch as (payload: string) => string;
+
+    const effectErr = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.APPLY_EFFECT,
+          params: { layerIndex: 1, matchName: "ADBE Glo2" },
+        }),
+      ),
+    ) as { ok: boolean; error: { code: string; message: string } };
+    expect(effectErr).toEqual({
+      ok: false,
+      error: { code: "ERR_HOST_EXECUTION", message: "Effect apply boom" },
+    });
+    expect(undoEvents).toEqual(["begin:Pulse: ae.apply_effect", "end"]);
+
+    const captureErr = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.CAPTURE_FRAME,
+          params: { scale: 0.25, outputPath: "C:\\tmp\\frame.png" },
+        }),
+      ),
+    ) as { ok: boolean; error: { code: string; message: string } };
+    expect(captureErr).toEqual({
+      ok: false,
+      error: { code: "ERR_HOST_EXECUTION", message: "saveFrameToPng boom" },
+    });
+    expect(resolutionHistory).toEqual([
+      [4, 4],
+      [1, 1],
+    ]);
+    expect(comp.resolutionFactor).toEqual([1, 1]);
+
+    const undoOk = JSON.parse(
+      dispatch(JSON.stringify({ method: AE_METHODS.UNDO_LAST, params: {} })),
+    ) as { ok: boolean; data: { undone: boolean } };
+    expect(undoOk.ok).toBe(true);
+    expect(undoOk.data.undone).toBe(true);
+    expect(undoEvents).toEqual(["begin:Pulse: ae.apply_effect", "end", "cmd:16"]);
+  });
+});
+
+describe("AeCepHostAdapter", () => {
+  it("reports After Effects CEP capabilities with live hostVersion", async () => {
+    const evalScript = vi.fn(async () =>
+      JSON.stringify({
+        ok: true,
+        data: {
+          ok: true,
+          appVersion: "25.2.0x45",
+          scriptingWriteFilesEnabled: true,
+          hasActiveProject: true,
+          activeCompName: "Main",
+        },
+      }),
+    );
+
+    const adapter = new AeCepHostAdapter({ evalScript });
+    const caps = await adapter.getCapabilities();
+
+    expect(caps).toEqual({
+      app: "after-effects",
+      hostVersion: "25.2.0x45",
+      adapterKind: "cep-es3",
+      supportsAtomicUndoGroup: true,
+      supportsSequenceSnapshot: false,
+      canEnumerateInstalledEffects: true,
+      canCaptureFrame: true,
+    });
+  });
+
+  it("maps EvalScript error., empty string, and malformed JSON to ERR_HOST_EXECUTION", async () => {
+    for (const badResponse of ["EvalScript error.", "", "   ", "{not valid json", '{"ok":"yes"}']) {
+      const adapter = new AeCepHostAdapter({ evalScript: async () => badResponse });
+      await expect(adapter.execute(AE_METHODS.GET_PROJECT_STATE, {}, defaultCtx)).rejects.toSatisfy(
+        (err: unknown) => {
+          return err instanceof PulseError && err.code === "ERR_HOST_EXECUTION";
+        },
+      );
+    }
+  });
+
+  it("validates params with @pulse/protocol before calling evalScript", async () => {
+    const evalScript = vi.fn(async () => "{}");
+    const adapter = new AeCepHostAdapter({ evalScript });
+
+    // Missing both matchName and displayName
+    await expect(
+      adapter.execute(AE_METHODS.APPLY_EFFECT, { compName: "Main" }, defaultCtx),
+    ).rejects.toSatisfy(
+      (err: unknown) => err instanceof PulseError && err.code === "ERR_INVALID_PARAMS",
+    );
+
+    // Keyframe missing value
+    await expect(
+      adapter.execute(
+        AE_METHODS.SET_PROPERTY,
+        { propertyPath: ["ADBE Transform Group", "ADBE Opacity"], keyframes: [{ time: 0 }] },
+        defaultCtx,
+      ),
+    ).rejects.toSatisfy(
+      (err: unknown) => err instanceof PulseError && err.code === "ERR_INVALID_PARAMS",
+    );
+
+    // Empty set_property payload (no value, keyframes, or expression)
+    await expect(
+      adapter.execute(
+        AE_METHODS.SET_PROPERTY,
+        { propertyPath: ["ADBE Transform Group", "ADBE Opacity"] },
+        defaultCtx,
+      ),
+    ).rejects.toSatisfy(
+      (err: unknown) => err instanceof PulseError && err.code === "ERR_INVALID_PARAMS",
+    );
+
+    // Out-of-range ease influence
+    await expect(
+      adapter.execute(
+        AE_METHODS.SET_PROPERTY,
+        {
+          propertyPath: ["ADBE Transform Group", "ADBE Opacity"],
+          keyframes: [{ time: 0, value: 100, easeIn: { speed: 0, influence: 0 } }],
+        },
+        defaultCtx,
+      ),
+    ).rejects.toSatisfy(
+      (err: unknown) => err instanceof PulseError && err.code === "ERR_INVALID_PARAMS",
+    );
+
+    expect(evalScript).not.toHaveBeenCalled();
+  });
+
+  it("safely escapes payloads passed to __pulseAeDispatch and validates result schemas", async () => {
+    const trickyName = 'Hero "Title" \\\nLine2\u2028End';
+    let capturedScript = "";
+    const evalScript = vi.fn(async (script: string) => {
+      capturedScript = script;
+      return JSON.stringify({
+        ok: true,
+        data: {
+          comp: {
+            id: 12,
+            name: trickyName,
+            width: 1920,
+            height: 1080,
+            frameRate: 30,
+            duration: 10,
+            numLayers: 0,
+          },
+        },
+      });
+    });
+
+    const adapter = new AeCepHostAdapter({ evalScript });
+    const created = await adapter.execute(AE_METHODS.CREATE_COMP, { name: trickyName }, defaultCtx);
+    expect(created).toMatchObject({ comp: { id: 12, name: trickyName } });
+
+    expect(capturedScript.startsWith("__pulseAeDispatch(")).toBe(true);
+    expect(capturedScript).not.toContain("\u2028");
+    const argLiteral = capturedScript.slice("__pulseAeDispatch(".length, -1);
+    const decodedPayload = JSON.parse(vm.runInNewContext(argLiteral) as string) as {
+      method: string;
+      params: { name: string };
+    };
+    expect(decodedPayload.method).toBe(AE_METHODS.CREATE_COMP);
+    expect(decodedPayload.params.name).toBe(trickyName);
+
+    // Validate other AE result schemas succeed
+    const listAdapter = new AeCepHostAdapter({
+      evalScript: async () =>
+        JSON.stringify({
+          ok: true,
+          data: {
+            effects: [
+              {
+                displayName: "Glow",
+                matchName: "ADBE Glo2",
+                category: "Stylize",
+                version: "1.0",
+                isThirdParty: false,
+              },
+            ],
+            totalCount: 1,
+          },
+        }),
+    });
+    expect(await listAdapter.execute(AE_METHODS.LIST_EFFECTS, {}, defaultCtx)).toMatchObject({
+      totalCount: 1,
+    });
+
+    const stateAdapter = new AeCepHostAdapter({
+      evalScript: async () =>
+        JSON.stringify({
+          ok: true,
+          data: {
+            projectName: "Spot.aep",
+            projectPath: "C:\\Spot.aep",
+            numItems: 1,
+            activeComp: null,
+            comps: [],
+          },
+        }),
+    });
+    expect(await stateAdapter.execute(AE_METHODS.GET_PROJECT_STATE, {}, defaultCtx)).toMatchObject({
+      projectName: "Spot.aep",
+    });
+
+    const effectAdapter = new AeCepHostAdapter({
+      evalScript: async () =>
+        JSON.stringify({
+          ok: true,
+          data: {
+            compName: "Main",
+            layerIndex: 1,
+            effectName: "Glow",
+            effectMatchName: "ADBE Glo2",
+            effectIndex: 1,
+          },
+        }),
+    });
+    expect(
+      await effectAdapter.execute(AE_METHODS.APPLY_EFFECT, { matchName: "ADBE Glo2" }, defaultCtx),
+    ).toMatchObject({ effectMatchName: "ADBE Glo2" });
+
+    const setPropAdapter = new AeCepHostAdapter({
+      evalScript: async () =>
+        JSON.stringify({
+          ok: true,
+          data: {
+            compName: "Main",
+            layerIndex: 1,
+            propertyPath: ["ADBE Transform Group", "ADBE Opacity"],
+            applied: { valueSet: true, keyframesSet: 0, expressionSet: false },
+          },
+        }),
+    });
+    expect(
+      await setPropAdapter.execute(
+        AE_METHODS.SET_PROPERTY,
+        { propertyPath: ["ADBE Transform Group", "ADBE Opacity"], value: 75 },
+        defaultCtx,
+      ),
+    ).toMatchObject({ applied: { valueSet: true } });
+
+    // Reject invalid result payload shape
+    const badResultAdapter = new AeCepHostAdapter({
+      evalScript: async () => JSON.stringify({ ok: true, data: { wrong: true } }),
+    });
+    await expect(
+      badResultAdapter.execute(AE_METHODS.LIST_EFFECTS, {}, defaultCtx),
+    ).rejects.toSatisfy(
+      (err: unknown) => err instanceof PulseError && err.code === "ERR_HOST_EXECUTION",
+    );
+  });
+
+  it("maps structured host error envelopes to exact PulseError code and message", async () => {
+    const adapter = new AeCepHostAdapter({
+      evalScript: async () =>
+        JSON.stringify({
+          ok: false,
+          error: {
+            code: "ERR_INVALID_PARAMS",
+            message: "Unsupported layer kind: camera",
+          },
+        }),
+    });
+
+    await expect(
+      adapter.execute(AE_METHODS.ADD_LAYER, { kind: "solid", name: "BG" }, defaultCtx),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof PulseError &&
+        err.code === "ERR_INVALID_PARAMS" &&
+        err.message === "Unsupported layer kind: camera",
+    );
+  });
+
+  it("rejects stalled evalScript calls with PulseError ERR_TIMEOUT", async () => {
+    const adapter = new AeCepHostAdapter({
+      evalScript: () => new Promise<string>(() => undefined),
+      evalTimeoutMs: 40,
+    });
+
+    await expect(adapter.execute(AE_METHODS.GET_PROJECT_STATE, {}, defaultCtx)).rejects.toSatisfy(
+      (err: unknown) => err instanceof PulseError && err.code === "ERR_TIMEOUT",
+    );
+  });
+
+  it("captures frame into unique temp PNG, returns base64 result, and always unlinks temp file on success and error", async () => {
+    const tempDir = await makeTempDir();
+    const fakePng = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]);
+    let successTempPath = "";
+
+    const successAdapter = new AeCepHostAdapter({
+      tempDir,
+      evalScript: async (script) => {
+        const argLiteral = script.slice("__pulseAeDispatch(".length, -1);
+        const payload = JSON.parse(vm.runInNewContext(argLiteral) as string) as {
+          method: string;
+          params: { outputPath: string; scale: number; format: string };
+        };
+        expect(payload.method).toBe(AE_METHODS.CAPTURE_FRAME);
+        expect(payload.params.scale).toBe(0.5);
+        expect(path.dirname(payload.params.outputPath)).toBe(tempDir);
+        expect(path.extname(payload.params.outputPath)).toBe(".png");
+        successTempPath = payload.params.outputPath;
+        await fs.writeFile(successTempPath, fakePng);
+        return JSON.stringify({
+          ok: true,
+          data: {
+            width: 960,
+            height: 540,
+            time: 1.5,
+            compName: "Main",
+          },
+        });
+      },
+    });
+
+    const frame = await successAdapter.execute(
+      AE_METHODS.CAPTURE_FRAME,
+      { scale: 0.5 },
+      defaultCtx,
+    );
+    expect(frame).toEqual({
+      mimeType: "image/png",
+      base64: fakePng.toString("base64"),
+      width: 960,
+      height: 540,
+      time: 1.5,
+      compName: "Main",
+      byteLength: fakePng.byteLength,
+    });
+    await expect(fs.access(successTempPath)).rejects.toThrow();
+
+    // Error path: host writes partial/valid PNG then returns EvalScript error.
+    let errorTempPath = "";
+    const errorAdapter = new AeCepHostAdapter({
+      tempDir,
+      evalScript: async (script) => {
+        const argLiteral = script.slice("__pulseAeDispatch(".length, -1);
+        const payload = JSON.parse(vm.runInNewContext(argLiteral) as string) as {
+          params: { outputPath: string };
+        };
+        errorTempPath = payload.params.outputPath;
+        await fs.writeFile(errorTempPath, fakePng);
+        return "EvalScript error.";
+      },
+    });
+
+    await expect(
+      errorAdapter.execute(AE_METHODS.CAPTURE_FRAME, { scale: 0.5 }, defaultCtx),
+    ).rejects.toSatisfy(
+      (err: unknown) => err instanceof PulseError && err.code === "ERR_HOST_EXECUTION",
+    );
+    await expect(fs.access(errorTempPath)).rejects.toThrow();
+  });
+});
