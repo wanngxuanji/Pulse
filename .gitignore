@@ -1,0 +1,66 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+.pnp
+.pnp.js
+
+# Build outputs
+dist/
+build/
+out/
+.turbo/
+*.tsbuildinfo
+*.zxp
+*.ccx
+
+# Python / Media Engine local virtualenvs
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Environment & Secrets (NEVER commit pairing keys or API keys)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+.pulse-secrets/
+pairing.json
+
+# Logs & Runtime caches
+logs/
+*.log
+npm-debug.log*
+pnpm-debug.log*
+.cache/
+tmp/
+temp/
+*.tmp
+
+# Adobe temporary / scratch files
+*.prproj.bak
+*.aep.bak
+Adobe Premiere Pro Auto-Save/
+Adobe After Effects Auto-Save/
+Adobe Premiere Pro Video Previews/
+Adobe Premiere Pro Audio Previews/
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+*.swp
+*.swo
+
+# Coverage & Test reports
+coverage/
+playwright-report/
+test-results/
