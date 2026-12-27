@@ -1,5 +1,21 @@
 {
   "$schema": "https://turbo.build/schema.json",
+  "globalPassThroughEnv": [
+    "SystemRoot",
+    "WINDIR",
+    "ComSpec",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "USERPROFILE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "USERNAME",
+    "USERDOMAIN",
+    "ProgramData",
+    "PSModulePath",
+    "TEMP",
+    "TMP"
+  ],
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
