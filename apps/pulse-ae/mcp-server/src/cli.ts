@@ -1,0 +1,101 @@
+#!/usr/bin/env node
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { ClientIdSchema } from "@pulse/protocol";
+import { PulseAgentClient, WindowsDpapiSecretStore } from "@pulse/security";
+import { createAeMcpServer, createPulseAgentInvoker } from "./index.js";
+
+const DEFAULT_CLIENT_ID = "mcp-client";
+
+interface CliConfig {
+  clientId: string;
+  discoveryFilePath?: string;
+}
+
+function readOptionValue(argv: string[], index: number, flag: string): [string, number] {
+  const token = argv[index] ?? "";
+  if (token === flag) {
+    const next = argv[index + 1];
+    if (next === undefined || next.length === 0) {
+      throw new Error(`Missing value for ${flag}`);
+    }
+    return [next, index + 1];
+  }
+  const value = token.slice(flag.length + 1);
+  if (value.length === 0) {
+    throw new Error(`Missing value for ${flag}`);
+  }
+  return [value, index];
+}
+
+function parseCliArgs(argv: string[], env: NodeJS.ProcessEnv): CliConfig {
+  let rawClientId = env.PULSE_CLIENT_ID?.trim() || DEFAULT_CLIENT_ID;
+  let discoveryFilePath = env.PULSE_DISCOVERY_FILE?.trim() || undefined;
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i] ?? "";
+    if (arg === "--client-id" || arg.startsWith("--client-id=")) {
+      const [val, nextIdx] = readOptionValue(argv, i, "--client-id");
+      rawClientId = val;
+      i = nextIdx;
+    } else if (arg === "--discovery-file" || arg.startsWith("--discovery-file=")) {
+      const [val, nextIdx] = readOptionValue(argv, i, "--discovery-file");
+      discoveryFilePath = val;
+      i = nextIdx;
+    } else {
+      throw new Error(`Unknown option: ${arg}`);
+    }
+  }
+
+  const parsedClientId = ClientIdSchema.safeParse(rawClientId);
+  if (!parsedClientId.success) {
+    throw new Error(
+      `Invalid clientId '${rawClientId}': ${parsedClientId.error.issues.map((x) => x.message).join("; ")}`,
+    );
+  }
+
+  return discoveryFilePath !== undefined
+    ? { clientId: parsedClientId.data, discoveryFilePath }
+    : { clientId: parsedClientId.data };
+}
+
+async function main(): Promise<void> {
+  const config = parseCliArgs(process.argv.slice(2), process.env);
+  const secretStore = new WindowsDpapiSecretStore();
+  const client = new PulseAgentClient({
+    app: "after-effects",
+    clientId: config.clientId,
+    secretStore,
+    ...(config.discoveryFilePath !== undefined
+      ? { discoveryFilePath: config.discoveryFilePath }
+      : {}),
+  });
+
+  const invoker = createPulseAgentInvoker({ client });
+  const server = createAeMcpServer({ invoker });
+  const transport = new StdioServerTransport();
+
+  let closing = false;
+  const shutdown = async (): Promise<void> => {
+    if (closing) {
+      return;
+    }
+    closing = true;
+    await Promise.allSettled([server.close(), client.disconnect()]);
+    process.exit(0);
+  };
+
+  process.once("SIGINT", () => {
+    void shutdown();
+  });
+  process.once("SIGTERM", () => {
+    void shutdown();
+  });
+
+  await server.connect(transport);
+}
+
+main().catch((err: unknown) => {
+  const message = err instanceof Error ? err.message : String(err);
+  process.stderr.write(`[pulse-ae-mcp] ${message}\n`);
+  process.exit(1);
+});
