@@ -1,0 +1,31 @@
+{
+  "name": "@pulse/premiere-cep-plugin",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/lib/index.js",
+  "types": "./dist/lib/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/lib/index.d.ts",
+      "default": "./dist/lib/index.js"
+    }
+  },
+  "scripts": {
+    "build:host": "node host/build-host.mjs",
+    "build": "pnpm build:host && tsc -p tsconfig.lib.json",
+    "typecheck": "tsc -p tsconfig.test.json --noEmit && tsc -p host/tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@pulse/media-engine": "workspace:*",
+    "@pulse/protocol": "workspace:*",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.9.3",
+    "vitest": "^3.2.4"
+  }
+}
