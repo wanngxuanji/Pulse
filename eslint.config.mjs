@@ -12,6 +12,7 @@ export default tseslint.config(
       ".turbo/**",
       ".agents/**",
       ".superpowers/**",
+      ".ref-repos/**",
       "docs/reference-skills/**",
     ],
   },

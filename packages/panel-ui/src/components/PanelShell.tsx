@@ -27,11 +27,11 @@ const TAB_ORDER: Array<{ id: PanelTab; label: string }> = [
 function TabIcon({ id }: { id: PanelTab }) {
   if (id === "activity") {
     return (
-      <svg viewBox="0 0 20 20" fill="none" aria-hidden="true" focusable="false">
+      <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
         <path
-          d="M2.5 10.5h3.2l2.1-5.2 3.1 9.4 2.3-4.2h4.3"
+          d="M2 8.5h2.5l1.7-4 2.6 7 1.8-3H14"
           stroke="currentColor"
-          strokeWidth="1.8"
+          strokeWidth="1.5"
           strokeLinecap="round"
           strokeLinejoin="round"
         />
@@ -40,57 +40,26 @@ function TabIcon({ id }: { id: PanelTab }) {
   }
   if (id === "plugins") {
     return (
-      <svg viewBox="0 0 20 20" fill="none" aria-hidden="true" focusable="false">
+      <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
         <path
-          d="M4 5.5h12M4 10h12M4 14.5h12"
+          d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"
           stroke="currentColor"
-          strokeWidth="1.6"
+          strokeWidth="1.5"
           strokeLinecap="round"
         />
-        <circle cx="7.5" cy="5.5" r="1.8" fill="currentColor" />
-        <circle cx="13" cy="10" r="1.8" fill="currentColor" />
-        <circle cx="8.5" cy="14.5" r="1.8" fill="currentColor" />
+        <circle cx="6" cy="4.5" r="1.4" fill="currentColor" />
+        <circle cx="10.5" cy="8" r="1.4" fill="currentColor" />
+        <circle cx="7" cy="11.5" r="1.4" fill="currentColor" />
       </svg>
     );
   }
   return (
-    <svg viewBox="0 0 20 20" fill="none" aria-hidden="true" focusable="false">
-      <path
-        d="M10 2.6l6 2.5v4.6c0 3.7-2.5 6.8-6 7.8-3.5-1-6-4.1-6-7.8V5.1l6-2.5z"
-        stroke="currentColor"
-        strokeWidth="1.6"
-        strokeLinejoin="round"
-      />
-      <path
-        d="M7.6 10.1l1.7 1.7 3.3-3.4"
-        stroke="currentColor"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
-
-function LockIcon({ locked }: { locked: boolean }) {
-  return locked ? (
     <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
-      <rect x="3" y="7" width="10" height="7" rx="1.8" stroke="currentColor" strokeWidth="1.5" />
       <path
-        d="M5.2 7V5.2a2.8 2.8 0 115.6 0V7"
+        d="M8 2l5 2v3.8c0 3-2 5.4-5 6.2-3-.8-5-3.2-5-6.2V4l5-2z"
         stroke="currentColor"
         strokeWidth="1.5"
-        strokeLinecap="round"
-      />
-    </svg>
-  ) : (
-    <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
-      <rect x="3" y="7" width="10" height="7" rx="1.8" stroke="currentColor" strokeWidth="1.5" />
-      <path
-        d="M5.2 7V5.2a2.8 2.8 0 015.2-1.4"
-        stroke="currentColor"
-        strokeWidth="1.5"
-        strokeLinecap="round"
+        strokeLinejoin="round"
       />
     </svg>
   );
@@ -147,7 +116,6 @@ export function PanelShell({
   effectCount,
   children,
 }: PanelShellProps) {
-  const gradientId = useId();
   const approvalTitleId = useId();
   const approvalDescId = useId();
   const tabRefs = useRef<Partial<Record<PanelTab, HTMLButtonElement | null>>>({});
@@ -178,77 +146,52 @@ export function PanelShell({
   }
 
   return (
-    <div className="pulse-panel" data-app={app} data-connection-tone={status.tone}>
-      <div className="pulse-top-notch-wrap">
-        <span className={`pulse-status-pill pulse-status-pill--${status.tone}`} role="status">
-          <span className="pulse-status-dot" aria-hidden="true" />
-          <span>{status.label}</span>
-          <span className="pulse-status-signal" aria-hidden="true">
-            <span className="pulse-status-signal-bar" style={{ height: "4px" }} />
-            <span className="pulse-status-signal-bar" style={{ height: "6px" }} />
-            <span className="pulse-status-signal-bar" style={{ height: "8px" }} />
-          </span>
-        </span>
-      </div>
-
+    <div className="pulse-panel" data-app={app}>
       <header className="pulse-header">
         <div className="pulse-header-top">
           <div className="pulse-brand">
             <svg
               className="pulse-brand-mark"
-              viewBox="0 0 28 28"
+              viewBox="0 0 18 18"
               fill="none"
               aria-hidden="true"
               focusable="false"
             >
-              <defs>
-                <linearGradient id={gradientId} x1="0" y1="0" x2="28" y2="28">
-                  <stop offset="0%" stopColor="#00FF55" />
-                  <stop offset="100%" stopColor="#00D1FF" />
-                </linearGradient>
-              </defs>
-              <rect
-                x="1"
-                y="1"
-                width="26"
-                height="26"
-                rx="7"
-                fill={`url(#${gradientId})`}
-                fillOpacity="0.12"
-                stroke={`url(#${gradientId})`}
-                strokeWidth="1.4"
-              />
               <path
-                d="M5.5 14h4l2.3-5.4 3.6 10.8 2.6-5.4h4.5"
-                stroke={`url(#${gradientId})`}
-                strokeWidth="2.1"
+                d="M1.5 9.5h3.2l2-4.8 3.1 8.6 2.2-3.8h4.5"
+                stroke="currentColor"
+                strokeWidth="1.6"
                 strokeLinecap="round"
                 strokeLinejoin="round"
               />
             </svg>
-            <div className="pulse-brand-copy">
-              <h1 className="pulse-title">{APP_TITLES[app]}</h1>
-              <span className="pulse-endpoint">
-                {port != null ? `127.0.0.1:${port}` : "Loopback"} · {connectedClients.length}{" "}
-                connected
-              </span>
-            </div>
+            <h1 className="pulse-title">{APP_TITLES[app]}</h1>
           </div>
 
           <div className="pulse-header-actions">
             {onToggleLock ? (
               <button
                 type="button"
-                className="pulse-lock-btn"
+                className="pulse-btn pulse-btn--sm pulse-btn--ghost"
                 aria-label={isLocked ? "Unlock bridge" : "Lock bridge"}
                 aria-pressed={isLocked}
                 onClick={onToggleLock}
               >
-                <LockIcon locked={isLocked} />
-                <span>{isLocked ? "Unlock" : "Lock"}</span>
+                {isLocked ? "Unlock" : "Lock"}
               </button>
             ) : null}
           </div>
+        </div>
+
+        <div className="pulse-header-meta">
+          <span className={`pulse-status pulse-status--${status.tone}`} role="status">
+            <span className="pulse-status-dot" aria-hidden="true" />
+            <span>{status.label}</span>
+          </span>
+
+          <span className="pulse-endpoint">
+            {port != null ? `:${port}` : "local"} · {connectedClients.length} live
+          </span>
         </div>
 
         {approveAllRemainingMs > 0 ? (
@@ -269,15 +212,15 @@ export function PanelShell({
         >
           <div className="pulse-approval-header">
             <h2 id={approvalTitleId} className="pulse-approval-title">
-              Approval Required
+              Approval required
             </h2>
             <span
-              className={`pulse-badge ${
+              className={`pulse-tag ${
                 pendingApproval.tier === "destructive"
-                  ? "pulse-badge--danger"
+                  ? "pulse-tag--danger"
                   : pendingApproval.tier === "mutate"
-                    ? "pulse-badge--warning"
-                    : "pulse-badge--info"
+                    ? "pulse-tag--warning"
+                    : "pulse-tag--info"
               }`}
             >
               {pendingApproval.tier}
@@ -301,7 +244,7 @@ export function PanelShell({
           <div className="pulse-approval-actions">
             <button
               type="button"
-              className="pulse-btn pulse-btn--sm pulse-btn--success"
+              className="pulse-btn pulse-btn--sm pulse-btn--primary"
               onClick={() => onResolveApproval(pendingApproval.requestId, "approve")}
             >
               Approve
@@ -364,31 +307,6 @@ export function PanelShell({
       >
         {children}
       </main>
-
-      <footer className="pulse-dock" aria-label="Pulse bridge telemetry">
-        <div className="pulse-dock-group">
-          <span className="pulse-dock-tag pulse-dock-tag--accent">AES-256-GCM</span>
-          <span className="pulse-dock-divider" aria-hidden="true" />
-          <span className="pulse-dock-tag">
-            {app === "after-effects" ? "CEP 12 · AE" : "CEP 12 · PR"}
-          </span>
-        </div>
-
-        <div className="pulse-dock-group">
-          {TAB_ORDER.map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              className="pulse-dock-icon"
-              data-active={activeTab === tab.id ? "true" : "false"}
-              aria-label={`Jump to ${tab.label}`}
-              onClick={() => onTabChange(tab.id)}
-            >
-              <TabIcon id={tab.id} />
-            </button>
-          ))}
-        </div>
-      </footer>
     </div>
   );
 }

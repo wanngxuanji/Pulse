@@ -46,7 +46,7 @@ function formatActionError(error: unknown): string {
   if (error instanceof Error && error.message.trim().length > 0) {
     return error.message;
   }
-  return "Action failed.";
+  return "Action failed";
 }
 
 function copyWithExecCommand(text: string): boolean {
@@ -184,33 +184,11 @@ export function SecuritySettingsView({
 
   return (
     <section className="pulse-section" aria-label="Security settings">
-      <div className={`pulse-hero-card${allowDestructive ? " pulse-hero-card--danger" : ""}`}>
-        <div className="pulse-hero-copy">
-          <span className="pulse-hero-metric">PAIRED CLIENTS: {pairedClients.length}</span>
-        </div>
-        <div className="pulse-hero-controls">
-          <span
-            className={`pulse-badge ${
-              connectedClients.length > 0 ? "pulse-badge--success" : "pulse-badge--muted"
-            }`}
-          >
-            {connectedClients.length} LIVE
-          </span>
-        </div>
-      </div>
-
       <div className="pulse-card">
-        <h2 className="pulse-card-title">Safety Policy</h2>
-
-        <label
-          className={`pulse-switch-row${confirmMutations ? " pulse-switch-row--active" : ""}`}
-          htmlFor={confirmId}
-        >
+        <label className="pulse-switch-row" htmlFor={confirmId}>
           <span className="pulse-switch-copy">
             <span className="pulse-switch-label">Confirm Mode</span>
-            <span className="pulse-switch-desc">
-              Require explicit approval before AI mutates the project.
-            </span>
+            <span className="pulse-switch-desc">Ask before editing project</span>
           </span>
           <span className="pulse-switch">
             <input
@@ -224,15 +202,10 @@ export function SecuritySettingsView({
           </span>
         </label>
 
-        <label
-          className={`pulse-switch-row${allowDestructive ? " pulse-switch-row--danger-active" : ""}`}
-          htmlFor={destructiveId}
-        >
+        <label className="pulse-switch-row" htmlFor={destructiveId}>
           <span className="pulse-switch-copy">
             <span className="pulse-switch-label">Allow Destructive</span>
-            <span className="pulse-switch-desc">
-              Permit delete or overwrite calls after confirmation.
-            </span>
+            <span className="pulse-switch-desc">Allow deletes after approval</span>
           </span>
           <span className="pulse-switch pulse-switch--danger">
             <input
@@ -248,13 +221,13 @@ export function SecuritySettingsView({
 
         {approveAllRemainingMs > 0 ? (
           <div className="pulse-notice" aria-live="off">
-            Approve All window active ({formatTtl(approveAllRemainingMs)}).
+            Approve All window active ({formatTtl(approveAllRemainingMs)})
           </div>
         ) : null}
       </div>
 
       <div className="pulse-card">
-        <h2 className="pulse-card-title">Pair New Client</h2>
+        <h2 className="pulse-card-title">Pair client</h2>
 
         <div className="pulse-toolbar-row">
           <input
@@ -262,7 +235,7 @@ export function SecuritySettingsView({
             type="text"
             className="pulse-input pulse-mono"
             aria-label="Client ID"
-            placeholder="e.g. claude-code"
+            placeholder="claude-code"
             value={clientIdInput}
             onChange={(event) => setClientIdInput(event.target.value)}
           />
@@ -301,8 +274,8 @@ export function SecuritySettingsView({
             <div className="pulse-pairing-header">
               <span className="pulse-mono">{activePairing.clientId}</span>
               <span
-                className={`pulse-badge ${
-                  pairingRemainingMs > 0 ? "pulse-badge--warning" : "pulse-badge--danger"
+                className={`pulse-tag ${
+                  pairingRemainingMs > 0 ? "pulse-tag--warning" : "pulse-tag--danger"
                 }`}
                 role={pairingRemainingMs <= 0 ? "status" : undefined}
               >
@@ -318,7 +291,7 @@ export function SecuritySettingsView({
               <code className="pulse-pairing-key">{activePairing.pairingKey}</code>
               <button
                 type="button"
-                className="pulse-btn pulse-btn--sm pulse-btn--primary"
+                className="pulse-btn pulse-btn--sm"
                 onClick={() => {
                   void handleCopyKey(activePairing.pairingKey);
                 }}
@@ -333,12 +306,12 @@ export function SecuritySettingsView({
 
             {copyStatus === "copied" ? (
               <span className="pulse-summary-line" role="status">
-                Pairing key copied.
+                Key copied
               </span>
             ) : null}
             {copyStatus === "failed" ? (
               <span className="pulse-error-box" role="status">
-                Copy failed — select the key and copy manually.
+                Copy failed — select and copy manually
               </span>
             ) : null}
           </div>
@@ -346,10 +319,12 @@ export function SecuritySettingsView({
       </div>
 
       <div className="pulse-card">
-        <h2 className="pulse-card-title">Paired Clients</h2>
+        <h2 className="pulse-card-title">Paired clients</h2>
 
         {pairedClients.length === 0 ? (
-          <div className="pulse-empty">No paired clients yet.</div>
+          <div className="pulse-muted" style={{ fontSize: "12px" }}>
+            None yet
+          </div>
         ) : (
           <ul className="pulse-client-list">
             {pairedClients.map((clientId) => {
@@ -358,31 +333,15 @@ export function SecuritySettingsView({
                 <li key={clientId} className="pulse-client-row">
                   <div className="pulse-client-info">
                     <span
-                      className={`pulse-led-box ${
-                        isConnected ? "pulse-led-box--success" : "pulse-led-box--muted"
+                      className={`pulse-client-dot ${
+                        isConnected ? "pulse-dot--success" : "pulse-dot--muted"
                       }`}
                       aria-hidden="true"
-                    >
-                      {isConnected ? (
-                        <svg viewBox="0 0 12 12" fill="none" focusable="false">
-                          <path
-                            d="M2.2 6.3l2.5 2.5 5.1-5.4"
-                            stroke="currentColor"
-                            strokeWidth="2"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          />
-                        </svg>
-                      ) : (
-                        <svg viewBox="0 0 12 12" fill="none" focusable="false">
-                          <circle cx="6" cy="6" r="2" fill="currentColor" />
-                        </svg>
-                      )}
-                    </span>
+                    />
                     <span className="pulse-client-name">{clientId}</span>
                     <span
-                      className={`pulse-badge ${
-                        isConnected ? "pulse-badge--success" : "pulse-badge--muted"
+                      className={`pulse-tag ${
+                        isConnected ? "pulse-tag--success" : "pulse-tag--muted"
                       }`}
                     >
                       {isConnected ? "Connected" : "Paired"}
@@ -405,41 +364,40 @@ export function SecuritySettingsView({
 
       {capabilities ? (
         <div className="pulse-card">
-          <h2 className="pulse-card-title">Host Capabilities</h2>
-          <div className="pulse-summary-line">
-            Version <span className="pulse-mono">{capabilities.hostVersion}</span> · Adapter{" "}
-            <span className="pulse-mono">{capabilities.adapterKind}</span>
+          <div className="pulse-header-meta">
+            <h2 className="pulse-card-title">Host</h2>
+            <span className="pulse-summary-line">
+              {capabilities.hostVersion} · {capabilities.adapterKind}
+            </span>
           </div>
           <div className="pulse-cap-grid">
             <div className="pulse-cap-item">
-              <span className="pulse-muted">Atomic Undo</span>
+              <span className="pulse-muted">Atomic undo</span>
               <span
-                className={`pulse-badge ${
-                  capabilities.supportsAtomicUndoGroup
-                    ? "pulse-badge--success"
-                    : "pulse-badge--muted"
+                className={`pulse-tag ${
+                  capabilities.supportsAtomicUndoGroup ? "pulse-tag--success" : "pulse-tag--muted"
                 }`}
               >
                 {capabilities.supportsAtomicUndoGroup ? "Yes" : "No"}
               </span>
             </div>
             <div className="pulse-cap-item">
-              <span className="pulse-muted">Frame Capture</span>
+              <span className="pulse-muted">Frame capture</span>
               <span
-                className={`pulse-badge ${
-                  capabilities.canCaptureFrame ? "pulse-badge--success" : "pulse-badge--muted"
+                className={`pulse-tag ${
+                  capabilities.canCaptureFrame ? "pulse-tag--success" : "pulse-tag--muted"
                 }`}
               >
                 {capabilities.canCaptureFrame ? "Yes" : "No"}
               </span>
             </div>
             <div className="pulse-cap-item">
-              <span className="pulse-muted">Effect Enum</span>
+              <span className="pulse-muted">Effect enum</span>
               <span
-                className={`pulse-badge ${
+                className={`pulse-tag ${
                   capabilities.canEnumerateInstalledEffects
-                    ? "pulse-badge--success"
-                    : "pulse-badge--muted"
+                    ? "pulse-tag--success"
+                    : "pulse-tag--muted"
                 }`}
               >
                 {capabilities.canEnumerateInstalledEffects ? "Yes" : "No"}
@@ -448,10 +406,8 @@ export function SecuritySettingsView({
             <div className="pulse-cap-item">
               <span className="pulse-muted">Snapshots</span>
               <span
-                className={`pulse-badge ${
-                  capabilities.supportsSequenceSnapshot
-                    ? "pulse-badge--success"
-                    : "pulse-badge--muted"
+                className={`pulse-tag ${
+                  capabilities.supportsSequenceSnapshot ? "pulse-tag--success" : "pulse-tag--muted"
                 }`}
               >
                 {capabilities.supportsSequenceSnapshot ? "Yes" : "No"}
