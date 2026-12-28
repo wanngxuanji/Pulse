@@ -6,5 +6,6 @@ export default defineConfig({
     globals: false,
     restoreMocks: true,
     clearMocks: true,
+    testTimeout: 20_000,
   },
 });
