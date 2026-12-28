@@ -5,6 +5,7 @@ const UNSUPPORTED_SUBTITLE_EXT_RE = /\.(ass|ssa)$/i;
 const SRT_EXT_RE = /\.srt$/i;
 const ABSOLUTE_PATH_RE = /^(?:[a-zA-Z]:[\\/]|\\\\[^\\/]+[\\/]|\/)/;
 const EPR_EXT_RE = /\.epr$/i;
+const MOGRT_EXT_RE = /\.mogrt$/i;
 
 export const PREMIERE_METHODS = {
   HEALTH_CHECK: "premiere.health_check",
@@ -23,6 +24,11 @@ export const PREMIERE_METHODS = {
   CREATE_CAPTION_TRACK: "premiere.create_caption_track",
   CAPTURE_FRAME: "premiere.capture_frame",
   EXPORT_SEQUENCE: "premiere.export_sequence",
+  LIST_INSTALLED_ASSETS: "premiere.list_installed_assets",
+  INSPECT_CLIP_EFFECTS: "premiere.inspect_clip_effects",
+  GET_LIVE_CONTEXT: "premiere.get_live_context",
+  PLACE_MOGRT: "premiere.place_mogrt",
+  BATCH_EXECUTE: "premiere.batch_execute",
 } as const;
 
 export type PremiereMethod = (typeof PREMIERE_METHODS)[keyof typeof PREMIERE_METHODS];
@@ -730,3 +736,241 @@ export const PremiereExportSequenceResultSchema = z
   })
   .strict();
 export type PremiereExportSequenceResult = z.infer<typeof PremiereExportSequenceResultSchema>;
+
+export const PremiereAssetKindSchema = z.enum([
+  "video_effect",
+  "audio_effect",
+  "video_transition",
+  "audio_transition",
+  "mogrt",
+  "lut",
+  "preset",
+]);
+export type PremiereAssetKind = z.infer<typeof PremiereAssetKindSchema>;
+
+export const PremiereMogrtControlSchema = z
+  .object({
+    id: z.string().min(1).optional(),
+    name: z.string().min(1),
+    controlType: z
+      .enum(["text", "slider", "checkbox", "color", "dropdown", "point", "unknown"])
+      .default("unknown"),
+    defaultValue: z.unknown().optional(),
+  })
+  .strict();
+export type PremiereMogrtControl = z.infer<typeof PremiereMogrtControlSchema>;
+
+export const PremiereInstalledAssetSchema = z
+  .object({
+    kind: PremiereAssetKindSchema,
+    name: z.string().min(1),
+    matchName: z.string().min(1).optional(),
+    category: z.string().optional(),
+    path: z.string().min(1).optional(),
+    source: z.enum(["qe", "filesystem"]).optional(),
+    readOnly: z.boolean().default(false),
+    controls: z.array(PremiereMogrtControlSchema).optional(),
+  })
+  .strict();
+export type PremiereInstalledAsset = z.infer<typeof PremiereInstalledAssetSchema>;
+
+export const PremiereListInstalledAssetsParamsSchema = z
+  .object({
+    kinds: z.array(PremiereAssetKindSchema).min(1).optional(),
+    search: z.string().optional(),
+    includeMogrtControls: z.boolean().default(true),
+    maxResults: z.number().int().min(1).max(2000).optional(),
+  })
+  .strict();
+export type PremiereListInstalledAssetsParams = z.infer<
+  typeof PremiereListInstalledAssetsParamsSchema
+>;
+
+export const PremiereListInstalledAssetsResultSchema = z
+  .object({
+    assets: z.array(PremiereInstalledAssetSchema),
+    totalCount: z.number().int().nonnegative(),
+    warnings: z.array(z.string()).default([]),
+  })
+  .strict();
+export type PremiereListInstalledAssetsResult = z.infer<
+  typeof PremiereListInstalledAssetsResultSchema
+>;
+
+export const PremiereClipEffectParamSchema = z
+  .object({
+    displayName: z.string(),
+    matchName: z.string().optional(),
+    value: z.unknown(),
+    isTimeVarying: z.boolean().default(false),
+    isColor: z.boolean().optional(),
+  })
+  .strict();
+export type PremiereClipEffectParam = z.infer<typeof PremiereClipEffectParamSchema>;
+
+export const PremiereClipComponentSchema = z
+  .object({
+    index: z.number().int().nonnegative().optional(),
+    displayName: z.string(),
+    matchName: z.string().optional(),
+    properties: z.array(PremiereClipEffectParamSchema).default([]),
+  })
+  .strict();
+export type PremiereClipComponent = z.infer<typeof PremiereClipComponentSchema>;
+
+export const PremiereInspectClipEffectsParamsSchema = z
+  .object({
+    sequenceId: z.string().min(1).optional(),
+    target: PremiereClipTargetSchema,
+    includePropertyValues: z.boolean().default(true),
+  })
+  .strict();
+export type PremiereInspectClipEffectsParams = z.infer<
+  typeof PremiereInspectClipEffectsParamsSchema
+>;
+
+export const PremiereInspectClipEffectsResultSchema = z
+  .object({
+    sequenceId: z.string().min(1),
+    clipName: z.string(),
+    mediaType: PremiereMediaTypeSchema,
+    trackIndex: z.number().int().nonnegative(),
+    clipIndex: z.number().int().nonnegative(),
+    components: z.array(PremiereClipComponentSchema),
+    warnings: z.array(z.string()).default([]),
+  })
+  .strict();
+export type PremiereInspectClipEffectsResult = z.infer<
+  typeof PremiereInspectClipEffectsResultSchema
+>;
+
+export const PremiereSelectedClipRefSchema = z
+  .object({
+    mediaType: PremiereMediaTypeSchema,
+    trackIndex: z.number().int().nonnegative(),
+    clipIndex: z.number().int().nonnegative(),
+    name: z.string(),
+    nodeId: z.string().nullable().optional(),
+    mediaPath: z.string().nullable().optional(),
+    startSec: z.number().finite().nonnegative(),
+    endSec: z.number().finite().nonnegative(),
+    startTicks: z.string().regex(TICKS_RE),
+    endTicks: z.string().regex(TICKS_RE),
+    disabled: z.boolean().default(false),
+    effects: z.array(z.string()).default([]),
+  })
+  .strict();
+export type PremiereSelectedClipRef = z.infer<typeof PremiereSelectedClipRefSchema>;
+
+export const PremiereGetLiveContextParamsSchema = z
+  .object({
+    sequenceId: z.string().min(1).optional(),
+    includeEffects: z.boolean().default(true),
+  })
+  .strict();
+export type PremiereGetLiveContextParams = z.infer<typeof PremiereGetLiveContextParamsSchema>;
+
+export const PremiereGetLiveContextResultSchema = z
+  .object({
+    hasActiveSequence: z.boolean(),
+    sequence: PremiereSequenceSummarySchema.nullable(),
+    playheadSec: z.number().finite().nonnegative(),
+    playheadTicks: z.string().regex(TICKS_RE),
+    timecode: z.string().min(1),
+    selectedVideoClips: z.array(PremiereSelectedClipRefSchema).default([]),
+    selectedAudioClips: z.array(PremiereSelectedClipRefSchema).default([]),
+    undoStackIndex: z.number().int().nonnegative().nullable().optional(),
+  })
+  .strict();
+export type PremiereGetLiveContextResult = z.infer<typeof PremiereGetLiveContextResultSchema>;
+
+export const PremierePlaceMogrtParamsSchema = z
+  .object({
+    sequenceId: z.string().min(1).optional(),
+    mogrtPath: z
+      .string()
+      .trim()
+      .min(1)
+      .refine((filePath) => MOGRT_EXT_RE.test(filePath), {
+        message: "mogrtPath must end with .mogrt (case-insensitive)",
+      }),
+    timeSec: z.number().finite().nonnegative(),
+    videoTrackOffset: z.number().int().nonnegative().default(0),
+    audioTrackOffset: z.number().int().nonnegative().default(0),
+    textParams: z.record(z.string(), z.string()).optional(),
+    params: z.record(z.string(), z.unknown()).optional(),
+  })
+  .strict();
+export type PremierePlaceMogrtParams = z.infer<typeof PremierePlaceMogrtParamsSchema>;
+
+export const PremierePlaceMogrtResultSchema = z
+  .object({
+    sequenceId: z.string().min(1),
+    mogrtPath: z.string().min(1),
+    videoTrackIndex: z.number().int().nonnegative(),
+    clipIndex: z.number().int().nonnegative().optional(),
+    startSec: z.number().finite().nonnegative(),
+    endSec: z.number().finite().nonnegative(),
+    startTicks: z.string().regex(TICKS_RE),
+    endTicks: z.string().regex(TICKS_RE),
+    updatedParams: z.array(z.string()).default([]),
+    availableControls: z.array(z.string()).default([]),
+    clip: PremiereTrackClipSummarySchema.nullable().optional(),
+    warnings: z.array(z.string()).default([]),
+  })
+  .strict();
+export type PremierePlaceMogrtResult = z.infer<typeof PremierePlaceMogrtResultSchema>;
+
+export const PremiereBatchStepSchema = z
+  .object({
+    id: z.string().min(1).optional(),
+    label: z.string().min(1).optional(),
+    method: z
+      .string()
+      .min(1)
+      .refine((m) => m.startsWith("premiere.") && m !== PREMIERE_METHODS.BATCH_EXECUTE, {
+        message:
+          "Batch step method must be a 'premiere.*' method and cannot nest 'premiere.batch_execute'",
+      }),
+    params: z.record(z.string(), z.unknown()).default({}),
+  })
+  .strict();
+export type PremiereBatchStep = z.infer<typeof PremiereBatchStepSchema>;
+
+export const PremiereBatchExecuteParamsSchema = z
+  .object({
+    sequenceId: z.string().min(1).optional(),
+    steps: z.array(PremiereBatchStepSchema).min(1).max(50),
+    autoCheckpoint: z.boolean().default(false),
+    checkpointLabel: z.string().min(1).max(120).optional(),
+    stopOnError: z.boolean().default(true),
+  })
+  .strict();
+export type PremiereBatchExecuteParams = z.infer<typeof PremiereBatchExecuteParamsSchema>;
+
+export const PremiereBatchStepReceiptSchema = z
+  .object({
+    index: z.number().int().nonnegative(),
+    id: z.string().min(1).optional(),
+    method: z.string().min(1),
+    ok: z.boolean(),
+    result: z.unknown().optional(),
+    errorCode: z.string().min(1).optional(),
+    errorMessage: z.string().optional(),
+  })
+  .strict();
+export type PremiereBatchStepReceipt = z.infer<typeof PremiereBatchStepReceiptSchema>;
+
+export const PremiereBatchExecuteResultSchema = z
+  .object({
+    sequenceId: z.string().min(1).optional(),
+    ok: z.boolean(),
+    checkpointSequenceId: z.string().min(1).nullable().optional(),
+    totalSteps: z.number().int().positive(),
+    completedSteps: z.number().int().nonnegative(),
+    failedStepIndex: z.number().int().nonnegative().nullable().optional(),
+    receipts: z.array(PremiereBatchStepReceiptSchema),
+    warnings: z.array(z.string()).default([]),
+  })
+  .strict();
+export type PremiereBatchExecuteResult = z.infer<typeof PremiereBatchExecuteResultSchema>;

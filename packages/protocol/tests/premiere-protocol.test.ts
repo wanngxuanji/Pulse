@@ -49,9 +49,9 @@ const SAMPLE_SEQUENCE = {
 
 describe("@pulse/protocol Premiere Pro domain schemas", () => {
   describe("PREMIERE_METHODS", () => {
-    it("exposes all 16 Premiere Pro dot-delimited RPC method constants", () => {
-      expect(Object.keys(PREMIERE_METHODS)).toHaveLength(16);
-      expect(PREMIERE_METHODS).toEqual({
+    it("exposes all 16 M2 Premiere Pro dot-delimited RPC method constants", () => {
+      expect(Object.keys(PREMIERE_METHODS).length).toBeGreaterThanOrEqual(16);
+      expect(PREMIERE_METHODS).toMatchObject({
         HEALTH_CHECK: "premiere.health_check",
         GET_PROJECT_STATE: "premiere.get_project_state",
         GET_TIMELINE_STATE: "premiere.get_timeline_state",

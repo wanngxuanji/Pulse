@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+const FFX_EXT_RE = /\.ffx$/i;
+
 export const AE_METHODS = {
   HEALTH_CHECK: "ae.health_check",
   GET_PROJECT_STATE: "ae.get_project_state",
@@ -12,9 +14,88 @@ export const AE_METHODS = {
   SET_PROPERTY: "ae.set_property",
   UNDO_LAST: "ae.undo_last",
   CAPTURE_FRAME: "ae.capture_frame",
+  MODIFY_LAYER: "ae.modify_layer",
+  PRECOMPOSE: "ae.precompose",
+  STYLE_TEXT: "ae.style_text",
+  TEXT_ANIMATE: "ae.text_animate",
+  MASK_AND_MATTE: "ae.mask_and_matte",
+  BATCH_EXECUTE: "ae.batch_execute",
 } as const;
 
 export type AeMethod = (typeof AE_METHODS)[keyof typeof AE_METHODS];
+
+export const AeColorRgbSchema = z.tuple([
+  z.number().finite().min(0).max(1),
+  z.number().finite().min(0).max(1),
+  z.number().finite().min(0).max(1),
+]);
+export type AeColorRgb = z.infer<typeof AeColorRgbSchema>;
+
+export const AeVec2Or3Schema = z.union([
+  z.tuple([z.number().finite(), z.number().finite()]),
+  z.tuple([z.number().finite(), z.number().finite(), z.number().finite()]),
+]);
+export type AeVec2Or3 = z.infer<typeof AeVec2Or3Schema>;
+
+export const AePropertyPathSegmentSchema = z.union([
+  z.string().min(1),
+  z.number().int().positive(),
+]);
+export type AePropertyPathSegment = z.infer<typeof AePropertyPathSegmentSchema>;
+
+export const AeTextJustificationSchema = z.enum([
+  "left",
+  "center",
+  "right",
+  "full_left",
+  "full_center",
+  "full_right",
+  "full_all",
+]);
+export type AeTextJustification = z.infer<typeof AeTextJustificationSchema>;
+
+export const AeTextStyleInputSchema = z.object({
+  text: z.string().optional(),
+  font: z.string().min(1).optional(),
+  fontSize: z.number().finite().positive().optional(),
+  fillColor: AeColorRgbSchema.optional(),
+  applyFill: z.boolean().optional(),
+  strokeColor: AeColorRgbSchema.optional(),
+  strokeWidth: z.number().finite().nonnegative().optional(),
+  applyStroke: z.boolean().optional(),
+  strokeOverFill: z.boolean().optional(),
+  tracking: z.number().finite().optional(),
+  leading: z.number().finite().positive().optional(),
+  autoLeading: z.boolean().optional(),
+  justification: AeTextJustificationSchema.optional(),
+  allCaps: z.boolean().optional(),
+  smallCaps: z.boolean().optional(),
+  fauxBold: z.boolean().optional(),
+  fauxItalic: z.boolean().optional(),
+  baselineShift: z.number().finite().optional(),
+});
+export type AeTextStyleInput = z.infer<typeof AeTextStyleInputSchema>;
+
+export const AeShapeSpecSchema = z.object({
+  type: z.enum(["rect", "ellipse", "star", "polygon", "path"]),
+  size: z.tuple([z.number().finite().positive(), z.number().finite().positive()]).optional(),
+  position: z.tuple([z.number().finite(), z.number().finite()]).optional(),
+  roundness: z.number().finite().nonnegative().optional(),
+  points: z.number().int().min(3).max(100).optional(),
+  outerRadius: z.number().finite().positive().optional(),
+  innerRadius: z.number().finite().positive().optional(),
+  vertices: z
+    .array(z.tuple([z.number().finite(), z.number().finite()]))
+    .min(2)
+    .optional(),
+  closed: z.boolean().optional(),
+  fillColor: AeColorRgbSchema.optional(),
+  fillOpacity: z.number().finite().min(0).max(100).optional(),
+  strokeColor: AeColorRgbSchema.optional(),
+  strokeWidth: z.number().finite().nonnegative().optional(),
+  strokeOpacity: z.number().finite().min(0).max(100).optional(),
+});
+export type AeShapeSpec = z.infer<typeof AeShapeSpecSchema>;
 
 export const AeEffectInfoSchema = z.object({
   displayName: z.string().min(1),
@@ -161,17 +242,33 @@ export type AeCreateCompResult = z.infer<typeof AeCreateCompResultSchema>;
 export const AeAddLayerParamsSchema = z.object({
   compId: z.number().int().positive().optional(),
   compName: z.string().min(1).optional(),
-  kind: z.enum(["solid", "text", "shape", "null", "adjustment"]),
+  kind: z.enum([
+    "solid",
+    "text",
+    "shape",
+    "null",
+    "adjustment",
+    "camera",
+    "light",
+    "precomp",
+    "footage",
+  ]),
   name: z.string().min(1),
-  color: z
-    .tuple([
-      z.number().finite().min(0).max(1),
-      z.number().finite().min(0).max(1),
-      z.number().finite().min(0).max(1),
-    ])
-    .optional(),
+  color: AeColorRgbSchema.optional(),
   text: z.string().optional(),
   duration: z.number().finite().positive().optional(),
+  boxSize: z.tuple([z.number().finite().positive(), z.number().finite().positive()]).optional(),
+  textStyle: AeTextStyleInputSchema.optional(),
+  shapeSpec: AeShapeSpecSchema.optional(),
+  position: AeVec2Or3Schema.optional(),
+  anchorPoint: AeVec2Or3Schema.optional(),
+  inPoint: z.number().finite().optional(),
+  outPoint: z.number().finite().optional(),
+  threeD: z.boolean().optional(),
+  sourceCompId: z.number().int().positive().optional(),
+  footagePath: z.string().trim().min(1).optional(),
+  lightType: z.enum(["parallel", "spot", "point", "ambient"]).optional(),
+  focalLength: z.number().finite().positive().optional(),
 });
 export type AeAddLayerParams = z.infer<typeof AeAddLayerParamsSchema>;
 
@@ -187,11 +284,57 @@ export const AeApplyEffectParamsSchema = z
     compName: z.string().min(1).optional(),
     layerIndex: z.number().int().positive().optional(),
     layerName: z.string().min(1).optional(),
+    action: z.enum(["add", "set", "enable", "disable", "remove"]).default("add"),
     matchName: z.string().min(1).optional(),
     displayName: z.string().min(1).optional(),
+    presetPath: z
+      .string()
+      .trim()
+      .min(1)
+      .refine((filePath) => FFX_EXT_RE.test(filePath), {
+        message: "presetPath must end with .ffx (case-insensitive)",
+      })
+      .optional(),
+    effectIndex: z.number().int().positive().optional(),
+    params: z.record(z.string(), z.unknown()).optional(),
   })
-  .refine((val) => val.matchName !== undefined || val.displayName !== undefined, {
-    message: "Either matchName or displayName must be provided",
+  .superRefine((val, ctx) => {
+    if (val.action === "add") {
+      if (
+        val.matchName === undefined &&
+        val.displayName === undefined &&
+        val.presetPath === undefined
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message:
+            "Either matchName, displayName, or presetPath must be provided when adding an effect",
+        });
+      }
+      return;
+    }
+
+    if (
+      val.effectIndex === undefined &&
+      val.matchName === undefined &&
+      val.displayName === undefined
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `Either effectIndex, matchName, or displayName must be provided when action is '${val.action}'`,
+      });
+    }
+
+    if (
+      val.action === "set" &&
+      (val.params === undefined || Object.keys(val.params).length === 0)
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["params"],
+        message: "params must be a non-empty object when action is 'set'",
+      });
+    }
   });
 export type AeApplyEffectParams = z.infer<typeof AeApplyEffectParamsSchema>;
 
@@ -201,6 +344,9 @@ export const AeApplyEffectResultSchema = z.object({
   effectName: z.string(),
   effectMatchName: z.string().min(1),
   effectIndex: z.number().int().positive(),
+  action: z.enum(["add", "set", "enable", "disable", "remove"]).optional(),
+  paramsApplied: z.array(z.string()).optional(),
+  removed: z.boolean().optional(),
 });
 export type AeApplyEffectResult = z.infer<typeof AeApplyEffectResultSchema>;
 
@@ -209,6 +355,16 @@ export const AeKeyframeEaseSchema = z.object({
   influence: z.number().finite().min(0.1).max(100),
 });
 export type AeKeyframeEase = z.infer<typeof AeKeyframeEaseSchema>;
+
+export const AePropertyInterpSchema = z.enum(["linear", "bezier", "hold", "spring", "bounce"]);
+export type AePropertyInterp = z.infer<typeof AePropertyInterpSchema>;
+
+export const AeSpringConfigSchema = z.object({
+  stiffness: z.number().finite().positive().default(180),
+  damping: z.number().finite().positive().default(14),
+  mass: z.number().finite().positive().default(1),
+});
+export type AeSpringConfig = z.infer<typeof AeSpringConfigSchema>;
 
 export const AeKeyframeInputSchema = z
   .object({
@@ -228,10 +384,12 @@ export const AeSetPropertyParamsSchema = z
     compName: z.string().min(1).optional(),
     layerIndex: z.number().int().positive().optional(),
     layerName: z.string().min(1).optional(),
-    propertyPath: z.array(z.string().min(1)).min(1),
+    propertyPath: z.array(AePropertyPathSegmentSchema).min(1),
     value: z.unknown().optional(),
     keyframes: z.array(AeKeyframeInputSchema).optional(),
     expression: z.string().nullable().optional(),
+    interp: AePropertyInterpSchema.optional(),
+    springConfig: AeSpringConfigSchema.optional(),
   })
   .refine(
     (val) => val.value !== undefined || val.keyframes !== undefined || val.expression !== undefined,
@@ -244,12 +402,13 @@ export type AeSetPropertyParams = z.infer<typeof AeSetPropertyParamsSchema>;
 export const AeSetPropertyResultSchema = z.object({
   compName: z.string(),
   layerIndex: z.number().int().positive(),
-  propertyPath: z.array(z.string().min(1)).min(1),
+  propertyPath: z.array(AePropertyPathSegmentSchema).min(1),
   applied: z.object({
     valueSet: z.boolean(),
     keyframesSet: z.number().int().nonnegative(),
     expressionSet: z.boolean(),
   }),
+  expressionError: z.string().nullable().optional(),
 });
 export type AeSetPropertyResult = z.infer<typeof AeSetPropertyResultSchema>;
 
@@ -263,6 +422,8 @@ export const AeCaptureFrameParamsSchema = z.object({
   compId: z.number().int().positive().optional(),
   compName: z.string().min(1).optional(),
   time: z.number().finite().optional(),
+  times: z.array(z.number().finite()).min(1).max(9).optional(),
+  columns: z.number().int().min(1).max(4).optional(),
   scale: z.number().finite().gt(0).lte(1).default(0.5),
   format: z.enum(["png", "jpeg"]).default("png"),
   quality: z.number().int().min(1).max(100).default(80),
@@ -275,7 +436,330 @@ export const AeCaptureFrameResultSchema = z.object({
   width: z.number().int().positive(),
   height: z.number().int().positive(),
   time: z.number().finite(),
+  times: z.array(z.number().finite()).optional(),
+  isContactSheet: z.boolean().optional(),
   compName: z.string(),
   byteLength: z.number().int().positive(),
 });
 export type AeCaptureFrameResult = z.infer<typeof AeCaptureFrameResultSchema>;
+
+export const AeBlendModeSchema = z.enum([
+  "normal",
+  "dissolve",
+  "darken",
+  "multiply",
+  "color_burn",
+  "linear_burn",
+  "lighten",
+  "screen",
+  "color_dodge",
+  "linear_dodge",
+  "add",
+  "overlay",
+  "soft_light",
+  "hard_light",
+  "vivid_light",
+  "linear_light",
+  "difference",
+  "exclusion",
+  "hue",
+  "saturation",
+  "color",
+  "luminosity",
+]);
+export type AeBlendMode = z.infer<typeof AeBlendModeSchema>;
+
+export const AeModifyLayerParamsSchema = z
+  .object({
+    compId: z.number().int().positive().optional(),
+    compName: z.string().min(1).optional(),
+    layerIndex: z.number().int().positive().optional(),
+    layerName: z.string().min(1).optional(),
+    action: z.enum(["update", "reorder", "duplicate", "delete"]).default("update"),
+    name: z.string().min(1).optional(),
+    enabled: z.boolean().optional(),
+    solo: z.boolean().optional(),
+    shy: z.boolean().optional(),
+    locked: z.boolean().optional(),
+    blendMode: AeBlendModeSchema.optional(),
+    motionBlur: z.boolean().optional(),
+    threeD: z.boolean().optional(),
+    collapseTransformation: z.boolean().optional(),
+    parentIndex: z.number().int().positive().nullable().optional(),
+    separateDimensions: z.boolean().optional(),
+    inPoint: z.number().finite().optional(),
+    outPoint: z.number().finite().optional(),
+    startTime: z.number().finite().optional(),
+    moveBeforeIndex: z.number().int().positive().optional(),
+    moveAfterIndex: z.number().int().positive().optional(),
+    moveToBeginning: z.boolean().optional(),
+    moveToEnd: z.boolean().optional(),
+    compMotionBlur: z.boolean().optional(),
+    compShutterAngle: z.number().finite().min(0).max(720).optional(),
+    compBgColor: AeColorRgbSchema.optional(),
+  })
+  .superRefine((val, ctx) => {
+    if (val.inPoint !== undefined && val.outPoint !== undefined && val.outPoint <= val.inPoint) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["outPoint"],
+        message: "outPoint must be greater than inPoint",
+      });
+    }
+    if (
+      val.action === "reorder" &&
+      val.moveBeforeIndex === undefined &&
+      val.moveAfterIndex === undefined &&
+      val.moveToBeginning !== true &&
+      val.moveToEnd !== true
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message:
+          "Reorder action requires moveBeforeIndex, moveAfterIndex, moveToBeginning, or moveToEnd",
+      });
+    }
+  });
+export type AeModifyLayerParams = z.infer<typeof AeModifyLayerParamsSchema>;
+
+export const AeModifyLayerResultSchema = z.object({
+  compName: z.string(),
+  action: z.enum(["update", "reorder", "duplicate", "delete"]),
+  layer: AeLayerSummarySchema.nullable().optional(),
+  deletedLayerIndex: z.number().int().positive().optional(),
+  updatedFields: z.array(z.string()).default([]),
+});
+export type AeModifyLayerResult = z.infer<typeof AeModifyLayerResultSchema>;
+
+export const AePrecomposeParamsSchema = z.object({
+  compId: z.number().int().positive().optional(),
+  compName: z.string().min(1).optional(),
+  layerIndices: z.array(z.number().int().positive()).min(1),
+  name: z.string().trim().min(1),
+  moveAllAttributes: z.boolean().default(true),
+});
+export type AePrecomposeParams = z.infer<typeof AePrecomposeParamsSchema>;
+
+export const AePrecomposeResultSchema = z.object({
+  parentCompName: z.string(),
+  precomp: AeCompSummarySchema,
+  precompLayer: AeLayerSummarySchema,
+  movedLayerCount: z.number().int().positive(),
+});
+export type AePrecomposeResult = z.infer<typeof AePrecomposeResultSchema>;
+
+export const AeStyleTextParamsSchema = AeTextStyleInputSchema.extend({
+  compId: z.number().int().positive().optional(),
+  compName: z.string().min(1).optional(),
+  layerIndex: z.number().int().positive().optional(),
+  layerName: z.string().min(1).optional(),
+}).refine(
+  (val) =>
+    val.text !== undefined ||
+    val.font !== undefined ||
+    val.fontSize !== undefined ||
+    val.fillColor !== undefined ||
+    val.applyFill !== undefined ||
+    val.strokeColor !== undefined ||
+    val.strokeWidth !== undefined ||
+    val.applyStroke !== undefined ||
+    val.strokeOverFill !== undefined ||
+    val.tracking !== undefined ||
+    val.leading !== undefined ||
+    val.autoLeading !== undefined ||
+    val.justification !== undefined ||
+    val.allCaps !== undefined ||
+    val.smallCaps !== undefined ||
+    val.fauxBold !== undefined ||
+    val.fauxItalic !== undefined ||
+    val.baselineShift !== undefined,
+  {
+    message: "At least one text content or style property must be provided",
+  },
+);
+export type AeStyleTextParams = z.infer<typeof AeStyleTextParamsSchema>;
+
+export const AeStyleTextResultSchema = z.object({
+  compName: z.string(),
+  layerIndex: z.number().int().positive(),
+  layerName: z.string(),
+  appliedProperties: z.array(z.string()),
+  font: z.string().optional(),
+  fontSize: z.number().finite().positive().optional(),
+});
+export type AeStyleTextResult = z.infer<typeof AeStyleTextResultSchema>;
+
+export const AeTextAnimateParamsSchema = z.object({
+  compId: z.number().int().positive().optional(),
+  compName: z.string().min(1).optional(),
+  layerIndex: z.number().int().positive().optional(),
+  layerName: z.string().min(1).optional(),
+  animatorName: z.string().min(1).optional(),
+  preset: z
+    .enum([
+      "fade_up",
+      "slide_in",
+      "scale_pop",
+      "tracking_reveal",
+      "character_offset",
+      "blur_in",
+      "custom",
+    ])
+    .default("fade_up"),
+  basedOn: z.enum(["characters", "characters_excluding_spaces", "words", "lines"]).default("words"),
+  selectorMode: z.enum(["range", "wiggly", "expression"]).default("range"),
+  startTime: z.number().finite().nonnegative().default(0),
+  duration: z.number().finite().positive().default(0.6),
+  staggerOverlap: z.number().finite().min(0).max(100).optional(),
+  positionOffset: AeVec2Or3Schema.optional(),
+  scale: AeVec2Or3Schema.optional(),
+  rotation: z.number().finite().optional(),
+  opacity: z.number().finite().min(0).max(100).optional(),
+  trackingAmount: z.number().finite().optional(),
+  characterOffset: z.number().int().optional(),
+  blur: z.tuple([z.number().finite().nonnegative(), z.number().finite().nonnegative()]).optional(),
+  expressionSelector: z.string().min(1).optional(),
+  clipToBoundsMask: z.boolean().default(false),
+});
+export type AeTextAnimateParams = z.infer<typeof AeTextAnimateParamsSchema>;
+
+export const AeTextAnimateResultSchema = z.object({
+  compName: z.string(),
+  layerIndex: z.number().int().positive(),
+  layerName: z.string(),
+  animatorName: z.string().min(1),
+  preset: z.string().min(1),
+  basedOn: z.string().min(1),
+  clipMaskAdded: z.boolean().default(false),
+});
+export type AeTextAnimateResult = z.infer<typeof AeTextAnimateResultSchema>;
+
+export const AeMaskShapeSchema = z.object({
+  type: z.enum(["rect", "ellipse", "polygon", "bezier"]),
+  left: z.number().finite().optional(),
+  top: z.number().finite().optional(),
+  width: z.number().finite().positive().optional(),
+  height: z.number().finite().positive().optional(),
+  vertices: z
+    .array(z.tuple([z.number().finite(), z.number().finite()]))
+    .min(3)
+    .optional(),
+  inTangents: z.array(z.tuple([z.number().finite(), z.number().finite()])).optional(),
+  outTangents: z.array(z.tuple([z.number().finite(), z.number().finite()])).optional(),
+  closed: z.boolean().default(true),
+});
+export type AeMaskShape = z.infer<typeof AeMaskShapeSchema>;
+
+export const AeTrackMatteTypeSchema = z.enum([
+  "none",
+  "alpha",
+  "alpha_inverted",
+  "luma",
+  "luma_inverted",
+]);
+export type AeTrackMatteType = z.infer<typeof AeTrackMatteTypeSchema>;
+
+export const AeMaskAndMatteParamsSchema = z
+  .object({
+    compId: z.number().int().positive().optional(),
+    compName: z.string().min(1).optional(),
+    layerIndex: z.number().int().positive().optional(),
+    layerName: z.string().min(1).optional(),
+    mask: z
+      .object({
+        name: z.string().min(1).optional(),
+        shape: AeMaskShapeSchema,
+        mode: z
+          .enum(["add", "subtract", "intersect", "lighten", "darken", "difference", "none"])
+          .default("add"),
+        inverted: z.boolean().default(false),
+        feather: z
+          .tuple([z.number().finite().nonnegative(), z.number().finite().nonnegative()])
+          .optional(),
+        opacity: z.number().finite().min(0).max(100).optional(),
+        expansion: z.number().finite().optional(),
+      })
+      .optional(),
+    trackMatte: z
+      .object({
+        type: AeTrackMatteTypeSchema,
+        matteLayerIndex: z.number().int().positive().optional(),
+        matteLayerName: z.string().min(1).optional(),
+      })
+      .optional(),
+  })
+  .refine((val) => val.mask !== undefined || val.trackMatte !== undefined, {
+    message: "At least one of mask or trackMatte must be provided",
+  });
+export type AeMaskAndMatteParams = z.infer<typeof AeMaskAndMatteParamsSchema>;
+
+export const AeMaskAndMatteResultSchema = z.object({
+  compName: z.string(),
+  layerIndex: z.number().int().positive(),
+  layerName: z.string(),
+  maskIndex: z.number().int().positive().optional(),
+  maskName: z.string().optional(),
+  trackMatteType: AeTrackMatteTypeSchema.optional(),
+  matteLayerIndex: z.number().int().positive().nullable().optional(),
+});
+export type AeMaskAndMatteResult = z.infer<typeof AeMaskAndMatteResultSchema>;
+
+export const AeMotionReviewFindingSchema = z.object({
+  code: z.enum([
+    "off_screen_bounds",
+    "linear_only_keyframes",
+    "unison_start_times",
+    "expression_error",
+    "zero_duration_layer",
+    "other",
+  ]),
+  severity: z.enum(["info", "warning", "error"]),
+  layerIndex: z.number().int().positive().optional(),
+  layerName: z.string().optional(),
+  message: z.string().min(1),
+});
+export type AeMotionReviewFinding = z.infer<typeof AeMotionReviewFindingSchema>;
+
+export const AeBatchStepSchema = z.object({
+  id: z.string().min(1).optional(),
+  method: z
+    .string()
+    .min(1)
+    .refine((m) => m.startsWith("ae.") && m !== AE_METHODS.BATCH_EXECUTE, {
+      message: "Batch step method must be an 'ae.*' method and cannot nest 'ae.batch_execute'",
+    }),
+  params: z.record(z.string(), z.unknown()).default({}),
+});
+export type AeBatchStep = z.infer<typeof AeBatchStepSchema>;
+
+export const AeBatchExecuteParamsSchema = z.object({
+  undoGroupName: z.string().min(1).max(120).default("Pulse: batch"),
+  steps: z.array(AeBatchStepSchema).min(1).max(50),
+  stopOnError: z.boolean().default(true),
+  reviewMotion: z.boolean().default(false),
+  reviewCompId: z.number().int().positive().optional(),
+  reviewCompName: z.string().min(1).optional(),
+});
+export type AeBatchExecuteParams = z.infer<typeof AeBatchExecuteParamsSchema>;
+
+export const AeBatchStepReceiptSchema = z.object({
+  index: z.number().int().nonnegative(),
+  id: z.string().min(1).optional(),
+  method: z.string().min(1),
+  ok: z.boolean(),
+  result: z.unknown().optional(),
+  errorCode: z.string().min(1).optional(),
+  errorMessage: z.string().optional(),
+});
+export type AeBatchStepReceipt = z.infer<typeof AeBatchStepReceiptSchema>;
+
+export const AeBatchExecuteResultSchema = z.object({
+  ok: z.boolean(),
+  undoGroupName: z.string().min(1),
+  totalSteps: z.number().int().positive(),
+  completedSteps: z.number().int().nonnegative(),
+  failedStepIndex: z.number().int().nonnegative().nullable().optional(),
+  receipts: z.array(AeBatchStepReceiptSchema),
+  reviewFindings: z.array(AeMotionReviewFindingSchema).default([]),
+});
+export type AeBatchExecuteResult = z.infer<typeof AeBatchExecuteResultSchema>;
