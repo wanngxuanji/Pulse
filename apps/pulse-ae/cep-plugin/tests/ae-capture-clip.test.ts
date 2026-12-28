@@ -1050,4 +1050,77 @@ describe("AeCepHostAdapter ae.get_live_context & ae.capture_clip", () => {
     expect(missingBinRes.clipPath).toBeNull();
     expect(await fs.readFile(existingPath)).toEqual(originalBytes);
   });
+
+  it("preserves a pre-existing file at custom outputPath when aerenderRunner rejects pre-invocation with ERR_DEPENDENCY_MISSING", async () => {
+    const dir = await makeTempDir();
+    const existingPath = path.join(dir, "existing-custom-output.mp4");
+    const originalBytes = Buffer.from("do-not-delete-this-preexisting-mp4-payload");
+    await fs.writeFile(existingPath, originalBytes);
+
+    const evalScript = vi.fn(async (script: string) => {
+      const { method, params } = parseAeDispatchScript(script);
+      if (method === AE_METHODS.GET_LIVE_CONTEXT) {
+        return JSON.stringify({
+          ok: true,
+          data: {
+            hasActiveComp: true,
+            comp: {
+              id: 12,
+              name: "PreInvoke Guard Comp",
+              width: 1920,
+              height: 1080,
+              frameRate: 30,
+              duration: 5,
+              numLayers: 1,
+            },
+            projectPath: "D:\\Projects\\Guard.aep",
+            playheadSec: 0,
+            timecode: "00:00:00:00",
+            workAreaStartSec: 0,
+            workAreaDurationSec: 5,
+            selectedLayers: [],
+          },
+        });
+      }
+      if (method === AE_METHODS.CAPTURE_FRAME) {
+        await fs.writeFile(String(params.outputPath), SAMPLE_PNG);
+        return JSON.stringify({
+          ok: true,
+          data: {
+            width: 8,
+            height: 6,
+            time: typeof params.time === "number" ? params.time : 0,
+            compName: "PreInvoke Guard Comp",
+          },
+        });
+      }
+      throw new Error(`Unexpected method ${method}`);
+    });
+
+    const adapter = new AeCepHostAdapter({
+      evalScript,
+      tempDir: dir,
+      findAerenderImpl: async () => "C:\\Program Files\\Adobe\\AE\\aerender.exe",
+      aerenderRunner: async () => {
+        throw new PulseError("ERR_DEPENDENCY_MISSING", "spawn aerender ENOENT");
+      },
+    });
+
+    const fallbackRes = await adapter.execute<Record<string, unknown>, Record<string, unknown>>(
+      AE_METHODS.CAPTURE_CLIP,
+      {
+        startSec: 0,
+        endSec: 2,
+        outputPath: existingPath,
+        filmstripCount: 2,
+        allowFilmstripFallback: true,
+      },
+      readCtx,
+    );
+
+    expect(fallbackRes.mode).toBe("filmstrip_fallback");
+    expect(fallbackRes.clipPath).toBeNull();
+    expect((fallbackRes.warnings as string[]).some((w) => /ENOENT/i.test(w))).toBe(true);
+    expect(await fs.readFile(existingPath)).toEqual(originalBytes);
+  });
 });

@@ -214,12 +214,16 @@ async function checkCsxsDebugMode(
       };
     }
 
+    const fixCommands = missingDomains
+      .map((domain) => `defaults write ${domain} PlayerDebugMode 1`)
+      .join(" && ");
+
     return {
       id: "csxs-debug-mode",
       name: "macOS CSXS PlayerDebugMode",
       status: "warn",
       message: `PlayerDebugMode is not enabled for: ${missingDomains.join(", ")}`,
-      hint: "Run 'pulse setup' or 'defaults write com.adobe.CSXS.12 PlayerDebugMode 1' to enable macOS CEP debug mode.",
+      hint: `Run 'pulse setup' or '${fixCommands}' to enable macOS CEP debug mode.`,
       details: { domains: domainResults },
     };
   }

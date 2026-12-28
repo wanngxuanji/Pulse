@@ -66,12 +66,6 @@ export async function runPair(options: PairOptions): Promise<PairResult> {
     throw new PulseError("ERR_INVALID_PARAMS", "Missing 6-digit pairing PIN (--pin)");
   }
 
-  const redeemed = await redeemPairingBundle({
-    pairingKey: options.pairingKey.trim(),
-    pin: options.pin.trim(),
-    ...(options.nowMs !== undefined ? { nowMs: options.nowMs } : {}),
-  });
-
   const secretStore =
     options.secretStore ??
     createPlatformSecretStore({
@@ -83,6 +77,12 @@ export async function runPair(options: PairOptions): Promise<PairResult> {
           }
         : {}),
     });
+
+  const redeemed = await redeemPairingBundle({
+    pairingKey: options.pairingKey.trim(),
+    pin: options.pin.trim(),
+    ...(options.nowMs !== undefined ? { nowMs: options.nowMs } : {}),
+  });
 
   try {
     await secretStore.saveAgentSecret(redeemed.app, redeemed.clientId, redeemed.secret);

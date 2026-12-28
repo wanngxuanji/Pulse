@@ -1,10 +1,13 @@
+import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { PulseError } from "@pulse/protocol";
+import { createPairingBundle } from "@pulse/security";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ExecFileFn } from "../src/cep-deploy.js";
 import { runDoctor } from "../src/commands/doctor.js";
+import { runPair } from "../src/commands/pair.js";
 import { runSetup } from "../src/commands/setup.js";
 import { resolveDefaultRepoRoot } from "../src/paths.js";
 
@@ -252,10 +255,59 @@ describe("macOS CEP deploy, debug mode, and doctor parity", () => {
     const csxsCheck = report.checks.find((c) => c.id === "csxs-debug-mode");
     expect(csxsCheck?.status).toBe("warn");
     expect(csxsCheck?.message).toContain("com.adobe.CSXS.12");
+    expect(csxsCheck?.hint).toContain("defaults write com.adobe.CSXS.12 PlayerDebugMode 1");
+    expect(csxsCheck?.hint).not.toContain("com.adobe.CSXS.11");
 
     const ffmpegCheck = report.checks.find((c) => c.id === "ffmpeg");
     expect(ffmpegCheck?.status).toBe("fail");
     expect(ffmpegCheck?.hint).toContain("brew install ffmpeg");
+
+    // When both CSXS.11 and CSXS.12 are unset, the hint lists defaults write for both domains
+    const bothMissingReport = await runDoctor({
+      projectDir,
+      homeDir: fakeHomeDir,
+      platform: "darwin",
+      nodeVersion: "22.15.0",
+      execFileImpl: async (file) => {
+        if (file === "ffmpeg" || file === "ffprobe") {
+          return { stdout: `${file} version 7.1\n`, stderr: "" };
+        }
+        throw new Error("not found");
+      },
+    });
+    const bothCsxsCheck = bothMissingReport.checks.find((c) => c.id === "csxs-debug-mode");
+    expect(bothCsxsCheck?.status).toBe("warn");
+    expect(bothCsxsCheck?.hint).toContain("defaults write com.adobe.CSXS.11 PlayerDebugMode 1");
+    expect(bothCsxsCheck?.hint).toContain("defaults write com.adobe.CSXS.12 PlayerDebugMode 1");
+  });
+
+  it("runPair on unsupported platform (linux) fails fast with ERR_DEPENDENCY_MISSING without leaking secret material", async () => {
+    const rawSecret = randomBytes(32);
+    const bundle = await createPairingBundle({
+      app: "premiere",
+      clientId: "linux-test-client",
+      secret: rawSecret,
+    });
+
+    let caught: unknown;
+    try {
+      await runPair({
+        pairingKey: bundle.pairingKey,
+        pin: bundle.pin,
+        platform: "linux",
+      });
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(PulseError);
+    expect((caught as PulseError).code).toBe("ERR_DEPENDENCY_MISSING");
+    const serialized = `${(caught as Error).message}\n${JSON.stringify((caught as PulseError).details ?? {})}`;
+    expect(serialized).not.toContain(rawSecret.toString("hex"));
+    expect(serialized).not.toContain(rawSecret.toString("base64"));
+    expect(serialized).not.toContain(rawSecret.toString("base64url"));
+    expect(serialized).not.toContain(bundle.pairingKey);
+    expect(serialized).not.toContain(bundle.pin);
   });
 
   it("runDoctor on linux degrades gracefully to warn for paired-clients when no native keystore exists", async () => {

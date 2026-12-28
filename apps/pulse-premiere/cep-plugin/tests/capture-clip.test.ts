@@ -1207,4 +1207,138 @@ describe("PremiereCepHostAdapter premiere_capture_clip", () => {
     expect(okVm.getInPoint()).toBe(2.5);
     expect(okVm.getOutPoint()).toBe(14.0);
   });
+
+  it("preserves a pre-existing file at custom outputPath when invokeHost rejects pre-invocation with ERR_INVALID_PARAMS or host-busy error", async () => {
+    const tempDir = await makeTempDir("pulse-clip-preinvoke-tmp-");
+    const previewDir = await makeTempDir("pulse-clip-preinvoke-previews-");
+    const presetPath = path.join(tempDir, "h264-preview.epr");
+    await fs.writeFile(presetPath, "<preset/>", "utf8");
+
+    const existingCustomOutput = path.join(tempDir, "existing-user-export.mp4");
+    const originalBytes = Buffer.from("existing-user-export-must-survive-byte-for-byte");
+    await fs.writeFile(existingCustomOutput, originalBytes);
+
+    // Case 1: Host rejects pre-invocation with ERR_INVALID_PARAMS (before exportAsMediaDirect runs)
+    const invalidParamsAdapter = new PremiereCepHostAdapter({
+      evalScript: async (script) => {
+        const marker = "__pulsePremiereDispatch(";
+        const idx = script.lastIndexOf(marker);
+        const literal = script.slice(idx + marker.length, script.lastIndexOf(");})()"));
+        const payload = JSON.parse(JSON.parse(literal) as string) as {
+          method: string;
+          params: Record<string, unknown>;
+        };
+        if (payload.method === PREMIERE_METHODS.CAPTURE_CLIP) {
+          return JSON.stringify({
+            ok: false,
+            error: {
+              code: "ERR_INVALID_PARAMS",
+              message: "Invalid capture time range before exportAsMediaDirect",
+            },
+          });
+        }
+        if (payload.method === PREMIERE_METHODS.CAPTURE_FRAME) {
+          const stem = String(payload.params.outputStem);
+          const t = Number(payload.params.timeSec ?? 0);
+          await fs.writeFile(`${stem}.png`, createSolidRgbaPng(16, 9, [70, 120, 200, 255]));
+          return JSON.stringify({
+            ok: true,
+            data: {
+              outputPath: `${stem}.png`,
+              width: 1920,
+              height: 1080,
+              timeSec: t,
+              timecode: "00:00:01:00",
+              sequenceName: "Main Edit",
+            },
+          });
+        }
+        throw new Error(`Unexpected method: ${payload.method}`);
+      },
+      hostJsxPath: hostBundlePath,
+      hostHash: "a".repeat(64),
+      tempDir,
+      previewDir,
+      defaultPreviewPresetPath: presetPath,
+      captureClipTimeoutMs: 5_000,
+      captureTimeoutMs: 5_000,
+    });
+
+    const fallbackRes = PremiereCaptureClipResultSchema.parse(
+      await invalidParamsAdapter.execute(
+        PREMIERE_METHODS.CAPTURE_CLIP,
+        {
+          startSec: 1,
+          endSec: 3,
+          outputPath: existingCustomOutput,
+          filmstripCount: 2,
+          allowFilmstripFallback: true,
+        },
+        readCtx,
+      ),
+    );
+    expect(fallbackRes.mode).toBe("filmstrip_fallback");
+    expect(fallbackRes.clipPath).toBeNull();
+    expect(await fs.readFile(existingCustomOutput)).toEqual(originalBytes);
+
+    // Case 2: Host rejects pre-invocation because evalScriptBusy is true
+    let releaseBusyCall!: (value: string) => void;
+    const busyEvalScript = vi.fn(
+      () =>
+        new Promise<string>((resolve) => {
+          releaseBusyCall = resolve;
+        }),
+    );
+
+    const busyAdapter = new PremiereCepHostAdapter({
+      evalScript: busyEvalScript,
+      hostJsxPath: hostBundlePath,
+      hostHash: "a".repeat(64),
+      tempDir,
+      previewDir,
+      defaultPreviewPresetPath: presetPath,
+      captureClipTimeoutMs: 5_000,
+      captureTimeoutMs: 5_000,
+    });
+
+    const inFlightHealthCheck = busyAdapter.execute(PREMIERE_METHODS.HEALTH_CHECK, {}, readCtx);
+    await vi.waitFor(() => {
+      expect(busyEvalScript).toHaveBeenCalledTimes(1);
+    });
+
+    try {
+      await expect(
+        busyAdapter.execute(
+          PREMIERE_METHODS.CAPTURE_CLIP,
+          {
+            startSec: 1,
+            endSec: 3,
+            outputPath: existingCustomOutput,
+            allowFilmstripFallback: false,
+          },
+          readCtx,
+        ),
+      ).rejects.toMatchObject({
+        code: "ERR_HOST_EXECUTION",
+        message: expect.stringContaining("busy"),
+      });
+
+      expect(await fs.readFile(existingCustomOutput)).toEqual(originalBytes);
+    } finally {
+      releaseBusyCall(
+        JSON.stringify({
+          ok: true,
+          data: {
+            ok: true,
+            appVersion: "25.1.0",
+            qeEnabled: true,
+            hasActiveProject: true,
+            activeSequenceName: "Main Edit",
+            activeSequenceId: "seq-1",
+          },
+        }),
+      );
+      await inFlightHealthCheck;
+    }
+  });
 });

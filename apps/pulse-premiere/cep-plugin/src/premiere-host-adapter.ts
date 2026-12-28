@@ -90,6 +90,8 @@ const DEFAULT_EVAL_TIMEOUT_MS = 15_000;
 const DEFAULT_BATCH_EVAL_TIMEOUT_MS = 75_000;
 const DEFAULT_CAPTURE_TIMEOUT_MS = 30_000;
 const DEFAULT_CAPTURE_CLIP_TIMEOUT_MS = 90_000;
+const HOST_BUSY_ERROR_MESSAGE =
+  "Premiere Pro ExtendScript host is busy awaiting a previous evalScript callback";
 const MAX_PREVIEW_FILES = 20;
 const MAX_PRESET_SCAN_DEPTH = 4;
 const CAPTURE_POLL_INTERVAL_MS = 25;
@@ -1140,10 +1142,20 @@ export class PremiereCepHostAdapter implements HostAdapter {
     }
 
     const warnings: string[] = [];
+    const hasCustomOutputPath = Boolean(params.outputPath);
     const targetOutputPath = params.outputPath
       ? path.resolve(params.outputPath)
       : path.join(this.previewDir, `pulse_clip_${Date.now()}_${randomUUID().slice(0, 8)}.mp4`);
     await fs.mkdir(path.dirname(targetOutputPath), { recursive: true });
+    let preExistingCustomOutput = false;
+    if (hasCustomOutputPath) {
+      try {
+        await fs.stat(targetOutputPath);
+        preExistingCustomOutput = true;
+      } catch {
+        preExistingCustomOutput = false;
+      }
+    }
 
     const presetPath = await this.resolveCaptureClipPresetPath(params.presetPath);
     let knownWindow: { startSec: number; endSec: number } | null = null;
@@ -1261,8 +1273,17 @@ export class PremiereCepHostAdapter implements HostAdapter {
         }
         return validated.data;
       } catch (err) {
-        // Review Focus #1: Always remove any partial/corrupt temp .mp4 on export failure
-        await fs.unlink(targetOutputPath).catch(() => undefined);
+        // Review Focus #1: Always remove any partial/corrupt temp .mp4 on export failure,
+        // but preserve a pre-existing caller-supplied outputPath if invokeHost rejected
+        // before exportAsMediaDirect could run.
+        const isPreInvocationRejection =
+          err instanceof PulseError &&
+          (err.code === "ERR_INVALID_PARAMS" ||
+            err.code === "ERR_DEPENDENCY_MISSING" ||
+            (err.code === "ERR_HOST_EXECUTION" && err.message === HOST_BUSY_ERROR_MESSAGE));
+        if (!(preExistingCustomOutput && isPreInvocationRejection)) {
+          await fs.unlink(targetOutputPath).catch(() => undefined);
+        }
         if (ctx.signal?.aborted) {
           throw err;
         }
@@ -1457,10 +1478,7 @@ export class PremiereCepHostAdapter implements HostAdapter {
 
     // Non-wedging lock: reject immediately while a prior native PlugPlug callback is still pending
     if (this.evalScriptBusy) {
-      throw new PulseError(
-        "ERR_HOST_EXECUTION",
-        "Premiere Pro ExtendScript host is busy awaiting a previous evalScript callback",
-      );
+      throw new PulseError("ERR_HOST_EXECUTION", HOST_BUSY_ERROR_MESSAGE);
     }
 
     const { jsxPath, hash } = await this.getHostBootstrapMeta();
@@ -1469,10 +1487,7 @@ export class PremiereCepHostAdapter implements HostAdapter {
     }
     // Re-check synchronously after async bootstrap load to eliminate TOCTOU race
     if (this.evalScriptBusy) {
-      throw new PulseError(
-        "ERR_HOST_EXECUTION",
-        "Premiere Pro ExtendScript host is busy awaiting a previous evalScript callback",
-      );
+      throw new PulseError("ERR_HOST_EXECUTION", HOST_BUSY_ERROR_MESSAGE);
     }
 
     const payloadJson = JSON.stringify({ method, params });
