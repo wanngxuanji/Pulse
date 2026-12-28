@@ -441,15 +441,23 @@ describe("aerender-runner", () => {
     ]);
   });
 
-  it("cleans up process tree on timeout and rejects with ERR_TIMEOUT", async () => {
+  it("awaits killTreeImpl completion before rejecting on timeout and unlinks partial output", async () => {
     const dir = await makeTempDir();
     const outFile = path.join(dir, "timeout.mp4");
-    const killTreeImpl = vi.fn(async () => {});
+    let killCompleted = false;
+    const killTreeImpl = vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      killCompleted = true;
+    });
 
     const spawnImpl = vi.fn(() =>
       createFakeChildProcess({
         neverClose: true,
         pid: 9988,
+        delayMs: 2,
+        onSpawn: async () => {
+          await fs.writeFile(outFile, Buffer.from("partial-timed-out-mp4"));
+        },
       }),
     );
 
@@ -461,13 +469,57 @@ describe("aerender-runner", () => {
         startFrame: 0,
         endFrame: 10,
         outputPath: outFile,
-        timeoutMs: 40,
+        timeoutMs: 30,
         spawnImpl,
         killTreeImpl,
       }),
     ).rejects.toMatchObject({ code: "ERR_TIMEOUT" });
 
     expect(killTreeImpl).toHaveBeenCalledTimes(1);
+    expect(killCompleted).toBe(true);
+    await expect(fs.access(outFile)).rejects.toThrow();
+  });
+
+  it("throws ERR_TIMEOUT without spawning software fallback retry when timeout budget is exhausted after GPU OOM", async () => {
+    const dir = await makeTempDir();
+    const outFile = path.join(dir, "budget-exhausted.mp4");
+    const realNow = Date.now();
+    let clockMs = realNow;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => clockMs);
+    const spawnImpl = vi.fn(() =>
+      createFakeChildProcess({
+        exitCode: 1,
+        stderr: "aerender ERROR: GPU render failure (code: 19969)",
+        delayMs: 5,
+        onSpawn: () => {
+          // Advance wall clock past the total budget before first attempt exits
+          clockMs = realNow + 5000;
+        },
+      }),
+    );
+
+    try {
+      await expect(
+        runAerenderClip({
+          aerenderPath: "/usr/bin/aerender",
+          projectPath: "/tmp/demo.aep",
+          compName: "Main",
+          startFrame: 0,
+          endFrame: 10,
+          outputPath: outFile,
+          preferSoftwareFallback: true,
+          timeoutMs: 1000,
+          spawnImpl,
+        }),
+      ).rejects.toMatchObject({
+        code: "ERR_TIMEOUT",
+        message: expect.stringContaining("before software fallback retry"),
+      });
+    } finally {
+      nowSpy.mockRestore();
+    }
+
+    expect(spawnImpl).toHaveBeenCalledTimes(1);
   });
 
   it("caps captured stdout/stderr at maxOutputBytes and skips retry when preferSoftwareFallback is false", async () => {
@@ -910,5 +962,92 @@ describe("AeCepHostAdapter ae.get_live_context & ae.capture_clip", () => {
     const remaining = (await fs.readdir(previewDir)).filter((n) => n.endsWith(".mp4"));
     expect(remaining).toHaveLength(20);
     expect(remaining).toContain(path.basename(String(res.clipPath)));
+  });
+
+  it("preserves a pre-existing file at custom outputPath when projectPath is null or aerender is missing", async () => {
+    const dir = await makeTempDir();
+    const existingPath = path.join(dir, "existing-user-video.mp4");
+    const originalBytes = Buffer.from("important-existing-user-video-bytes");
+    await fs.writeFile(existingPath, originalBytes);
+
+    let currentProjectPath: string | null = null;
+    const evalScript = vi.fn(async (script: string) => {
+      const { method, params } = parseAeDispatchScript(script);
+      if (method === AE_METHODS.GET_LIVE_CONTEXT) {
+        return JSON.stringify({
+          ok: true,
+          data: {
+            hasActiveComp: true,
+            comp: {
+              id: 11,
+              name: "Safe Comp",
+              width: 1920,
+              height: 1080,
+              frameRate: 30,
+              duration: 5,
+              numLayers: 1,
+            },
+            projectPath: currentProjectPath,
+            playheadSec: 0,
+            timecode: "00:00:00:00",
+            workAreaStartSec: 0,
+            workAreaDurationSec: 5,
+            selectedLayers: [],
+          },
+        });
+      }
+      if (method === AE_METHODS.CAPTURE_FRAME) {
+        await fs.writeFile(String(params.outputPath), SAMPLE_PNG);
+        return JSON.stringify({
+          ok: true,
+          data: {
+            width: 8,
+            height: 6,
+            time: typeof params.time === "number" ? params.time : 0,
+            compName: "Safe Comp",
+          },
+        });
+      }
+      throw new Error(`Unexpected method ${method}`);
+    });
+
+    const adapter = new AeCepHostAdapter({
+      evalScript,
+      tempDir: dir,
+      findAerenderImpl: async () => null,
+    });
+
+    // Case 1: unsaved project (projectPath === null)
+    const unsavedRes = await adapter.execute<Record<string, unknown>, Record<string, unknown>>(
+      AE_METHODS.CAPTURE_CLIP,
+      {
+        startSec: 0,
+        endSec: 2,
+        outputPath: existingPath,
+        filmstripCount: 2,
+        allowFilmstripFallback: true,
+      },
+      readCtx,
+    );
+    expect(unsavedRes.mode).toBe("filmstrip_fallback");
+    expect(unsavedRes.clipPath).toBeNull();
+    expect(await fs.readFile(existingPath)).toEqual(originalBytes);
+
+    // Case 2: saved project but aerender binary missing
+    currentProjectPath = "D:\\Projects\\Safe.aep";
+    const missingBinRes = await adapter.execute<Record<string, unknown>, Record<string, unknown>>(
+      AE_METHODS.CAPTURE_CLIP,
+      {
+        startSec: 0,
+        endSec: 2,
+        outputPath: existingPath,
+        filmstripCount: 2,
+        allowFilmstripFallback: true,
+      },
+      readCtx,
+    );
+    expect(missingBinRes.mode).toBe("filmstrip_fallback");
+    expect(missingBinRes.clipPath).toBeNull();
+    expect(await fs.readFile(existingPath)).toEqual(originalBytes);
   });
 });

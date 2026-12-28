@@ -285,8 +285,11 @@ function runViaSpawn(
       if (settled) return;
       settled = true;
       cleanup();
-      void Promise.resolve(killTreeFn(child, platform)).catch(() => undefined);
-      reject(err);
+      void Promise.resolve(killTreeFn(child, platform))
+        .catch(() => undefined)
+        .finally(() => {
+          reject(err);
+        });
     };
 
     const onAbort = (): void => {
@@ -436,8 +439,26 @@ export async function runAerenderClip(options: AerenderClipOptions): Promise<Aer
     );
   };
 
+  if (options.signal?.aborted) {
+    throw new PulseError("ERR_TIMEOUT", "aerender execution aborted before spawn");
+  }
+
+  const runAttemptWithCleanup = async (
+    args: readonly string[],
+    attemptTimeoutMs: number,
+  ): Promise<SingleRunOutcome> => {
+    try {
+      return await executeAttempt(args, attemptTimeoutMs);
+    } catch (err) {
+      if (!(err instanceof PulseError && err.code === "ERR_DEPENDENCY_MISSING")) {
+        await fs.unlink(options.outputPath).catch(() => undefined);
+      }
+      throw err;
+    }
+  };
+
   const deadlineMs = Date.now() + timeoutMs;
-  const first = await executeAttempt(baseArgs, timeoutMs);
+  const first = await runAttemptWithCleanup(baseArgs, timeoutMs);
 
   if (first.exitCode === 0) {
     return {
@@ -454,11 +475,22 @@ export async function runAerenderClip(options: AerenderClipOptions): Promise<Aer
   await fs.unlink(options.outputPath).catch(() => undefined);
 
   if (preferSoftwareFallback && isGpuOomError(first.exitCode, first.stdout, first.stderr)) {
-    const remainingMs = Math.max(1, deadlineMs - Date.now());
+    const remainingMs = deadlineMs - Date.now();
+    if (remainingMs <= 0) {
+      throw new PulseError(
+        "ERR_TIMEOUT",
+        `aerender timed out after ${timeoutMs}ms before software fallback retry`,
+        {
+          binary: options.aerenderPath,
+          timeoutMs,
+          usedSoftwareFallback: false,
+        },
+      );
+    }
     const warnings = [
       `aerender encountered a GPU/MFR render error (${buildErrorMessage(first, "aerender")}); retried with software fallback (-mfr OFF)`,
     ];
-    const retry = await executeAttempt([...baseArgs, "-mfr", "OFF"], remainingMs);
+    const retry = await runAttemptWithCleanup([...baseArgs, "-mfr", "OFF"], remainingMs);
     if (retry.exitCode === 0) {
       return {
         outputPath: options.outputPath,

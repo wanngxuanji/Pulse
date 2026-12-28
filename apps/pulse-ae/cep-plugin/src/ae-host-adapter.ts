@@ -1099,8 +1099,6 @@ export class AeCepHostAdapter implements HostAdapter {
       }
     }
 
-    await fs.unlink(targetOutputPath).catch(() => undefined);
-
     if (!params.allowFilmstripFallback) {
       throw new PulseError(
         "ERR_HOST_EXECUTION",
