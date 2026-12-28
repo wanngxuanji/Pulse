@@ -329,6 +329,7 @@ export class AePanelRuntime {
         !this.running ||
         this.locked ||
         this.activeLiveContextToken !== null ||
+        this.snapshot.pendingApproval !== null ||
         epoch !== this.lifecycleEpoch
       ) {
         return;
@@ -369,16 +370,21 @@ export class AePanelRuntime {
     }
 
     try {
-      const result = await this.adapter.execute<Record<string, never>, AeGetLiveContextResult>(
-        AE_METHODS.GET_LIVE_CONTEXT,
-        {},
-        {
-          requestId: `live-context-${this.now()}`,
-          clientId: "panel-ui",
-          tier: "read",
-        },
-      );
-      if (epoch !== this.lifecycleEpoch || !this.running || this.locked) {
+      const result = await this.runOnHost(async () => {
+        if (epoch !== this.lifecycleEpoch || !this.running || this.locked) {
+          return null;
+        }
+        return this.adapter.execute<Record<string, never>, AeGetLiveContextResult>(
+          AE_METHODS.GET_LIVE_CONTEXT,
+          {},
+          {
+            requestId: `live-context-${this.now()}-${token}`,
+            clientId: "panel-ui",
+            tier: "read",
+          },
+        );
+      });
+      if (result === null || epoch !== this.lifecycleEpoch || !this.running || this.locked) {
         return this.snapshot.liveContext;
       }
       const summary = toAeLiveContextSummary(result, this.now());

@@ -1283,6 +1283,143 @@ describe("PremierePanelRuntime", () => {
     expect(runtime.getSnapshot().lastKnownUndoStackIndex).toBe(14);
     expect(runtime.getSnapshot().actionLogs).toHaveLength(0);
   });
+
+  it("serializes refreshLiveContext() and post-mutation refreshes strictly through PulsePanelServer FIFO queue (maxActive === 1, zero poll logs)", async () => {
+    const discoveryFilePath = await makeDiscoveryPath();
+    const secretStore = new MemorySecretStore();
+
+    let activeCount = 0;
+    let maxActive = 0;
+    let liveContextCalls = 0;
+    let releaseFirstRpc!: () => void;
+    const firstRpcBlocked = new Promise<void>((resolve) => {
+      releaseFirstRpc = resolve;
+    });
+    let firstRpcEntered!: () => void;
+    const firstRpcStarted = new Promise<void>((resolve) => {
+      firstRpcEntered = resolve;
+    });
+
+    const adapter = createMockAdapter({
+      onExecute: async (method, params) => {
+        activeCount += 1;
+        maxActive = Math.max(maxActive, activeCount);
+        try {
+          if (method === PREMIERE_METHODS.CREATE_SEQUENCE) {
+            const name = (params as { name?: string }).name ?? "Seq";
+            if (name === "FirstRpc") {
+              firstRpcEntered();
+              await firstRpcBlocked;
+            } else {
+              await new Promise((resolve) => setTimeout(resolve, 15));
+            }
+            return {
+              sequence: {
+                sequenceId: `seq-${name}`,
+                name,
+                width: 1920,
+                height: 1080,
+                frameRate: 30,
+                timebaseTicks: "8467200000",
+                durationSec: 10,
+                videoTrackCount: 1,
+                audioTrackCount: 1,
+              },
+              mode: "clone",
+            };
+          }
+          if (method === PREMIERE_METHODS.GET_LIVE_CONTEXT) {
+            liveContextCalls += 1;
+            await new Promise((resolve) => setTimeout(resolve, 15));
+            return {
+              hasActiveSequence: true,
+              sequence: {
+                sequenceId: "seq-live",
+                name: `Live #${liveContextCalls}`,
+                width: 1920,
+                height: 1080,
+                frameRate: 30,
+                timebaseTicks: "8467200000",
+                durationSec: 10,
+                videoTrackCount: 1,
+                audioTrackCount: 1,
+              },
+              playheadSec: liveContextCalls,
+              playheadTicks: String(liveContextCalls * 254016000000),
+              timecode: `00:00:0${liveContextCalls}:00`,
+              selectedVideoClips: [],
+              selectedAudioClips: [],
+            };
+          }
+          throw new PulseError("ERR_INVALID_PARAMS", `Unhandled method: ${method}`);
+        } finally {
+          activeCount -= 1;
+        }
+      },
+    });
+
+    const runtime = new PremierePanelRuntime({
+      adapter,
+      secretStore,
+      port: 0,
+      discoveryFilePath,
+      liveContextPollMs: 30,
+    });
+    runtimes.push(runtime);
+    const { port } = await runtime.start();
+    await runtime.startPairing("claude-code");
+
+    const client = new PulseAgentClient({
+      app: "premiere",
+      clientId: "claude-code",
+      secretStore,
+      port,
+    });
+    clients.push(client);
+    await client.connect();
+
+    // Launch an in-flight mutating RPC, trigger manual refresh + background ticks while it is active
+    const rpc1 = client.request(
+      PREMIERE_METHODS.CREATE_SEQUENCE,
+      { name: "FirstRpc", mode: "clone" },
+      { tier: "mutate" },
+    );
+    try {
+      await firstRpcStarted;
+      const callsBeforeFirstRpc = liveContextCalls;
+
+      const manualRefresh = runtime.refreshLiveContext();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      // Poll must wait in FIFO queue while FirstRpc holds the host
+      expect(liveContextCalls).toBe(callsBeforeFirstRpc);
+
+      // Queue a second back-to-back mutating RPC before releasing FirstRpc
+      const rpc2 = client.request(
+        PREMIERE_METHODS.CREATE_SEQUENCE,
+        { name: "SecondRpc", mode: "clone" },
+        { tier: "mutate" },
+      );
+      releaseFirstRpc();
+
+      await Promise.all([rpc1, manualRefresh, rpc2]);
+      await waitFor(() => liveContextCalls >= callsBeforeFirstRpc + 2);
+      await runtime.stop();
+
+      expect(maxActive).toBe(1);
+      expect(liveContextCalls).toBeGreaterThanOrEqual(callsBeforeFirstRpc + 2);
+      expect(
+        runtime
+          .getSnapshot()
+          .actionLogs.every((entry) => entry.method !== PREMIERE_METHODS.GET_LIVE_CONTEXT),
+      ).toBe(true);
+      expect(runtime.getSnapshot().actionLogs.map((entry) => entry.method)).toEqual([
+        PREMIERE_METHODS.CREATE_SEQUENCE,
+        PREMIERE_METHODS.CREATE_SEQUENCE,
+      ]);
+    } finally {
+      releaseFirstRpc();
+    }
+  });
 });
 
 describe("CEP 12 Premiere Pro build bundle", () => {

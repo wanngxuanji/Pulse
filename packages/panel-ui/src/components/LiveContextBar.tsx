@@ -20,7 +20,7 @@ function formatTargetLabel(
 }
 
 function formatSelectionSummary(app: PulseAppId, context: LiveContextSummary | null): string {
-  if (!context || context.selectionCount <= 0) {
+  if (!context || !context.hasActiveTarget || context.selectionCount <= 0) {
     return app === "premiere" ? "No clip selected" : "No layer selected";
   }
 

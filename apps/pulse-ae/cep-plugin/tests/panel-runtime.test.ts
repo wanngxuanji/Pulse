@@ -997,10 +997,12 @@ describe("AePanelRuntime", () => {
     const stalePollPromise = runtime.refreshLiveContext();
     await waitFor(() => releaseStalePoll !== null);
     await runtime.stop();
-    const { port } = await runtime.start();
+    const restartPromise = runtime.start();
 
+    // Resolving stale poll (which holds FIFO queue until done) must NOT overwrite snapshot
     releaseStalePoll!();
     await stalePollPromise;
+    const { port } = await restartPromise;
     expect(runtime.getSnapshot().liveContext).toBeNull();
 
     pollPhase = "post-mutation";
@@ -1020,6 +1022,137 @@ describe("AePanelRuntime", () => {
     expect(runtime.getSnapshot().liveContext?.timecode).toBe("00:00:01:15");
     expect(runtime.getSnapshot().liveContext?.selectionLabels).toEqual(["Title"]);
     expect(runtime.getSnapshot().actionLogs.map((e) => e.method)).toEqual([AE_METHODS.CREATE_COMP]);
+  });
+
+  it("serializes refreshLiveContext() and post-mutation refreshes strictly through PulsePanelServer FIFO queue (maxActive === 1, zero poll logs)", async () => {
+    const discoveryFilePath = await makeDiscoveryPath();
+    const secretStore = new MemorySecretStore();
+
+    let activeCount = 0;
+    let maxActive = 0;
+    let liveContextCalls = 0;
+    let releaseFirstRpc!: () => void;
+    const firstRpcBlocked = new Promise<void>((resolve) => {
+      releaseFirstRpc = resolve;
+    });
+    let firstRpcEntered!: () => void;
+    const firstRpcStarted = new Promise<void>((resolve) => {
+      firstRpcEntered = resolve;
+    });
+
+    const adapter = createMockAdapter({
+      onExecute: async (method, params) => {
+        activeCount += 1;
+        maxActive = Math.max(maxActive, activeCount);
+        try {
+          if (method === AE_METHODS.LIST_EFFECTS) {
+            return { effects: INITIAL_EFFECTS, totalCount: INITIAL_EFFECTS.length };
+          }
+          if (method === AE_METHODS.CREATE_COMP) {
+            const name = (params as { name?: string }).name ?? "Comp";
+            if (name === "FirstRpc") {
+              firstRpcEntered();
+              await firstRpcBlocked;
+            } else {
+              await new Promise((resolve) => setTimeout(resolve, 15));
+            }
+            return {
+              comp: {
+                id: 31,
+                name,
+                width: 1920,
+                height: 1080,
+                frameRate: 30,
+                duration: 10,
+                numLayers: 0,
+              },
+            };
+          }
+          if (method === AE_METHODS.GET_LIVE_CONTEXT) {
+            liveContextCalls += 1;
+            await new Promise((resolve) => setTimeout(resolve, 15));
+            return {
+              hasActiveComp: true,
+              comp: {
+                id: 31,
+                name: `Live Comp #${liveContextCalls}`,
+                width: 1920,
+                height: 1080,
+                frameRate: 30,
+                duration: 10,
+                numLayers: 1,
+              },
+              playheadSec: liveContextCalls,
+              timecode: `00:00:0${liveContextCalls}:00`,
+              workAreaStartSec: 0,
+              workAreaDurationSec: 10,
+              selectedLayers: [],
+            };
+          }
+          throw new PulseError("ERR_INVALID_PARAMS", `Unhandled method: ${method}`);
+        } finally {
+          activeCount -= 1;
+        }
+      },
+    });
+
+    const runtime = new AePanelRuntime({
+      adapter,
+      secretStore,
+      port: 0,
+      discoveryFilePath,
+      liveContextPollMs: 30,
+    });
+    runtimes.push(runtime);
+    const { port } = await runtime.start();
+    await runtime.startPairing("claude-code");
+
+    const client = new PulseAgentClient({
+      app: "after-effects",
+      clientId: "claude-code",
+      secretStore,
+      port,
+    });
+    clients.push(client);
+    await client.connect();
+
+    // Launch an in-flight mutating RPC, trigger manual refresh + background ticks while it is active
+    const rpc1 = client.request(AE_METHODS.CREATE_COMP, { name: "FirstRpc" }, { tier: "mutate" });
+    try {
+      await firstRpcStarted;
+      const callsBeforeFirstRpc = liveContextCalls;
+
+      const manualRefresh = runtime.refreshLiveContext();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      // Poll must wait in FIFO queue while FirstRpc holds the host
+      expect(liveContextCalls).toBe(callsBeforeFirstRpc);
+
+      // Queue a second back-to-back mutating RPC before releasing FirstRpc
+      const rpc2 = client.request(
+        AE_METHODS.CREATE_COMP,
+        { name: "SecondRpc" },
+        { tier: "mutate" },
+      );
+      releaseFirstRpc();
+
+      await Promise.all([rpc1, manualRefresh, rpc2]);
+      await waitFor(() => liveContextCalls >= callsBeforeFirstRpc + 2);
+      await runtime.stop();
+
+      expect(maxActive).toBe(1);
+      expect(liveContextCalls).toBeGreaterThanOrEqual(callsBeforeFirstRpc + 2);
+      expect(
+        runtime
+          .getSnapshot()
+          .actionLogs.every((entry) => entry.method !== AE_METHODS.GET_LIVE_CONTEXT),
+      ).toBe(true);
+      expect(runtime.getSnapshot().actionLogs.map((entry) => entry.method)).toEqual([
+        AE_METHODS.CREATE_COMP,
+        AE_METHODS.CREATE_COMP,
+      ]);
+    } finally {
+      releaseFirstRpc();
+    }
   });
 });
 

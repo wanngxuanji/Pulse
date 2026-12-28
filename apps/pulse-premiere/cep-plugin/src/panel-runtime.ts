@@ -421,6 +421,7 @@ export class PremierePanelRuntime {
         !this.running ||
         this.locked ||
         this.activeLiveContextToken !== null ||
+        this.snapshot.pendingApproval !== null ||
         epoch !== this.lifecycleEpoch
       ) {
         return;
@@ -461,19 +462,21 @@ export class PremierePanelRuntime {
     }
 
     try {
-      const result = await this.adapter.execute<
-        { includeEffects: boolean },
-        PremiereGetLiveContextResult
-      >(
-        PREMIERE_METHODS.GET_LIVE_CONTEXT,
-        { includeEffects: false },
-        {
-          requestId: `live-context-${this.now()}`,
-          clientId: "panel-ui",
-          tier: "read",
-        },
-      );
-      if (epoch !== this.lifecycleEpoch || !this.running || this.locked) {
+      const result = await this.runOnHost(async () => {
+        if (epoch !== this.lifecycleEpoch || !this.running || this.locked) {
+          return null;
+        }
+        return this.adapter.execute<{ includeEffects: boolean }, PremiereGetLiveContextResult>(
+          PREMIERE_METHODS.GET_LIVE_CONTEXT,
+          { includeEffects: false },
+          {
+            requestId: `live-context-${this.now()}-${token}`,
+            clientId: "panel-ui",
+            tier: "read",
+          },
+        );
+      });
+      if (result === null || epoch !== this.lifecycleEpoch || !this.running || this.locked) {
         return this.snapshot.liveContext;
       }
       this.observeUndoStackIndex(result);

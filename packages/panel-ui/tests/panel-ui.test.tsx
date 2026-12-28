@@ -837,8 +837,8 @@ describe("LiveContextBar", () => {
           targetName: null,
           timecode: null,
           playheadSec: null,
-          selectionCount: 0,
-          selectionLabels: [],
+          selectionCount: 2,
+          selectionLabels: ["Stale Layer"],
           updatedAt: 1_735_300_055_000,
         }}
       />,
