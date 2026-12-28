@@ -71,7 +71,7 @@ describe("PulsePanelServer Confirm Mode and destructive gate", () => {
     allowDestructive?: boolean;
     approvalTimeoutMs?: number;
     approvalGate?: (request: ApprovalRequest) => Promise<ApprovalDecision>;
-    resolveMethodTier?: (method: string) => "read" | "mutate" | "destructive";
+    resolveMethodTier?: (method: string, params?: unknown) => "read" | "mutate" | "destructive";
     initialNow?: number;
   }): Promise<TestHarness> {
     let clock = opts?.initialNow ?? 1_700_000_000_000;
@@ -682,6 +682,59 @@ describe("PulsePanelServer Confirm Mode and destructive gate", () => {
       "ERR_PERMISSION_DENIED",
     );
     expect(logs[logs.length - 1]?.tier).toBe("destructive");
+  });
+
+  it("passes RPC params to resolveMethodTier(method, params) so parameterized methods resolve read vs destructive at the server gate", async () => {
+    let gateCalls = 0;
+    const seenResolverArgs: Array<{ method: string; params: unknown }> = [];
+    const h = await setupHarness({
+      confirmMutations: true,
+      allowDestructive: false,
+      approvalGate: async () => {
+        gateCalls += 1;
+        return "reject";
+      },
+      resolveMethodTier: (method, params) => {
+        seenResolverArgs.push({ method, params });
+        const action =
+          typeof params === "object" && params !== null && "action" in params
+            ? (params as { action?: unknown }).action
+            : undefined;
+        if (method === "premiere.manage_items") {
+          if (action === "list") return "read";
+          if (action === "delete") return "destructive";
+          return "mutate";
+        }
+        return "read";
+      },
+    });
+
+    // Parameterized read action bypasses Confirm Mode without triggering approvalGate.
+    const listRes = await h.client.request(
+      "premiere.manage_items",
+      { action: "list" },
+      { tier: "read" },
+    );
+    expect(listRes).toEqual({ method: "premiere.manage_items", params: { action: "list" } });
+    expect(gateCalls).toBe(0);
+    expect(h.executedMethods).toEqual(["premiere.manage_items"]);
+    expect(h.logs[h.logs.length - 1]?.tier).toBe("read");
+    expect(h.logs[h.logs.length - 1]?.status).toBe("success");
+
+    // Parameterized destructive action with spoofed tier: "read" is escalated and blocked at server gate.
+    await expectPulseError(
+      () => h.client.request("premiere.manage_items", { action: "delete" }, { tier: "read" }),
+      "ERR_PERMISSION_DENIED",
+    );
+    expect(gateCalls).toBe(0);
+    expect(h.executedMethods).toEqual(["premiere.manage_items"]);
+    expect(h.logs[h.logs.length - 1]?.tier).toBe("destructive");
+    expect(h.logs[h.logs.length - 1]?.status).toBe("blocked");
+    expect(h.logs[h.logs.length - 1]?.errorCode).toBe("ERR_PERMISSION_DENIED");
+    expect(seenResolverArgs).toEqual([
+      { method: "premiere.manage_items", params: { action: "list" } },
+      { method: "premiere.manage_items", params: { action: "delete" } },
+    ]);
   });
 
   it("closes socket on mutate timeout so server cancels pending approval and never executes stale mutation, while read timeout keeps socket open", async () => {

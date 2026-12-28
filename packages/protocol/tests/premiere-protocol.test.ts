@@ -1,0 +1,656 @@
+import { describe, expect, it } from "vitest";
+import {
+  PREMIERE_METHODS,
+  PremiereApplyEffectOrTransitionParamsSchema,
+  PremiereApplyEffectOrTransitionResultSchema,
+  PremiereCaptureFrameParamsSchema,
+  PremiereCaptureFrameResultSchema,
+  PremiereCheckpointSequenceParamsSchema,
+  PremiereCheckpointSequenceResultSchema,
+  PremiereCreateCaptionTrackParamsSchema,
+  PremiereCreateCaptionTrackResultSchema,
+  PremiereCreateSequenceParamsSchema,
+  PremiereCreateSequenceResultSchema,
+  PremiereEditClipsParamsSchema,
+  PremiereEditClipsResultSchema,
+  PremiereExportSequenceParamsSchema,
+  PremiereExportSequenceResultSchema,
+  PremiereGetProjectStateParamsSchema,
+  PremiereGetProjectStateResultSchema,
+  PremiereGetTimelineStateParamsSchema,
+  PremiereGetTimelineStateResultSchema,
+  PremiereHealthCheckParamsSchema,
+  PremiereHealthCheckResultSchema,
+  PremiereImportMediaParamsSchema,
+  PremiereImportMediaResultSchema,
+  PremiereManageMarkersParamsSchema,
+  PremiereManageMarkersResultSchema,
+  PremiereManageTracksParamsSchema,
+  PremiereManageTracksResultSchema,
+  PremierePlaceClipsParamsSchema,
+  PremierePlaceClipsResultSchema,
+  PremiereRazorTimelineParamsSchema,
+  PremiereRazorTimelineResultSchema,
+  PremiereSetClipMotionParamsSchema,
+  PremiereSetClipMotionResultSchema,
+} from "../src/index.js";
+
+const SAMPLE_SEQUENCE = {
+  sequenceId: "seq-001",
+  name: "Main Edit",
+  width: 1920,
+  height: 1080,
+  frameRate: 29.97,
+  timebaseTicks: "8475667200",
+  durationSec: 60.0,
+  videoTrackCount: 3,
+  audioTrackCount: 3,
+};
+
+describe("@pulse/protocol Premiere Pro domain schemas", () => {
+  describe("PREMIERE_METHODS", () => {
+    it("exposes all 16 Premiere Pro dot-delimited RPC method constants", () => {
+      expect(Object.keys(PREMIERE_METHODS)).toHaveLength(16);
+      expect(PREMIERE_METHODS).toEqual({
+        HEALTH_CHECK: "premiere.health_check",
+        GET_PROJECT_STATE: "premiere.get_project_state",
+        GET_TIMELINE_STATE: "premiere.get_timeline_state",
+        CHECKPOINT_SEQUENCE: "premiere.checkpoint_sequence",
+        IMPORT_MEDIA: "premiere.import_media",
+        CREATE_SEQUENCE: "premiere.create_sequence",
+        MANAGE_TRACKS: "premiere.manage_tracks",
+        PLACE_CLIPS: "premiere.place_clips",
+        EDIT_CLIPS: "premiere.edit_clips",
+        RAZOR_TIMELINE: "premiere.razor_timeline",
+        SET_CLIP_MOTION: "premiere.set_clip_motion",
+        APPLY_EFFECT_OR_TRANSITION: "premiere.apply_effect_or_transition",
+        MANAGE_MARKERS: "premiere.manage_markers",
+        CREATE_CAPTION_TRACK: "premiere.create_caption_track",
+        CAPTURE_FRAME: "premiere.capture_frame",
+        EXPORT_SEQUENCE: "premiere.export_sequence",
+      });
+    });
+  });
+
+  describe("Inspection & safety schemas", () => {
+    it("validates health_check, get_project_state, and get_timeline_state", () => {
+      expect(PremiereHealthCheckParamsSchema.parse({})).toEqual({});
+      expect(() => PremiereHealthCheckParamsSchema.parse({ unknown: 1 })).toThrow();
+
+      const health = PremiereHealthCheckResultSchema.parse({
+        ok: true,
+        appVersion: "25.0.0",
+        qeEnabled: true,
+        hasActiveProject: true,
+        activeSequenceName: "Main Edit",
+        activeSequenceId: "seq-001",
+        undoStackIndex: 4,
+      });
+      expect(health.qeEnabled).toBe(true);
+
+      expect(PremiereGetProjectStateParamsSchema.parse({})).toEqual({
+        maxItems: 200,
+        includeBins: true,
+      });
+      const proj = PremiereGetProjectStateResultSchema.parse({
+        projectName: "Launch.prproj",
+        projectPath: "D:/Projects/Launch.prproj",
+        activeSequence: SAMPLE_SEQUENCE,
+        sequences: [SAMPLE_SEQUENCE],
+        items: [
+          {
+            nodeId: "node-1",
+            name: "intro.mp4",
+            type: "clip",
+            mediaPath: "D:/Footage/intro.mp4",
+            binPath: "/Footage",
+          },
+        ],
+        totalItems: 1,
+      });
+      expect(proj.sequences).toHaveLength(1);
+
+      expect(PremiereGetTimelineStateParamsSchema.parse({})).toEqual({
+        includeMarkers: true,
+        includeEffects: true,
+      });
+      const tl = PremiereGetTimelineStateResultSchema.parse({
+        sequence: SAMPLE_SEQUENCE,
+        playheadSec: 5.0,
+        playheadTicks: "1270080000000",
+        videoTracks: [
+          {
+            index: 0,
+            mediaType: "video",
+            name: "V1",
+            muted: false,
+            locked: false,
+            clips: [
+              {
+                clipIndex: 0,
+                name: "intro.mp4",
+                nodeId: "node-1",
+                mediaPath: "D:/Footage/intro.mp4",
+                startSec: 0,
+                endSec: 10,
+                startTicks: "0",
+                endTicks: "2540160000000",
+                inPointSec: 0,
+                outPointSec: 10,
+                disabled: false,
+                effects: ["Motion", "Opacity"],
+              },
+            ],
+          },
+        ],
+        audioTracks: [],
+        markers: [],
+        undoStackIndex: 4,
+      });
+      expect(tl.videoTracks[0]?.clips[0]?.startTicks).toBe("0");
+    });
+
+    it("validates checkpoint_sequence discriminated union and rejects undo without expectedUndoStackIndex", () => {
+      const createParams = PremiereCheckpointSequenceParamsSchema.parse({
+        action: "create",
+        sequenceId: "seq-001",
+        label: "before-cuts",
+      });
+      expect(createParams.action).toBe("create");
+
+      const undoParams = PremiereCheckpointSequenceParamsSchema.parse({
+        action: "undo",
+        expectedUndoStackIndex: 7,
+      });
+      expect(undoParams).toEqual({
+        action: "undo",
+        steps: 1,
+        expectedUndoStackIndex: 7,
+      });
+
+      // Missing expectedUndoStackIndex on undo must fail
+      expect(() =>
+        PremiereCheckpointSequenceParamsSchema.parse({
+          action: "undo",
+          steps: 1,
+        }),
+      ).toThrow();
+
+      expect(() =>
+        PremiereCheckpointSequenceParamsSchema.parse({
+          action: "undo",
+          steps: 0,
+          expectedUndoStackIndex: 7,
+        }),
+      ).toThrow();
+
+      const createRes = PremiereCheckpointSequenceResultSchema.parse({
+        action: "create",
+        sourceSequenceId: "seq-001",
+        checkpointSequenceId: "seq-002",
+        checkpointName: "[checkpoint] Main Edit - before-cuts - 1700000000",
+        videoTrackCount: 3,
+        audioTrackCount: 3,
+        clipCount: 12,
+      });
+      expect(createRes.action).toBe("create");
+
+      const undoRes = PremiereCheckpointSequenceResultSchema.parse({
+        action: "undo",
+        undoneSteps: 1,
+        previousUndoStackIndex: 7,
+        currentUndoStackIndex: 6,
+      });
+      expect(undoRes.action).toBe("undo");
+    });
+  });
+
+  describe("Media & sequence setup schemas", () => {
+    it("validates import_media and rejects .ass/.ssa files case-insensitively with clear error", () => {
+      const valid = PremiereImportMediaParamsSchema.parse({
+        files: ["D:/Footage/a.mp4", "D:/Subtitles/captions.srt"],
+        targetBinPath: "/Imports",
+      });
+      expect(valid.files).toHaveLength(2);
+
+      expect(() => PremiereImportMediaParamsSchema.parse({ files: [] })).toThrow();
+
+      for (const badSub of [
+        "D:/Subtitles/styled.ass",
+        "D:/Subtitles/STYLED.ASS",
+        "D:/Subtitles/legacy.ssa",
+        "D:/Subtitles/Legacy.SsA",
+      ]) {
+        const result = PremiereImportMediaParamsSchema.safeParse({ files: [badSub] });
+        expect(result.success).toBe(false);
+        if (!result.success) {
+          expect(result.error.issues[0]?.message).toMatch(/\.ass\/\.ssa/i);
+        }
+      }
+
+      const res = PremiereImportMediaResultSchema.parse({
+        imported: [
+          {
+            nodeId: "node-2",
+            name: "a.mp4",
+            type: "clip",
+          },
+        ],
+        targetBinPath: "/Imports",
+      });
+      expect(res.warnings).toEqual([]);
+    });
+
+    it("validates create_sequence modes and rejects missing mode-specific fields", () => {
+      expect(
+        PremiereCreateSequenceParamsSchema.parse({
+          name: "From Preset",
+          mode: "preset",
+          presetPath: "D:/Presets/1080p.sqpreset",
+        }).mode,
+      ).toBe("preset");
+
+      expect(
+        PremiereCreateSequenceParamsSchema.parse({
+          name: "From Clips",
+          mode: "from_clips",
+          clipNodeIds: ["node-1"],
+        }).clipNodeIds,
+      ).toEqual(["node-1"]);
+
+      expect(
+        PremiereCreateSequenceParamsSchema.parse({
+          name: "Cloned",
+          mode: "clone",
+          sourceSequenceId: "seq-001",
+          clearContents: true,
+        }).clearContents,
+      ).toBe(true);
+
+      expect(() =>
+        PremiereCreateSequenceParamsSchema.parse({
+          name: "Missing Preset",
+          mode: "preset",
+        }),
+      ).toThrow();
+
+      expect(() =>
+        PremiereCreateSequenceParamsSchema.parse({
+          name: "Missing Clips",
+          mode: "from_clips",
+        }),
+      ).toThrow();
+
+      expect(
+        PremiereCreateSequenceResultSchema.parse({
+          sequence: SAMPLE_SEQUENCE,
+          mode: "clone",
+        }).sequence.sequenceId,
+      ).toBe("seq-001");
+    });
+
+    it("validates manage_tracks actions and refinements", () => {
+      expect(
+        PremiereManageTracksParamsSchema.parse({
+          action: "add",
+          mediaType: "video",
+          count: 2,
+        }).count,
+      ).toBe(2);
+
+      expect(
+        PremiereManageTracksParamsSchema.parse({
+          action: "set_state",
+          mediaType: "audio",
+          trackIndex: 0,
+          muted: true,
+        }).muted,
+      ).toBe(true);
+
+      expect(() =>
+        PremiereManageTracksParamsSchema.parse({
+          action: "delete",
+          mediaType: "video",
+        }),
+      ).toThrow();
+
+      expect(() =>
+        PremiereManageTracksParamsSchema.parse({
+          action: "set_state",
+          mediaType: "audio",
+          trackIndex: 0,
+        }),
+      ).toThrow();
+
+      expect(
+        PremiereManageTracksResultSchema.parse({
+          sequenceId: "seq-001",
+          action: "add",
+          mediaType: "video",
+          previousTrackCount: 3,
+          currentTrackCount: 4,
+          usedQeFallback: false,
+        }).currentTrackCount,
+      ).toBe(4);
+    });
+  });
+
+  describe("Batch timeline editing schemas", () => {
+    it("validates place_clips defaults and rejects empty or oversized (>100) batches", () => {
+      const parsed = PremierePlaceClipsParamsSchema.parse({
+        items: [
+          {
+            projectItemNodeId: "node-1",
+            trackIndex: 0,
+            mediaType: "video",
+            timeSec: 0,
+            sourceInSec: 1,
+            sourceOutSec: 5,
+          },
+        ],
+      });
+      expect(parsed.mode).toBe("overwrite");
+      expect(parsed.items[0]?.linkAudio).toBe(true);
+
+      // Empty batch rejected
+      expect(() => PremierePlaceClipsParamsSchema.parse({ items: [] })).toThrow();
+
+      // Oversized batch (>100) rejected
+      const tooMany = Array.from({ length: 101 }, (_, i) => ({
+        projectItemNodeId: `node-${i}`,
+        trackIndex: 0,
+        mediaType: "video" as const,
+        timeSec: i,
+      }));
+      expect(() => PremierePlaceClipsParamsSchema.parse({ items: tooMany })).toThrow();
+
+      // sourceOutSec <= sourceInSec rejected
+      expect(() =>
+        PremierePlaceClipsParamsSchema.parse({
+          items: [
+            {
+              projectItemNodeId: "node-1",
+              trackIndex: 0,
+              mediaType: "video",
+              timeSec: 0,
+              sourceInSec: 5,
+              sourceOutSec: 5,
+            },
+          ],
+        }),
+      ).toThrow();
+
+      expect(
+        PremierePlaceClipsResultSchema.parse({
+          sequenceId: "seq-001",
+          mode: "overwrite",
+          placed: [
+            {
+              index: 0,
+              projectItemNodeId: "node-1",
+              mediaType: "video",
+              trackIndex: 0,
+              startSec: 0,
+              endSec: 4,
+              startTicks: "0",
+              endTicks: "1016064000000",
+            },
+          ],
+        }).placed,
+      ).toHaveLength(1);
+    });
+
+    it("validates edit_clips, razor_timeline, and set_clip_motion", () => {
+      expect(
+        PremiereEditClipsParamsSchema.parse({
+          action: "trim",
+          target: { mediaType: "video", trackIndex: 0, startTicks: "0" },
+          startSec: 1,
+          endSec: 5,
+        }).action,
+      ).toBe("trim");
+
+      expect(() =>
+        PremiereEditClipsParamsSchema.parse({
+          action: "trim",
+          target: { mediaType: "video", trackIndex: 0 },
+          startSec: 1,
+        }),
+      ).toThrow();
+
+      expect(() =>
+        PremiereEditClipsParamsSchema.parse({
+          action: "trim",
+          target: { mediaType: "video", trackIndex: 0, clipIndex: 0 },
+          startSec: 5,
+          endSec: 5,
+        }),
+      ).toThrow();
+
+      expect(
+        PremiereEditClipsResultSchema.parse({
+          sequenceId: "seq-001",
+          action: "remove",
+          verified: true,
+          clip: null,
+        }).verified,
+      ).toBe(true);
+
+      expect(
+        PremiereRazorTimelineParamsSchema.parse({
+          timeSec: 2.5,
+          tracks: [{ mediaType: "video", trackIndex: 0 }],
+        }).timeSec,
+      ).toBe(2.5);
+
+      expect(() =>
+        PremiereRazorTimelineParamsSchema.parse({
+          timeSec: Number.NaN,
+        }),
+      ).toThrow();
+
+      expect(
+        PremiereRazorTimelineResultSchema.parse({
+          sequenceId: "seq-001",
+          timeSec: 2.5,
+          timecode: "00:00:02:15",
+          tracksSplit: [{ mediaType: "video", trackIndex: 0 }],
+          clipsCreated: 1,
+        }).clipsCreated,
+      ).toBe(1);
+
+      const motion = PremiereSetClipMotionParamsSchema.parse({
+        items: [
+          {
+            target: { mediaType: "video", trackIndex: 0, clipIndex: 0 },
+            position: [0.5, 0.5],
+            scale: 110,
+            opacity: 90,
+            keyframes: [
+              { property: "scale", timeOffsetSec: 0, value: 100 },
+              { property: "scale", timeOffsetSec: 0.5, value: 110, interpolation: "bezier" },
+            ],
+          },
+        ],
+      });
+      expect(motion.items[0]?.keyframes?.[0]?.interpolation).toBe("linear");
+
+      expect(() => PremiereSetClipMotionParamsSchema.parse({ items: [] })).toThrow();
+      expect(() =>
+        PremiereSetClipMotionParamsSchema.parse({
+          items: [{ target: { mediaType: "video", trackIndex: 0, clipIndex: 0 } }],
+        }),
+      ).toThrow();
+
+      expect(
+        PremiereSetClipMotionResultSchema.parse({
+          sequenceId: "seq-001",
+          updated: [
+            {
+              index: 0,
+              mediaType: "video",
+              trackIndex: 0,
+              updatedProperties: ["position", "scale", "opacity"],
+              keyframesSet: 2,
+            },
+          ],
+        }).updated,
+      ).toHaveLength(1);
+    });
+  });
+
+  describe("Effects, markers, captions, vision, and export schemas", () => {
+    it("validates apply_effect_or_transition and manage_markers", () => {
+      const fx = PremiereApplyEffectOrTransitionParamsSchema.parse({
+        kind: "effect",
+        mediaType: "video",
+        trackIndex: 0,
+        clipIndex: 0,
+        name: "Lumetri Color",
+        lumetriLutPath: "D:/LUTs/Rec709.cube",
+      });
+      expect(fx.action).toBe("apply");
+
+      expect(
+        PremiereApplyEffectOrTransitionResultSchema.parse({
+          sequenceId: "seq-001",
+          kind: "effect",
+          action: "apply",
+          name: "Lumetri Color",
+          verified: true,
+          componentCountBefore: 2,
+          componentCountAfter: 3,
+        }).verified,
+      ).toBe(true);
+
+      expect(
+        PremiereManageMarkersParamsSchema.parse({
+          action: "add",
+          timeSec: 12.0,
+          name: "Beat Drop",
+          colorIndex: 2,
+        }).action,
+      ).toBe("add");
+
+      expect(() =>
+        PremiereManageMarkersParamsSchema.parse({
+          action: "delete",
+        }),
+      ).toThrow();
+
+      expect(
+        PremiereManageMarkersResultSchema.parse({
+          sequenceId: "seq-001",
+          action: "list",
+          markers: [
+            {
+              guid: "m-1",
+              timeSec: 12.0,
+              durationSec: 0,
+              name: "Beat Drop",
+              comments: "",
+              colorIndex: 2,
+            },
+          ],
+        }).markers,
+      ).toHaveLength(1);
+    });
+
+    it("validates create_caption_track requiring .srt case-insensitively", () => {
+      const cap = PremiereCreateCaptionTrackParamsSchema.parse({
+        srtPath: "D:/Subtitles/FINAL.SRT",
+      });
+      expect(cap.startSec).toBe(0);
+
+      expect(() =>
+        PremiereCreateCaptionTrackParamsSchema.parse({
+          srtPath: "D:/Subtitles/styled.ass",
+        }),
+      ).toThrow();
+
+      expect(() =>
+        PremiereCreateCaptionTrackParamsSchema.parse({
+          srtPath: "D:/Subtitles/web.vtt",
+        }),
+      ).toThrow();
+
+      expect(
+        PremiereCreateCaptionTrackResultSchema.parse({
+          sequenceId: "seq-001",
+          srtPath: "D:/Subtitles/FINAL.SRT",
+          startSec: 0,
+          created: true,
+        }).created,
+      ).toBe(true);
+    });
+
+    it("validates capture_frame defaults and result schema", () => {
+      expect(PremiereCaptureFrameParamsSchema.parse({})).toEqual({ format: "png" });
+      expect(() => PremiereCaptureFrameParamsSchema.parse({ format: "jpeg" })).toThrow();
+
+      const frame = PremiereCaptureFrameResultSchema.parse({
+        mimeType: "image/png",
+        base64: "iVBORw0KGgo=",
+        width: 1920,
+        height: 1080,
+        timeSec: 3.5,
+        timecode: "00:00:03:15",
+        sequenceName: "Main Edit",
+        byteLength: 8,
+      });
+      expect(frame.mimeType).toBe("image/png");
+    });
+
+    it("validates export_sequence requiring absolute .epr presetPath", () => {
+      const winExport = PremiereExportSequenceParamsSchema.parse({
+        outputPath: "D:/Exports/final.mp4",
+        presetPath: "C:\\Users\\asus\\Presets\\MatchSource.epr",
+      });
+      expect(winExport.range).toBe("entire");
+
+      const posixExport = PremiereExportSequenceParamsSchema.parse({
+        outputPath: "/tmp/final.mp4",
+        presetPath: "/Library/Presets/H264.EPR",
+        range: "in_to_out",
+        removeOnCompletion: true,
+        startBatch: true,
+      });
+      expect(posixExport.range).toBe("in_to_out");
+
+      // Non-.epr rejected
+      expect(() =>
+        PremiereExportSequenceParamsSchema.parse({
+          outputPath: "D:/Exports/final.mp4",
+          presetPath: "C:/Presets/MatchSource.mp4",
+        }),
+      ).toThrow();
+
+      // Relative .epr rejected
+      expect(() =>
+        PremiereExportSequenceParamsSchema.parse({
+          outputPath: "D:/Exports/final.mp4",
+          presetPath: "presets/MatchSource.epr",
+        }),
+      ).toThrow();
+
+      // Preset display name rejected
+      expect(() =>
+        PremiereExportSequenceParamsSchema.parse({
+          outputPath: "D:/Exports/final.mp4",
+          presetPath: "Match Source - High bitrate",
+        }),
+      ).toThrow();
+
+      expect(
+        PremiereExportSequenceResultSchema.parse({
+          sequenceId: "seq-001",
+          outputPath: "D:/Exports/final.mp4",
+          presetPath: "C:\\Users\\asus\\Presets\\MatchSource.epr",
+          jobId: "ame-job-1",
+          queued: true,
+          batchStarted: true,
+        }).queued,
+      ).toBe(true);
+    });
+  });
+});

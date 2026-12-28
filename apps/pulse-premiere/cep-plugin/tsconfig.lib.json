@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "dist/lib",
+    "lib": ["ES2022"]
+  },
+  "include": ["src/index.ts", "src/premiere-host-adapter.ts", "src/panel-runtime.ts"]
+}

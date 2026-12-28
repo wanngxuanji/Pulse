@@ -54,7 +54,7 @@ export interface PulsePanelServerOptions {
   allowDestructive?: boolean;
   approvalTimeoutMs?: number;
   approvalGate?: ApprovalGate;
-  resolveMethodTier?: (method: string) => PermissionTier;
+  resolveMethodTier?: (method: string, params?: unknown) => PermissionTier;
   now?: () => number;
 }
 
@@ -347,7 +347,7 @@ export class PulsePanelServer {
   private readonly discoveryFilePath?: string;
   private readonly approvalTimeoutMs: number;
   private readonly approvalGate?: ApprovalGate;
-  private readonly resolveMethodTier?: (method: string) => PermissionTier;
+  private readonly resolveMethodTier?: (method: string, params?: unknown) => PermissionTier;
   private readonly now: () => number;
   private readonly replayGuard = new ReplayGuard();
   private readonly actionLogListeners = new Set<(entry: ActionLogEntry) => void>();
@@ -792,7 +792,10 @@ export class PulsePanelServer {
     const requestId = String(rpcRequest.id);
     const startedAt = this.now();
     const effectiveTier: PermissionTier = this.resolveMethodTier
-      ? maxPermissionTier(this.resolveMethodTier(rpcRequest.method), rpcRequest.tier)
+      ? maxPermissionTier(
+          this.resolveMethodTier(rpcRequest.method, rpcRequest.params),
+          rpcRequest.tier,
+        )
       : rpcRequest.tier;
 
     const emitBlockedAndReply = async (code: PulseErrorCode, message: string): Promise<void> => {

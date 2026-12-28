@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { compositePngOverBackground } from "@pulse/media-engine";
 import {
   AE_METHODS,
   AeAddLayerParamsSchema,
@@ -499,7 +500,10 @@ export class AeCepHostAdapter implements HostAdapter {
         );
       }
 
-      const bytes = await waitForCapturedPng(tempPath, deadlineMs, ctx.signal);
+      const rawBytes = await waitForCapturedPng(tempPath, deadlineMs, ctx.signal);
+      const bytes = hasPngSignature(rawBytes)
+        ? compositePngOverBackground(rawBytes, [0, 0, 0])
+        : rawBytes;
 
       const finalResult = {
         mimeType: "image/png" as const,

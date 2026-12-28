@@ -14,6 +14,7 @@ export const PULSE_ERROR_CODES = [
   "ERR_INVALID_PARAMS",
   "ERR_HOST_EXECUTION",
   "ERR_TIMEOUT",
+  "ERR_DEPENDENCY_MISSING",
 ] as const;
 
 export const PulseErrorCodeSchema = z.enum(PULSE_ERROR_CODES);

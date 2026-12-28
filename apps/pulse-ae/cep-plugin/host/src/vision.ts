@@ -1,17 +1,13 @@
 /* eslint-disable no-var */
 import { makeHostError, resolveComp, type CompSelector } from "./introspect";
 
-function resolutionFactorForScale(scale: number): [number, number] {
-  if (scale <= 0.25) {
-    return [4, 4];
-  }
-  if (scale <= 0.34) {
-    return [3, 3];
-  }
-  if (scale <= 0.5) {
-    return [2, 2];
-  }
-  return [1, 1];
+function readResolutionFactor(comp: AeCompItem): [number, number] {
+  var raw = comp.resolutionFactor as unknown as number[] | null | undefined;
+  var rxVal = raw ? raw[0] : undefined;
+  var ryVal = raw ? raw[1] : undefined;
+  var rx = typeof rxVal === "number" && isFinite(rxVal) && rxVal > 0 ? rxVal : 1;
+  var ry = typeof ryVal === "number" && isFinite(ryVal) && ryVal > 0 ? ryVal : 1;
+  return [rx, ry];
 }
 
 export function handleCaptureFrame(params: Record<string, unknown>): Record<string, unknown> {
@@ -21,7 +17,6 @@ export function handleCaptureFrame(params: Record<string, unknown>): Record<stri
   }
 
   var comp = resolveComp(params as CompSelector);
-  var scale = typeof params.scale === "number" ? params.scale : 0.5;
   var rawTime = typeof params.time === "number" ? params.time : comp.time;
   var maxCaptureTime =
     comp.duration > 0
@@ -34,17 +29,10 @@ export function handleCaptureFrame(params: Record<string, unknown>): Record<stri
     captureTime = maxCaptureTime;
   }
 
-  var factor = resolutionFactorForScale(scale);
-  var origRes: [number, number] = [comp.resolutionFactor[0], comp.resolutionFactor[1]];
+  var outFile = new File(outputPath);
+  comp.saveFrameToPng(captureTime, outFile);
 
-  try {
-    comp.resolutionFactor = factor;
-    var outFile = new File(outputPath);
-    comp.saveFrameToPng(captureTime, outFile);
-  } finally {
-    comp.resolutionFactor = origRes;
-  }
-
+  var factor = readResolutionFactor(comp);
   return {
     width: Math.max(1, Math.round(comp.width / factor[0])),
     height: Math.max(1, Math.round(comp.height / factor[1])),
