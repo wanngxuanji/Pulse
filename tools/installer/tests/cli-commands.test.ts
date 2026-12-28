@@ -208,6 +208,100 @@ describe("runPair (zero secret leakage)", () => {
     expect(serialized).not.toContain(bundle.pairingKey);
     expect(serialized).not.toContain(bundle.pin);
   });
+
+  it("auto-discovers endpoints.json on 'pulse pair --verify' and falls back cleanly to default port when missing", async () => {
+    const root = await makeTempDir("pulse-pair-autodiscover-");
+    const fakeHomeDir = path.join(root, "fake-home");
+    const localAppDataWithEndpoint = path.join(root, "local-with-endpoint");
+    const localAppDataEmpty = path.join(root, "local-empty");
+    const discoveredEndpointsFile = path.join(localAppDataWithEndpoint, "Pulse", "endpoints.json");
+
+    await fs.mkdir(fakeHomeDir, { recursive: true });
+    await writeEndpointDiscovery(discoveredEndpointsFile, {
+      app: "premiere",
+      host: "127.0.0.1",
+      port: 29421,
+      pid: 9999,
+      updatedAt: Date.now(),
+    });
+
+    const bundle = await createPairingBundle({
+      app: "premiere",
+      clientId: "autodiscover-client",
+    });
+
+    // 1. When endpoints.json has a discovered port for the app, pass discovered port + path
+    const capturedWithDiscovery: Array<{ port?: number; discoveryFilePath?: string }> = [];
+    const stdout1: string[] = [];
+    const stderr1: string[] = [];
+    const exit1 = await runCli(
+      ["pair", "--key", bundle.pairingKey, "--pin", bundle.pin, "--verify"],
+      {
+        stdout: (c) => stdout1.push(c),
+        stderr: (c) => stderr1.push(c),
+        homeDir: fakeHomeDir,
+        platform: "win32",
+        env: { LOCALAPPDATA: localAppDataWithEndpoint },
+        secretStore: new MemorySecretStore(),
+        verifyClientFactory: (opts) => {
+          capturedWithDiscovery.push({
+            port: opts.port,
+            discoveryFilePath: opts.discoveryFilePath,
+          });
+          return {
+            connect: async () => undefined,
+            request: vi.fn().mockResolvedValue({ ok: true }),
+            disconnect: async () => undefined,
+          };
+        },
+      },
+    );
+
+    expect(exit1).toBe(0);
+    expect(stderr1.join("")).toBe("");
+    expect(capturedWithDiscovery).toEqual([
+      {
+        port: 29421,
+        discoveryFilePath: discoveredEndpointsFile,
+      },
+    ]);
+
+    // 2. When default endpoints.json is missing, fall back cleanly to DEFAULT_PORTS[app] without throwing
+    const capturedFallback: Array<{ port?: number; discoveryFilePath?: string }> = [];
+    const stdout2: string[] = [];
+    const stderr2: string[] = [];
+    const exit2 = await runCli(
+      ["pair", "--key", bundle.pairingKey, "--pin", bundle.pin, "--verify"],
+      {
+        stdout: (c) => stdout2.push(c),
+        stderr: (c) => stderr2.push(c),
+        homeDir: fakeHomeDir,
+        platform: "win32",
+        env: { LOCALAPPDATA: localAppDataEmpty },
+        secretStore: new MemorySecretStore(),
+        verifyClientFactory: (opts) => {
+          capturedFallback.push({
+            port: opts.port,
+            discoveryFilePath: opts.discoveryFilePath,
+          });
+          return {
+            connect: async () => undefined,
+            request: vi.fn().mockResolvedValue({ ok: true }),
+            disconnect: async () => undefined,
+          };
+        },
+      },
+    );
+
+    expect(exit2).toBe(0);
+    expect(stderr2.join("")).toBe("");
+    expect(capturedFallback).toEqual([
+      {
+        port: 19421,
+        discoveryFilePath: undefined,
+      },
+    ]);
+  });
 });
 
 describe("runDoctor (strictly read-only, winget FFmpeg hint, zero secret leakage)", () => {

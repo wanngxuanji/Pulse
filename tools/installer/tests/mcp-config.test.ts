@@ -335,4 +335,38 @@ describe("mergeCodexTomlMcpConfig (Review Focus #3)", () => {
     ).rejects.toThrow(/invalid TOML/i);
     expect(await fs.readFile(unclosedPath, "utf8")).toBe(unclosedToml);
   });
+
+  it("rejects unterminated single-line TOML string literals with ERR_INVALID_PARAMS, preserves file byte-identically, and creates no .bak", async () => {
+    const dir = await makeTempDir("pulse-codex-unterminated-");
+    const configPath = path.join(dir, "config.toml");
+    const originalToml = 'foo = "unterminated\n[mcp_servers.other]\ncommand = "npx"\n';
+    await fs.writeFile(configPath, originalToml, "utf8");
+
+    await expect(
+      mergeCodexTomlMcpConfig(configPath, {
+        "pulse-premiere": { command: "node", args: ["cli.js"] },
+      }),
+    ).rejects.toMatchObject({
+      code: "ERR_INVALID_PARAMS",
+      message: expect.stringMatching(/unterminated string literal/i),
+    });
+
+    expect(await fs.readFile(configPath, "utf8")).toBe(originalToml);
+    await expect(fs.stat(`${configPath}.bak`)).rejects.toThrow();
+
+    // Unterminated single-line literal string ('...) must also be rejected
+    const literalPath = path.join(dir, "literal.toml");
+    const literalToml = "bar = 'unterminated\n";
+    await fs.writeFile(literalPath, literalToml, "utf8");
+    await expect(
+      mergeCodexTomlMcpConfig(literalPath, {
+        "pulse-premiere": { command: "node", args: ["cli.js"] },
+      }),
+    ).rejects.toMatchObject({
+      code: "ERR_INVALID_PARAMS",
+      message: expect.stringMatching(/unterminated string literal/i),
+    });
+    expect(await fs.readFile(literalPath, "utf8")).toBe(literalToml);
+    await expect(fs.stat(`${literalPath}.bak`)).rejects.toThrow();
+  });
 });

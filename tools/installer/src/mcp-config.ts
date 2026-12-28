@@ -480,7 +480,7 @@ interface TomlScanState {
   bracketDepth: number;
 }
 
-function advanceTomlLineState(line: string, state: TomlScanState): void {
+function advanceTomlLineState(line: string, state: TomlScanState, configPath: string): void {
   let i = 0;
   let inSingleBasic = false;
   let inSingleLiteral = false;
@@ -566,6 +566,13 @@ function advanceTomlLineState(line: string, state: TomlScanState): void {
     }
     i += 1;
   }
+
+  if (inSingleBasic || inSingleLiteral) {
+    throw new PulseError(
+      "ERR_INVALID_PARAMS",
+      `Malformed TOML in ${configPath}: unterminated string literal`,
+    );
+  }
 }
 
 interface TomlSection {
@@ -597,7 +604,7 @@ function splitTomlSections(raw: string, configPath: string): TomlSection[] {
     }
 
     current.lines.push(line);
-    advanceTomlLineState(line, state);
+    advanceTomlLineState(line, state, configPath);
   }
 
   if (state.multilineQuote !== null) {

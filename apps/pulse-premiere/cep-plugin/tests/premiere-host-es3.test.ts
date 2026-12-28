@@ -2495,4 +2495,115 @@ describe("PremiereCepHostAdapter", () => {
     expect(rejected[0]?.reason).toMatchObject({ code: "ERR_HOST_EXECUTION" });
     expect(evalScript).toHaveBeenCalledTimes(1);
   });
+
+  it("uses 75s eval timeout budget for batch_execute while keeping 15s default for regular calls", async () => {
+    vi.useFakeTimers();
+    try {
+      const regularAdapter = new PremiereCepHostAdapter({
+        hostJsxPath: "C:\\Pulse\\host.jsx",
+        hostHash: "e".repeat(64),
+        evalScript: () => new Promise<string>(() => undefined),
+      });
+
+      let regularSettled = false;
+      let regularErr: unknown;
+      const regularPromise = regularAdapter
+        .execute(PREMIERE_METHODS.HEALTH_CHECK, {}, readCtx)
+        .then(
+          () => {
+            regularSettled = true;
+          },
+          (err: unknown) => {
+            regularSettled = true;
+            regularErr = err;
+          },
+        );
+
+      await vi.advanceTimersByTimeAsync(14_999);
+      expect(regularSettled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await regularPromise;
+      expect(regularSettled).toBe(true);
+      expect(regularErr).toMatchObject({ code: "ERR_TIMEOUT" });
+      expect((regularErr as Error).message).toContain("15000ms");
+
+      // batch_execute taking 30s (> 15s default, < 75s batch budget) succeeds cleanly
+      const slowBatchAdapter = new PremiereCepHostAdapter({
+        hostJsxPath: "C:\\Pulse\\host.jsx",
+        hostHash: "e".repeat(64),
+        evalScript: () =>
+          new Promise<string>((resolve) => {
+            setTimeout(() => {
+              resolve(
+                JSON.stringify({
+                  ok: true,
+                  data: {
+                    ok: true,
+                    totalSteps: 1,
+                    completedSteps: 1,
+                    receipts: [
+                      {
+                        index: 0,
+                        method: PREMIERE_METHODS.MANAGE_MARKERS,
+                        ok: true,
+                      },
+                    ],
+                    warnings: [],
+                  },
+                }),
+              );
+            }, 30_000);
+          }),
+      });
+
+      const slowBatchPromise = slowBatchAdapter.execute(
+        PREMIERE_METHODS.BATCH_EXECUTE,
+        {
+          steps: [{ method: PREMIERE_METHODS.MANAGE_MARKERS, params: { action: "list" } }],
+        },
+        mutateCtx,
+      );
+      await vi.advanceTimersByTimeAsync(30_001);
+      const slowBatchResult = PremiereBatchExecuteResultSchema.parse(await slowBatchPromise);
+      expect(slowBatchResult.ok).toBe(true);
+      expect(slowBatchResult.completedSteps).toBe(1);
+
+      // Hung batch_execute stays pending past 15s and times out precisely at 75s
+      const hungBatchAdapter = new PremiereCepHostAdapter({
+        hostJsxPath: "C:\\Pulse\\host.jsx",
+        hostHash: "e".repeat(64),
+        evalScript: () => new Promise<string>(() => undefined),
+      });
+
+      let batchSettled = false;
+      let batchErr: unknown;
+      const hungBatchPromise = hungBatchAdapter
+        .execute(
+          PREMIERE_METHODS.BATCH_EXECUTE,
+          {
+            steps: [{ method: PREMIERE_METHODS.MANAGE_MARKERS, params: { action: "list" } }],
+          },
+          mutateCtx,
+        )
+        .then(
+          () => {
+            batchSettled = true;
+          },
+          (err: unknown) => {
+            batchSettled = true;
+            batchErr = err;
+          },
+        );
+
+      await vi.advanceTimersByTimeAsync(74_999);
+      expect(batchSettled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await hungBatchPromise;
+      expect(batchSettled).toBe(true);
+      expect(batchErr).toMatchObject({ code: "ERR_TIMEOUT" });
+      expect((batchErr as Error).message).toContain("75000ms");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

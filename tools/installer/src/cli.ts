@@ -28,6 +28,7 @@ import {
   runSkillsInstall,
   runSkillsList,
 } from "./commands/skills.js";
+import { resolvePulsePaths } from "./paths.js";
 
 export const PULSE_CLI_VERSION = "0.1.0";
 
@@ -569,11 +570,22 @@ export async function runCli(argv: string[], deps: CliRuntimeDeps = {}): Promise
       }
 
       case "pair": {
+        const autoEndpointsFile =
+          command.verify && command.port === undefined && command.discoveryFilePath === undefined
+            ? (deps.endpointsFile ??
+              resolvePulsePaths({
+                projectDir: deps.cwd,
+                homeDir: deps.homeDir,
+                platform: deps.platform,
+                env: deps.env,
+              }).endpointsFile)
+            : undefined;
         const result = await runPair({
           pairingKey: command.pairingKey,
           pin: command.pin,
           verify: command.verify,
-          discoveryFilePath: command.discoveryFilePath ?? deps.endpointsFile,
+          discoveryFilePath: command.discoveryFilePath,
+          endpointsFile: autoEndpointsFile,
           port: command.port,
           secretStore: deps.secretStore,
           secretsDir: deps.secretsDir,

@@ -2020,4 +2020,108 @@ describe("Pure-JS PNG Contact Sheet & AeCepHostAdapter M3", () => {
     expect(decoded.height).toBe(result.height);
     expect(captureIdx).toBe(4);
   });
+
+  it("AeCepHostAdapter uses 75s eval timeout budget for batch_execute while keeping 15s default for regular calls", async () => {
+    vi.useFakeTimers();
+    try {
+      const readCtx: ExecutionContext = { requestId: "r-t1", clientId: "c-1", tier: "read" };
+      const mutateCtx: ExecutionContext = { requestId: "r-t2", clientId: "c-1", tier: "mutate" };
+
+      const regularAdapter = new AeCepHostAdapter({
+        evalScript: () => new Promise<string>(() => undefined),
+      });
+
+      let regularSettled = false;
+      let regularErr: unknown;
+      const regularPromise = regularAdapter.execute(AE_METHODS.HEALTH_CHECK, {}, readCtx).then(
+        () => {
+          regularSettled = true;
+        },
+        (err: unknown) => {
+          regularSettled = true;
+          regularErr = err;
+        },
+      );
+
+      await vi.advanceTimersByTimeAsync(14_999);
+      expect(regularSettled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await regularPromise;
+      expect(regularSettled).toBe(true);
+      expect(regularErr).toMatchObject({ code: "ERR_TIMEOUT" });
+      expect((regularErr as Error).message).toContain("15000ms");
+
+      // batch_execute taking 30s (> 15s default, < 75s batch budget) succeeds cleanly
+      const slowBatchAdapter = new AeCepHostAdapter({
+        evalScript: () =>
+          new Promise<string>((resolve) => {
+            setTimeout(() => {
+              resolve(
+                JSON.stringify({
+                  ok: true,
+                  data: {
+                    ok: true,
+                    undoGroupName: "Pulse Batch",
+                    totalSteps: 1,
+                    completedSteps: 1,
+                    receipts: [{ index: 0, method: AE_METHODS.ADD_LAYER, ok: true }],
+                    reviewFindings: [],
+                  },
+                }),
+              );
+            }, 30_000);
+          }),
+      });
+
+      const slowBatchPromise = slowBatchAdapter.execute<
+        unknown,
+        { ok: boolean; completedSteps: number }
+      >(
+        AE_METHODS.BATCH_EXECUTE,
+        {
+          steps: [{ method: AE_METHODS.ADD_LAYER, params: { kind: "solid", name: "BG" } }],
+        },
+        mutateCtx,
+      );
+      await vi.advanceTimersByTimeAsync(30_000);
+      const slowBatchResult = await slowBatchPromise;
+      expect(slowBatchResult.ok).toBe(true);
+      expect(slowBatchResult.completedSteps).toBe(1);
+
+      // Hung batch_execute stays pending past 15s and times out precisely at 75s
+      const hungBatchAdapter = new AeCepHostAdapter({
+        evalScript: () => new Promise<string>(() => undefined),
+      });
+
+      let batchSettled = false;
+      let batchErr: unknown;
+      const hungBatchPromise = hungBatchAdapter
+        .execute(
+          AE_METHODS.BATCH_EXECUTE,
+          {
+            steps: [{ method: AE_METHODS.ADD_LAYER, params: { kind: "solid", name: "BG" } }],
+          },
+          mutateCtx,
+        )
+        .then(
+          () => {
+            batchSettled = true;
+          },
+          (err: unknown) => {
+            batchSettled = true;
+            batchErr = err;
+          },
+        );
+
+      await vi.advanceTimersByTimeAsync(74_999);
+      expect(batchSettled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await hungBatchPromise;
+      expect(batchSettled).toBe(true);
+      expect(batchErr).toMatchObject({ code: "ERR_TIMEOUT" });
+      expect((batchErr as Error).message).toContain("75000ms");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

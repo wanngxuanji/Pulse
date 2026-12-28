@@ -3,6 +3,7 @@ import {
   DEFAULT_PORTS,
   PulseAgentClient,
   WindowsDpapiSecretStore,
+  readEndpointDiscovery,
   redeemPairingBundle,
   type AgentRequestOptions,
   type SecretStore,
@@ -33,6 +34,7 @@ export interface PairOptions {
   secretsDir?: string;
   verify?: boolean;
   discoveryFilePath?: string;
+  endpointsFile?: string;
   port?: number;
   nowMs?: number;
   verifyTimeoutMs?: number;
@@ -89,15 +91,32 @@ export async function runPair(options: PairOptions): Promise<PairResult> {
       options.verifyClientFactory ??
       ((opts: PairVerificationClientOptions) => new PulseAgentClient(opts));
 
-    const client = clientFactory({
+    const clientOptions: PairVerificationClientOptions = {
       app: redeemed.app,
       clientId: redeemed.clientId,
       secretStore,
-      ...(options.discoveryFilePath !== undefined
-        ? { discoveryFilePath: options.discoveryFilePath }
-        : {}),
-      ...(options.port !== undefined ? { port: options.port } : {}),
-    });
+    };
+
+    if (options.port !== undefined) {
+      clientOptions.port = options.port;
+      if (options.discoveryFilePath !== undefined) {
+        clientOptions.discoveryFilePath = options.discoveryFilePath;
+      }
+    } else if (options.discoveryFilePath !== undefined) {
+      clientOptions.discoveryFilePath = options.discoveryFilePath;
+    } else if (options.endpointsFile !== undefined) {
+      const discovered = await readEndpointDiscovery(options.endpointsFile, redeemed.app).catch(
+        () => null,
+      );
+      if (discovered !== null) {
+        clientOptions.discoveryFilePath = options.endpointsFile;
+        clientOptions.port = discovered.port;
+      } else {
+        clientOptions.port = DEFAULT_PORTS[redeemed.app];
+      }
+    }
+
+    const client = clientFactory(clientOptions);
 
     const healthMethod =
       redeemed.app === "premiere" ? PREMIERE_METHODS.HEALTH_CHECK : AE_METHODS.HEALTH_CHECK;

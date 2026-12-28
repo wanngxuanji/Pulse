@@ -52,10 +52,12 @@ export interface AeCepHostAdapterOptions {
   evalScript: EvalScriptFn;
   tempDir?: string;
   evalTimeoutMs?: number;
+  batchEvalTimeoutMs?: number;
   captureTimeoutMs?: number;
 }
 
 const DEFAULT_EVAL_TIMEOUT_MS = 15_000;
+const DEFAULT_BATCH_EVAL_TIMEOUT_MS = 75_000;
 const DEFAULT_CAPTURE_TIMEOUT_MS = 30_000;
 const CAPTURE_POLL_INTERVAL_MS = 25;
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -482,12 +484,15 @@ export class AeCepHostAdapter implements HostAdapter {
   private readonly evalScript: EvalScriptFn;
   private readonly tempDir: string;
   private readonly evalTimeoutMs: number;
+  private readonly batchEvalTimeoutMs: number;
   private readonly captureTimeoutMs: number;
 
   constructor(options: AeCepHostAdapterOptions) {
     this.evalScript = options.evalScript;
     this.tempDir = options.tempDir ?? os.tmpdir();
     this.evalTimeoutMs = options.evalTimeoutMs ?? DEFAULT_EVAL_TIMEOUT_MS;
+    this.batchEvalTimeoutMs =
+      options.batchEvalTimeoutMs ?? Math.max(this.evalTimeoutMs, DEFAULT_BATCH_EVAL_TIMEOUT_MS);
     this.captureTimeoutMs = options.captureTimeoutMs ?? DEFAULT_CAPTURE_TIMEOUT_MS;
   }
 
@@ -549,12 +554,9 @@ export class AeCepHostAdapter implements HostAdapter {
       )) as TResult;
     }
 
-    const rawData = await this.invokeHost(
-      method,
-      parsedParams.data,
-      this.evalTimeoutMs,
-      ctx.signal,
-    );
+    const timeoutMs =
+      method === AE_METHODS.BATCH_EXECUTE ? this.batchEvalTimeoutMs : this.evalTimeoutMs;
+    const rawData = await this.invokeHost(method, parsedParams.data, timeoutMs, ctx.signal);
     const parsedResult = contract.resultSchema.safeParse(rawData);
     if (!parsedResult.success) {
       throw new PulseError("ERR_HOST_EXECUTION", `Invalid result payload returned by ${method}`, {
