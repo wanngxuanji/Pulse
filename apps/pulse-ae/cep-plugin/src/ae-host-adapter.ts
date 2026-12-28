@@ -9,6 +9,8 @@ import {
   AeAddLayerResultSchema,
   AeApplyEffectParamsSchema,
   AeApplyEffectResultSchema,
+  AeBatchExecuteParamsSchema,
+  AeBatchExecuteResultSchema,
   AeCaptureFrameParamsSchema,
   AeCaptureFrameResultSchema,
   AeCompDetailResultSchema,
@@ -20,9 +22,19 @@ import {
   AeLayerPropertiesResultSchema,
   AeListEffectsParamsSchema,
   AeListEffectsResultSchema,
+  AeMaskAndMatteParamsSchema,
+  AeMaskAndMatteResultSchema,
+  AeModifyLayerParamsSchema,
+  AeModifyLayerResultSchema,
+  AePrecomposeParamsSchema,
+  AePrecomposeResultSchema,
   AeProjectStateSchema,
   AeSetPropertyParamsSchema,
   AeSetPropertyResultSchema,
+  AeStyleTextParamsSchema,
+  AeStyleTextResultSchema,
+  AeTextAnimateParamsSchema,
+  AeTextAnimateResultSchema,
   AeUndoLastResultSchema,
   PulseError,
   PulseErrorCodeSchema,
@@ -32,6 +44,7 @@ import {
   type PermissionTier,
 } from "@pulse/protocol";
 import { z } from "zod";
+import { stitchPngContactSheet } from "./png-contact-sheet.js";
 
 export type EvalScriptFn = (script: string) => Promise<string>;
 
@@ -243,13 +256,104 @@ const METHOD_CONTRACTS: Record<string, MethodContract> = {
     tier: "read",
     allowUndefinedParams: true,
   },
+  [AE_METHODS.MODIFY_LAYER]: {
+    paramsSchema: AeModifyLayerParamsSchema,
+    resultSchema: AeModifyLayerResultSchema,
+    tier: "mutate",
+  },
+  [AE_METHODS.PRECOMPOSE]: {
+    paramsSchema: AePrecomposeParamsSchema,
+    resultSchema: AePrecomposeResultSchema,
+    tier: "mutate",
+  },
+  [AE_METHODS.STYLE_TEXT]: {
+    paramsSchema: AeStyleTextParamsSchema,
+    resultSchema: AeStyleTextResultSchema,
+    tier: "mutate",
+  },
+  [AE_METHODS.TEXT_ANIMATE]: {
+    paramsSchema: AeTextAnimateParamsSchema,
+    resultSchema: AeTextAnimateResultSchema,
+    tier: "mutate",
+  },
+  [AE_METHODS.MASK_AND_MATTE]: {
+    paramsSchema: AeMaskAndMatteParamsSchema,
+    resultSchema: AeMaskAndMatteResultSchema,
+    tier: "mutate",
+  },
+  [AE_METHODS.BATCH_EXECUTE]: {
+    paramsSchema: AeBatchExecuteParamsSchema,
+    resultSchema: AeBatchExecuteResultSchema,
+    tier: "mutate",
+  },
 };
+
+function readStringField(params: unknown, field: string): string | undefined {
+  if (typeof params === "object" && params !== null && field in params) {
+    const val = (params as Record<string, unknown>)[field];
+    return typeof val === "string" ? val : undefined;
+  }
+  return undefined;
+}
+
+function readBooleanField(params: unknown, field: string): boolean | undefined {
+  if (typeof params === "object" && params !== null && field in params) {
+    const val = (params as Record<string, unknown>)[field];
+    return typeof val === "boolean" ? val : undefined;
+  }
+  return undefined;
+}
 
 /**
  * Returns the canonical server-side permission tier for an After Effects RPC method.
+ * Elevates destructive actions (`modify_layer` delete, `apply_effect` remove, and
+ * `batch_execute` containing destructive or nested-batch steps) to `"destructive"`.
  * Unknown methods default conservatively to `"mutate"`.
  */
-export function resolveAeMethodTier(method: string): PermissionTier {
+export function resolveAeMethodTier(method: string, params?: unknown): PermissionTier {
+  if (method === AE_METHODS.MODIFY_LAYER) {
+    if (
+      readStringField(params, "action") === "delete" ||
+      readBooleanField(params, "delete") === true
+    ) {
+      return "destructive";
+    }
+    return "mutate";
+  }
+
+  if (method === AE_METHODS.APPLY_EFFECT) {
+    if (readStringField(params, "action") === "remove") {
+      return "destructive";
+    }
+    return "mutate";
+  }
+
+  if (method === AE_METHODS.BATCH_EXECUTE) {
+    if (typeof params === "object" && params !== null && "steps" in params) {
+      const steps = (params as { steps?: unknown }).steps;
+      if (Array.isArray(steps)) {
+        for (const step of steps) {
+          if (typeof step !== "object" || step === null) {
+            continue;
+          }
+          const stepMethod = (step as { method?: unknown }).method;
+          const stepParams = (step as { params?: unknown }).params;
+          if (typeof stepMethod !== "string") {
+            continue;
+          }
+          // Fail closed on nested batch_execute without recursing
+          if (stepMethod === AE_METHODS.BATCH_EXECUTE) {
+            return "destructive";
+          }
+          if (resolveAeMethodTier(stepMethod, stepParams) === "destructive") {
+            return "destructive";
+          }
+        }
+      }
+    }
+    return "mutate";
+  }
+
   return Object.prototype.hasOwnProperty.call(METHOD_CONTRACTS, method)
     ? METHOD_CONTRACTS[method]!.tier
     : "mutate";
@@ -419,15 +523,16 @@ export class AeCepHostAdapter implements HostAdapter {
       throw new PulseError("ERR_INVALID_PARAMS", `Unknown After Effects method: ${method}`);
     }
 
-    if (TIER_RANK[ctx.tier] < TIER_RANK[contract.tier]) {
+    const inputParams =
+      params === undefined && contract.allowUndefinedParams ? {} : (params as unknown);
+    const requiredTier = resolveAeMethodTier(method, inputParams);
+    if (TIER_RANK[ctx.tier] < TIER_RANK[requiredTier]) {
       throw new PulseError(
         "ERR_PERMISSION_DENIED",
-        `Method "${method}" requires "${contract.tier}" tier (got "${ctx.tier}")`,
+        `Method "${method}" requires "${requiredTier}" tier (got "${ctx.tier}")`,
       );
     }
 
-    const inputParams =
-      params === undefined && contract.allowUndefinedParams ? {} : (params as unknown);
     const parsedParams = contract.paramsSchema.safeParse(inputParams);
     if (!parsedParams.success) {
       throw new PulseError("ERR_INVALID_PARAMS", `Invalid parameters for ${method}`, {
@@ -458,6 +563,62 @@ export class AeCepHostAdapter implements HostAdapter {
     return parsedResult.data as TResult;
   }
 
+  private async captureSingleFrameBytes(
+    compId: number | undefined,
+    compName: string | undefined,
+    time: number | undefined,
+    scale: number,
+    deadlineMs: number,
+    signal?: AbortSignal,
+  ): Promise<{
+    bytes: Buffer;
+    width: number;
+    height: number;
+    time: number;
+    compName: string;
+  }> {
+    const tempPath = path.join(this.tempDir, `pulse-ae-frame-${Date.now()}-${randomUUID()}.png`);
+    try {
+      const remainingForEval = Math.max(1, deadlineMs - Date.now());
+      const rawData = await this.invokeHost(
+        AE_METHODS.CAPTURE_FRAME,
+        {
+          compId,
+          compName,
+          time,
+          scale,
+          outputPath: tempPath,
+        },
+        remainingForEval,
+        signal,
+      );
+
+      const parsedHost = RawCaptureFrameHostResultSchema.safeParse(rawData);
+      if (!parsedHost.success) {
+        throw new PulseError(
+          "ERR_HOST_EXECUTION",
+          `Invalid result payload returned by ${AE_METHODS.CAPTURE_FRAME}`,
+          { issues: parsedHost.error.issues },
+        );
+      }
+
+      const rawBytes = await waitForCapturedPng(tempPath, deadlineMs, signal);
+      const bytes = hasPngSignature(rawBytes)
+        ? compositePngOverBackground(rawBytes, [0, 0, 0])
+        : rawBytes;
+
+      return {
+        bytes,
+        width: parsedHost.data.width,
+        height: parsedHost.data.height,
+        time: parsedHost.data.time,
+        compName: parsedHost.data.compName,
+      };
+    } finally {
+      await fs.unlink(tempPath).catch(() => undefined);
+    }
+  }
+
   private async executeCaptureFrame(
     params: z.infer<typeof AeCaptureFrameParamsSchema>,
     ctx: ExecutionContext,
@@ -474,58 +635,80 @@ export class AeCepHostAdapter implements HostAdapter {
 
     const deadlineMs = Date.now() + this.captureTimeoutMs;
     await fs.mkdir(this.tempDir, { recursive: true });
-    const tempPath = path.join(this.tempDir, `pulse-ae-frame-${Date.now()}-${randomUUID()}.png`);
 
-    try {
-      const remainingForEval = Math.max(1, deadlineMs - Date.now());
-      const rawData = await this.invokeHost(
-        AE_METHODS.CAPTURE_FRAME,
-        {
-          compId: params.compId,
-          compName: params.compName,
-          time: params.time,
-          scale: params.scale,
-          outputPath: tempPath,
-        },
-        remainingForEval,
-        ctx.signal,
-      );
+    if (params.times && params.times.length > 0) {
+      const capturedFrames: Array<{ png: Buffer; timeSec: number }> = [];
+      const capturedTimes: number[] = [];
+      let compName = "";
 
-      const parsedHost = RawCaptureFrameHostResultSchema.safeParse(rawData);
-      if (!parsedHost.success) {
-        throw new PulseError(
-          "ERR_HOST_EXECUTION",
-          `Invalid result payload returned by ${AE_METHODS.CAPTURE_FRAME}`,
-          { issues: parsedHost.error.issues },
+      for (const sampleTime of params.times) {
+        const frame = await this.captureSingleFrameBytes(
+          params.compId,
+          params.compName,
+          sampleTime,
+          params.scale,
+          deadlineMs,
+          ctx.signal,
         );
+        capturedFrames.push({ png: frame.bytes, timeSec: frame.time });
+        capturedTimes.push(frame.time);
+        compName = frame.compName;
       }
 
-      const rawBytes = await waitForCapturedPng(tempPath, deadlineMs, ctx.signal);
-      const bytes = hasPngSignature(rawBytes)
-        ? compositePngOverBackground(rawBytes, [0, 0, 0])
-        : rawBytes;
+      const sheetPng = stitchPngContactSheet(capturedFrames, {
+        columns: params.columns,
+      });
+      const sheetWidth = sheetPng.readUInt32BE(16);
+      const sheetHeight = sheetPng.readUInt32BE(20);
 
-      const finalResult = {
+      const sheetResult = {
         mimeType: "image/png" as const,
-        base64: bytes.toString("base64"),
-        width: parsedHost.data.width,
-        height: parsedHost.data.height,
-        time: parsedHost.data.time,
-        compName: parsedHost.data.compName,
-        byteLength: bytes.byteLength,
+        base64: sheetPng.toString("base64"),
+        width: sheetWidth,
+        height: sheetHeight,
+        time: capturedTimes[0]!,
+        times: capturedTimes,
+        isContactSheet: true,
+        compName,
+        byteLength: sheetPng.byteLength,
       };
 
-      const validated = AeCaptureFrameResultSchema.safeParse(finalResult);
+      const validated = AeCaptureFrameResultSchema.safeParse(sheetResult);
       if (!validated.success) {
-        throw new PulseError("ERR_HOST_EXECUTION", "Captured frame result failed validation", {
+        throw new PulseError("ERR_HOST_EXECUTION", "Contact sheet result failed validation", {
           issues: validated.error.issues,
         });
       }
-
       return validated.data;
-    } finally {
-      await fs.unlink(tempPath).catch(() => undefined);
     }
+
+    const single = await this.captureSingleFrameBytes(
+      params.compId,
+      params.compName,
+      params.time,
+      params.scale,
+      deadlineMs,
+      ctx.signal,
+    );
+
+    const finalResult = {
+      mimeType: "image/png" as const,
+      base64: single.bytes.toString("base64"),
+      width: single.width,
+      height: single.height,
+      time: single.time,
+      compName: single.compName,
+      byteLength: single.bytes.byteLength,
+    };
+
+    const validated = AeCaptureFrameResultSchema.safeParse(finalResult);
+    if (!validated.success) {
+      throw new PulseError("ERR_HOST_EXECUTION", "Captured frame result failed validation", {
+        issues: validated.error.issues,
+      });
+    }
+
+    return validated.data;
   }
 
   private async invokeHost(

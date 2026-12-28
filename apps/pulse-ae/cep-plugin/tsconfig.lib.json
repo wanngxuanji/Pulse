@@ -4,5 +4,10 @@
     "rootDir": "src",
     "outDir": "dist/lib"
   },
-  "include": ["src/index.ts", "src/ae-host-adapter.ts", "src/panel-runtime.ts"]
+  "include": [
+    "src/index.ts",
+    "src/ae-host-adapter.ts",
+    "src/panel-runtime.ts",
+    "src/png-contact-sheet.ts"
+  ]
 }
