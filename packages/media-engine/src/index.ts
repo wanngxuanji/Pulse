@@ -35,3 +35,13 @@ export { validateEditPlan } from "./plan-validator.js";
 export { transcribeAudio, type TranscribeAudioOptions } from "./whisper-sidecar.js";
 
 export { compositePngOverBackground } from "./png-utils.js";
+
+export { stageAndPublishFile, type StageAndPublishOptions } from "./atomic-publish.js";
+
+export {
+  SfxCatalog,
+  mapFreesoundLicense,
+  type SfxCatalogOptions,
+  type SfxDownloadOptions,
+  type SfxSearchInput,
+} from "./sfx.js";
