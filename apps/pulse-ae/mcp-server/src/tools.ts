@@ -34,9 +34,11 @@ import {
   AeTextAnimateResultSchema,
   AeUndoLastResultSchema,
   PulseError,
+  type AeLayerPropertiesResult,
   type AeMethod,
   type PermissionTier,
 } from "@pulse/protocol";
+import { extractAeProjectStyle } from "@pulse/skill-manager";
 import { z } from "zod";
 
 export interface AeRpcInvoker {
@@ -58,6 +60,17 @@ const AeCaptureFrameMcpParamsSchema = AeCaptureFrameParamsSchema.omit({
 }).extend({
   format: z.enum(["png"]).default("png"),
 });
+
+const AeExtractProjectStyleParamsSchema = z
+  .object({
+    compId: z.number().int().positive().optional(),
+    compName: z.string().min(1).optional(),
+    layerLimit: z.number().int().positive().max(200).default(100),
+    inspectLayerProperties: z.boolean().default(false),
+    maxInspectedLayers: z.number().int().min(1).max(25).default(10),
+    maxDepth: z.number().int().min(1).max(8).default(4),
+  })
+  .strict();
 
 function timeoutMsForTier(tier: PermissionTier): number {
   return tier === "read" ? READ_TIMEOUT_MS : MUTATION_TIMEOUT_MS;
@@ -261,7 +274,7 @@ function registerJsonTool<TResult>(
   );
 }
 
-/** Registers all 17 dedicated After Effects MCP tools on the provided `McpServer`. */
+/** Registers all 18 dedicated After Effects MCP tools on the provided `McpServer`. */
 export function registerAeTools(server: McpServer, invoker: AeRpcInvoker): void {
   registerJsonTool(server, invoker, {
     name: "ae_health_check",
@@ -477,4 +490,96 @@ export function registerAeTools(server: McpServer, invoker: AeRpcInvoker): void 
     inputSchema: AeBatchExecuteParamsSchema,
     resultSchema: AeBatchExecuteResultSchema,
   });
+
+  server.registerTool(
+    "ae_extract_project_style",
+    {
+      description:
+        "Extract deterministic motion-design telemetry (resolution, composition layer breakdown, expressions, keyframed properties, effect frequencies) from the live After Effects project.",
+      inputSchema: AeExtractProjectStyleParamsSchema,
+      annotations: READ_ANNOTATIONS,
+    },
+    async (args: unknown) => {
+      try {
+        const parsed = AeExtractProjectStyleParamsSchema.safeParse(args ?? {});
+        if (!parsed.success) {
+          throw new PulseError(
+            "ERR_INVALID_PARAMS",
+            parsed.error.issues.map((i) => i.message).join("; ") || "Invalid tool arguments",
+          );
+        }
+        const {
+          compId,
+          compName,
+          layerLimit,
+          inspectLayerProperties,
+          maxInspectedLayers,
+          maxDepth,
+        } = parsed.data;
+
+        const rawProject = await invoker.invoke(
+          AE_METHODS.GET_PROJECT_STATE,
+          {},
+          { tier: "read", timeoutMs: READ_TIMEOUT_MS },
+        );
+        const projectState = validateResult(
+          AE_METHODS.GET_PROJECT_STATE,
+          AeProjectStateSchema,
+          rawProject,
+        );
+
+        const rawCompDetail = await invoker.invoke(
+          AE_METHODS.GET_COMP_DETAIL,
+          {
+            ...(compId !== undefined ? { compId } : {}),
+            ...(compName !== undefined ? { compName } : {}),
+            offset: 0,
+            limit: layerLimit,
+          },
+          { tier: "read", timeoutMs: READ_TIMEOUT_MS },
+        );
+        const compDetail = validateResult(
+          AE_METHODS.GET_COMP_DETAIL,
+          AeCompDetailResultSchema,
+          rawCompDetail,
+        );
+
+        const layerProperties: AeLayerPropertiesResult[] = [];
+        if (inspectLayerProperties) {
+          const targetLayers = compDetail.layers.slice(0, maxInspectedLayers);
+          for (const layer of targetLayers) {
+            const rawProps = await invoker.invoke(
+              AE_METHODS.GET_LAYER_PROPERTIES,
+              {
+                compId: compDetail.comp.id,
+                layerIndex: layer.index,
+                maxDepth,
+                includeTransform: true,
+                includeEffects: true,
+              },
+              { tier: "read", timeoutMs: READ_TIMEOUT_MS },
+            );
+            layerProperties.push(
+              validateResult(
+                AE_METHODS.GET_LAYER_PROPERTIES,
+                AeLayerPropertiesResultSchema,
+                rawProps,
+              ),
+            );
+          }
+        }
+
+        const telemetry = extractAeProjectStyle({
+          projectState,
+          compDetail,
+          layerProperties,
+        });
+        return {
+          content: [{ type: "text", text: JSON.stringify(telemetry, null, 2) }],
+        };
+      } catch (err) {
+        return formatToolError(err);
+      }
+    },
+  );
 }

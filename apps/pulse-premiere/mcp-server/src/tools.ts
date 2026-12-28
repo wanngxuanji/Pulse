@@ -57,6 +57,7 @@ import {
   type LoudnessReport,
   type MediaProbeResult,
   type PermissionTier,
+  type PremiereInspectClipEffectsResult,
   type PremiereMethod,
   type SceneAnalysis,
   type SfxItem,
@@ -66,6 +67,7 @@ import {
   type SilenceAnalysis,
   type TranscriptResult,
 } from "@pulse/protocol";
+import { extractPremiereProjectStyle, extractReferenceBreakdown } from "@pulse/skill-manager";
 import { z } from "zod";
 
 export interface PremiereRpcInvoker {
@@ -217,6 +219,25 @@ const MediaTranscribeParamsSchema = z
   })
   .strict();
 
+const PremiereExtractProjectStyleParamsSchema = z
+  .object({
+    sequenceId: z.string().min(1).optional(),
+    inspectClipEffects: z.boolean().default(false),
+    maxInspectedClips: z.number().int().min(1).max(25).default(10),
+  })
+  .strict();
+
+const MediaExtractReferenceBreakdownParamsSchema = z
+  .object({
+    mediaPath: z.string().trim().min(1),
+    sceneThreshold: z.number().finite().gt(0).lte(1).optional(),
+    minSceneDurationSec: z.number().finite().nonnegative().optional(),
+    bpmHint: z.number().finite().positive().optional(),
+    beatsPerBar: z.number().int().positive().optional(),
+    blackLeadLookaheadSec: z.number().finite().nonnegative().optional(),
+  })
+  .strict();
+
 function timeoutMsForTier(tier: PermissionTier): number {
   return tier === "read" ? READ_TIMEOUT_MS : MUTATION_TIMEOUT_MS;
 }
@@ -335,7 +356,11 @@ export function formatToolError(err: unknown): CallToolResult {
   };
 }
 
-function validateResult<T>(label: string, schema: z.ZodType<T>, raw: unknown): T {
+function validateResult<T>(
+  label: string,
+  schema: z.ZodType<T, z.ZodTypeDef, unknown>,
+  raw: unknown,
+): T {
   const parsed = schema.safeParse(raw);
   if (!parsed.success) {
     throw new PulseError("ERR_HOST_EXECUTION", `Invalid response payload for '${label}'`);
@@ -358,7 +383,7 @@ interface PremiereJsonToolSpec<TResult> {
   annotations: typeof READ_ANNOTATIONS | typeof MUTATE_ANNOTATIONS | typeof DESTRUCTIVE_ANNOTATIONS;
   inputSchema: z.ZodTypeAny;
   advertisedSchema?: z.ZodTypeAny;
-  resultSchema: z.ZodType<TResult>;
+  resultSchema: z.ZodType<TResult, z.ZodTypeDef, unknown>;
 }
 
 function registerPremiereJsonTool<TResult>(
@@ -400,14 +425,14 @@ function registerPremiereJsonTool<TResult>(
 }
 
 /**
- * Registers all 28 Premiere Pro MCP tools (21 Premiere Pro bridge tools + 7 local media/SFX tools).
+ * Registers all 30 Premiere Pro MCP tools (22 Premiere Pro bridge tools + 8 local media/SFX tools).
  */
 export function registerPremiereTools(
   server: McpServer,
   invoker: PremiereRpcInvoker,
   mediaServices: PremiereMediaServices,
 ): void {
-  // ── 21 Premiere Pro Bridge Tools ────────────────────────────────────────────
+  // ── 22 Premiere Pro Bridge Tools ────────────────────────────────────────────
 
   registerPremiereJsonTool(server, invoker, {
     name: "premiere_health_check",
@@ -667,7 +692,109 @@ export function registerPremiereTools(
     resultSchema: PremiereBatchExecuteResultSchema,
   });
 
-  // ── 7 Local Media & SFX Engine Tools (no Premiere connection required) ─────
+  server.registerTool(
+    "premiere_extract_project_style",
+    {
+      description:
+        "Extract deterministic editing style telemetry (resolution, shot pacing, cuts/min, markers, track counts, effect frequencies) from the live Premiere Pro sequence.",
+      inputSchema: PremiereExtractProjectStyleParamsSchema,
+      annotations: READ_ANNOTATIONS,
+    },
+    async (args: unknown) => {
+      try {
+        const parsed = PremiereExtractProjectStyleParamsSchema.safeParse(args ?? {});
+        if (!parsed.success) {
+          throw new PulseError(
+            "ERR_INVALID_PARAMS",
+            parsed.error.issues.map((i) => i.message).join("; ") || "Invalid tool arguments",
+          );
+        }
+        const { sequenceId, inspectClipEffects, maxInspectedClips } = parsed.data;
+
+        const rawProject = await invoker.invoke(
+          PREMIERE_METHODS.GET_PROJECT_STATE,
+          { maxItems: 200, includeBins: true },
+          { tier: "read", timeoutMs: READ_TIMEOUT_MS },
+        );
+        const projectState = validateResult(
+          PREMIERE_METHODS.GET_PROJECT_STATE,
+          PremiereGetProjectStateResultSchema,
+          rawProject,
+        );
+
+        const rawTimeline = await invoker.invoke(
+          PREMIERE_METHODS.GET_TIMELINE_STATE,
+          {
+            ...(sequenceId !== undefined ? { sequenceId } : {}),
+            includeMarkers: true,
+            includeEffects: true,
+          },
+          { tier: "read", timeoutMs: READ_TIMEOUT_MS },
+        );
+        const timelineState = validateResult(
+          PREMIERE_METHODS.GET_TIMELINE_STATE,
+          PremiereGetTimelineStateResultSchema,
+          rawTimeline,
+        );
+
+        const clipEffects: PremiereInspectClipEffectsResult[] = [];
+        if (inspectClipEffects) {
+          const allTargets: Array<{
+            mediaType: "video" | "audio";
+            trackIndex: number;
+            clipIndex: number;
+          }> = [];
+          for (const track of [...timelineState.videoTracks, ...timelineState.audioTracks]) {
+            for (const clip of track.clips) {
+              if (allTargets.length >= maxInspectedClips) {
+                break;
+              }
+              allTargets.push({
+                mediaType: track.mediaType,
+                trackIndex: track.index,
+                clipIndex: clip.clipIndex,
+              });
+            }
+            if (allTargets.length >= maxInspectedClips) {
+              break;
+            }
+          }
+
+          for (const target of allTargets) {
+            const rawInspect = await invoker.invoke(
+              PREMIERE_METHODS.INSPECT_CLIP_EFFECTS,
+              {
+                sequenceId: timelineState.sequence.sequenceId,
+                target,
+                includePropertyValues: true,
+              },
+              { tier: "read", timeoutMs: READ_TIMEOUT_MS },
+            );
+            clipEffects.push(
+              validateResult(
+                PREMIERE_METHODS.INSPECT_CLIP_EFFECTS,
+                PremiereInspectClipEffectsResultSchema,
+                rawInspect,
+              ),
+            );
+          }
+        }
+
+        const telemetry = extractPremiereProjectStyle({
+          projectState,
+          timelineState,
+          clipEffects,
+        });
+        return {
+          content: [{ type: "text", text: JSON.stringify(telemetry, null, 2) }],
+        };
+      } catch (err) {
+        return formatToolError(err);
+      }
+    },
+  );
+
+  // ── 8 Local Media & SFX Engine Tools (no Premiere connection required) ─────
 
   server.registerTool(
     "media_probe",
@@ -926,6 +1053,46 @@ export function registerPremiereTools(
         const validated = validateResult("media_transcribe", TranscriptResultSchema, raw);
         return {
           content: [{ type: "text", text: JSON.stringify(validated, null, 2) }],
+        };
+      } catch (err) {
+        return formatToolError(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    "media_extract_reference_breakdown",
+    {
+      description:
+        "Run deterministic local telemetry extraction (probe, scene cuts, BPM beat grid, and LUFS loudness) on a reference video/audio file without requiring Premiere Pro.",
+      inputSchema: MediaExtractReferenceBreakdownParamsSchema,
+      annotations: READ_ANNOTATIONS,
+    },
+    async (args: unknown) => {
+      try {
+        const parsed = MediaExtractReferenceBreakdownParamsSchema.safeParse(args ?? {});
+        if (!parsed.success) {
+          throw new PulseError(
+            "ERR_INVALID_PARAMS",
+            parsed.error.issues.map((i) => i.message).join("; ") || "Invalid tool arguments",
+          );
+        }
+        const data = parsed.data;
+        const breakdown = await extractReferenceBreakdown({
+          mediaPath: data.mediaPath,
+          mediaServices,
+          ...(data.sceneThreshold !== undefined ? { sceneThreshold: data.sceneThreshold } : {}),
+          ...(data.minSceneDurationSec !== undefined
+            ? { minSceneDurationSec: data.minSceneDurationSec }
+            : {}),
+          ...(data.bpmHint !== undefined ? { bpmHint: data.bpmHint } : {}),
+          ...(data.beatsPerBar !== undefined ? { beatsPerBar: data.beatsPerBar } : {}),
+          ...(data.blackLeadLookaheadSec !== undefined
+            ? { blackLeadLookaheadSec: data.blackLeadLookaheadSec }
+            : {}),
+        });
+        return {
+          content: [{ type: "text", text: JSON.stringify(breakdown, null, 2) }],
         };
       } catch (err) {
         return formatToolError(err);

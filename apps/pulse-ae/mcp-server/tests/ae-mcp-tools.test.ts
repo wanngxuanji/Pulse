@@ -36,6 +36,7 @@ const EXPECTED_TOOL_NAMES = [
   "ae_text_animate",
   "ae_mask_and_matte",
   "ae_batch_execute",
+  "ae_extract_project_style",
 ] as const;
 
 type ToolResultContent = Array<
@@ -108,12 +109,13 @@ function getTextBlock(content: ToolResultContent): string {
 }
 
 describe("@pulse/ae-mcp tools", () => {
-  it("lists all 17 exact AE tools with descriptions and JSON schemas", async () => {
+  it("lists all 18 exact AE tools with descriptions and JSON schemas", async () => {
     const { client } = await createHarness();
     const { tools } = await client.listTools();
 
     const names = tools.map((t) => t.name).sort();
     expect(names).toEqual([...EXPECTED_TOOL_NAMES].sort());
+    expect(tools).toHaveLength(18);
 
     for (const tool of tools) {
       expect(typeof tool.description).toBe("string");
@@ -235,6 +237,17 @@ describe("@pulse/ae-mcp tools", () => {
       "steps",
       "stopOnError",
       "undoGroupName",
+    ]);
+
+    const extractStyle = tools.find((t) => t.name === "ae_extract_project_style");
+    expect(extractStyle?.annotations?.readOnlyHint).toBe(true);
+    expect(Object.keys(extractStyle?.inputSchema.properties ?? {}).sort()).toEqual([
+      "compId",
+      "compName",
+      "inspectLayerProperties",
+      "layerLimit",
+      "maxDepth",
+      "maxInspectedLayers",
     ]);
   });
 
@@ -1279,5 +1292,115 @@ describe("@pulse/ae-mcp tools", () => {
         /\bprocess\.stdout\.write\s*\(/,
       );
     }
+  });
+
+  it("executes ae_extract_project_style (read-only) with optional layer property inspection", async () => {
+    const compSummary = {
+      id: 1,
+      name: "Main",
+      width: 1920,
+      height: 1080,
+      frameRate: 30,
+      duration: 6,
+      numLayers: 1,
+    };
+
+    const { client, invokeMock } = await createHarness(async (method) => {
+      if (method === AE_METHODS.GET_PROJECT_STATE) {
+        return {
+          projectName: "Motion.aep",
+          projectPath: "C:\\Projects\\Motion.aep",
+          numItems: 1,
+          activeComp: compSummary,
+          comps: [compSummary],
+        };
+      }
+      if (method === AE_METHODS.GET_COMP_DETAIL) {
+        return {
+          comp: compSummary,
+          layers: [
+            {
+              index: 1,
+              name: "Title",
+              layerType: "TextLayer",
+              enabled: true,
+              inPoint: 0,
+              outPoint: 6,
+              startTime: 0,
+              parentIndex: null,
+              effectMatchNames: ["ADBE Glo2"],
+            },
+          ],
+          totalLayers: 1,
+          nextOffset: null,
+        };
+      }
+      if (method === AE_METHODS.GET_LAYER_PROPERTIES) {
+        return {
+          compName: "Main",
+          layerIndex: 1,
+          layerName: "Title",
+          properties: [
+            {
+              name: "Opacity",
+              matchName: "ADBE Opacity",
+              propertyValueType: "OneD",
+              value: 100,
+              numKeys: 2,
+              expressionEnabled: true,
+              expression: "value",
+            },
+          ],
+        };
+      }
+      return {};
+    });
+
+    const res = await client.callTool({
+      name: "ae_extract_project_style",
+      arguments: { compName: "Main", inspectLayerProperties: true },
+    });
+    expect(res.isError).toBeFalsy();
+    const json = JSON.parse(getTextBlock(res.content as ToolResultContent));
+    expect(json).toMatchObject({
+      app: "ae",
+      projectName: "Motion.aep",
+      durationSec: 6,
+      composition: {
+        compCount: 1,
+        layerCount: 1,
+        layerTypes: { TextLayer: 1 },
+        expressionCount: 1,
+        keyframedPropertyCount: 1,
+      },
+    });
+    expect(invokeMock).toHaveBeenCalledTimes(3);
+    expect(invokeMock).toHaveBeenNthCalledWith(
+      1,
+      AE_METHODS.GET_PROJECT_STATE,
+      {},
+      {
+        tier: "read",
+        timeoutMs: 30_000,
+      },
+    );
+    expect(invokeMock).toHaveBeenNthCalledWith(
+      2,
+      AE_METHODS.GET_COMP_DETAIL,
+      { compName: "Main", offset: 0, limit: 100 },
+      { tier: "read", timeoutMs: 30_000 },
+    );
+    expect(invokeMock).toHaveBeenNthCalledWith(
+      3,
+      AE_METHODS.GET_LAYER_PROPERTIES,
+      {
+        compId: 1,
+        layerIndex: 1,
+        maxDepth: 4,
+        includeTransform: true,
+        includeEffects: true,
+      },
+      { tier: "read", timeoutMs: 30_000 },
+    );
   });
 });

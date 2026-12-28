@@ -84,7 +84,7 @@ export interface CreateAeMcpServerOptions {
   version?: string;
 }
 
-/** Creates an `McpServer` configured with all 17 dedicated After Effects and vision tools. */
+/** Creates an `McpServer` configured with all 18 dedicated After Effects and vision tools. */
 export function createAeMcpServer(opts: CreateAeMcpServerOptions): McpServer {
   const server = new McpServer({
     name: opts.name ?? "pulse-ae-mcp",
