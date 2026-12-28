@@ -150,6 +150,37 @@ importers:
         specifier: ^3.2.4
         version: 3.2.7(@types/node@22.20.8)(jsdom@26.1.0(supports-color@7.2.0))(lightningcss@1.33.0)(supports-color@7.2.0)
 
+  apps/pulse-premiere/mcp-server:
+    dependencies:
+      '@modelcontextprotocol/sdk':
+        specifier: ^1.32.3
+        version: 1.32.3(supports-color@7.2.0)(zod@3.25.76)
+      '@pulse/media-engine':
+        specifier: workspace:*
+        version: link:../../../packages/media-engine
+      '@pulse/protocol':
+        specifier: workspace:*
+        version: link:../../../packages/protocol
+      '@pulse/security':
+        specifier: workspace:*
+        version: link:../../../packages/security
+      zod:
+        specifier: ^3.25.0
+        version: 3.25.76
+    devDependencies:
+      '@pulse/premiere-cep-plugin':
+        specifier: workspace:*
+        version: link:../cep-plugin
+      '@types/node':
+        specifier: ^22.15.0
+        version: 22.20.8
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^3.2.4
+        version: 3.2.7(@types/node@22.20.8)(jsdom@26.1.0(supports-color@7.2.0))(lightningcss@1.33.0)(supports-color@7.2.0)
+
   packages/media-engine:
     dependencies:
       '@pulse/protocol':

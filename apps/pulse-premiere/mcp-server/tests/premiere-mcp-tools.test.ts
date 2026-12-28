@@ -1,0 +1,994 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import {
+  PREMIERE_METHODS,
+  PulseError,
+  type BeatGridAnalysis,
+  type LoudnessReport,
+  type MediaProbeResult,
+  type MediaProvenance,
+  type PermissionTier,
+  type SceneAnalysis,
+  type SfxItem,
+  type SfxSearchResult,
+  type SilenceAnalysis,
+  type TranscriptResult,
+} from "@pulse/protocol";
+import type { PulseAgentClient } from "@pulse/security";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { parseCliArgs } from "../src/cli.js";
+import {
+  createDefaultMediaServices,
+  createPremiereAgentInvoker,
+  createPremiereMcpServer,
+  type PremiereMediaServices,
+  type PremiereRpcInvoker,
+} from "../src/index.js";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const SRC_DIR = path.resolve(__dirname, "..", "src");
+
+const EXPECTED_TOOL_NAMES = [
+  "premiere_health_check",
+  "premiere_get_project_state",
+  "premiere_get_timeline_state",
+  "premiere_checkpoint_sequence",
+  "premiere_import_media",
+  "premiere_create_sequence",
+  "premiere_manage_tracks",
+  "premiere_place_clips",
+  "premiere_edit_clips",
+  "premiere_razor_timeline",
+  "premiere_set_clip_motion",
+  "premiere_apply_effect_or_transition",
+  "premiere_manage_markers",
+  "premiere_create_caption_track",
+  "premiere_capture_frame",
+  "premiere_export_sequence",
+  "media_probe",
+  "media_detect_silences",
+  "media_detect_beats",
+  "media_detect_scenes",
+  "media_analyze_loudness",
+  "media_search_sfx",
+  "media_transcribe",
+] as const;
+
+type ToolResultContent = Array<
+  | { type: "text"; text: string }
+  | { type: "image"; data: string; mimeType: string }
+  | { type: string; [key: string]: unknown }
+>;
+
+const SAMPLE_PROVENANCE: MediaProvenance = {
+  schemaVersion: 1,
+  path: "C:\\Media\\interview.mp4",
+  fingerprintSha256_64k: "a".repeat(64),
+  sizeBytes: 1_048_576,
+  mtimeMs: 1_735_300_000_000,
+  durationSec: 12.0,
+  fps: 30,
+  timebase: { numerator: 30, denominator: 1 },
+};
+
+const SAMPLE_SFX_ITEM: SfxItem = {
+  id: "cc0-whoosh-1",
+  source: "cc0-manifest",
+  name: "Whoosh Fast",
+  tags: ["whoosh", "transition"],
+  durationSec: 0.75,
+  license: "CC0",
+  downloadUrl: "https://example.com/sfx/whoosh.wav",
+  sha256: "b".repeat(64),
+};
+
+function createMockMediaServices(
+  overrides: Partial<PremiereMediaServices> = {},
+): PremiereMediaServices {
+  const probeResult: MediaProbeResult = {
+    provenance: SAMPLE_PROVENANCE,
+    formatName: "mov,mp4,m4a,3gp,3g2,mj2",
+    width: 1920,
+    height: 1080,
+    videoCodec: "h264",
+    audioCodec: "aac",
+    audioSampleRate: 48_000,
+    audioChannels: 2,
+    hasVideo: true,
+    hasAudio: true,
+    warnings: [],
+  };
+  const silenceResult: SilenceAnalysis = {
+    provenance: SAMPLE_PROVENANCE,
+    thresholdDb: -35,
+    minDurationSec: 0.4,
+    keepMarginSec: 0.1,
+    silenceRegions: [{ startSec: 2.0, endSec: 4.0, durationSec: 2.0, avgDb: -60 }],
+    keepSegments: [
+      { startSec: 0, endSec: 2.1, startFrame: 0, endFrame: 63 },
+      { startSec: 3.9, endSec: 12.0, startFrame: 117, endFrame: 360 },
+    ],
+    warnings: [],
+  };
+  const beatResult: BeatGridAnalysis = {
+    provenance: SAMPLE_PROVENANCE,
+    bpm: 120,
+    fps: 30,
+    offsetSec: 0,
+    beatsPerBar: 4,
+    beats: [
+      {
+        index: 0,
+        bar: 1,
+        beat: 1,
+        nominalSec: 0,
+        snappedSec: 0,
+        frame: 0,
+        residualMs: 0,
+        strength: 1,
+        isDownbeat: true,
+      },
+    ],
+    warnings: [],
+  };
+  const sceneResult: SceneAnalysis = {
+    provenance: SAMPLE_PROVENANCE,
+    method: "ffmpeg-select-scene",
+    threshold: 0.35,
+    cuts: [{ timestampSec: 6.0, frame: 180, confidence: 0.85 }],
+    shots: [
+      { index: 0, startSec: 0, endSec: 6.0, startFrame: 0, endFrame: 180 },
+      { index: 1, startSec: 6.0, endSec: 12.0, startFrame: 180, endFrame: 360 },
+    ],
+    warnings: [],
+  };
+  const loudnessResult: LoudnessReport = {
+    provenance: SAMPLE_PROVENANCE,
+    integratedLufs: -15.8,
+    truePeakDbtp: -1.4,
+    loudnessRangeLu: 6.2,
+    isClipping: false,
+    blackLeadSec: 0,
+    warnings: [],
+  };
+  const sfxSearchResult: SfxSearchResult = {
+    items: [SAMPLE_SFX_ITEM],
+    totalMatches: 1,
+    warnings: [],
+  };
+  const transcriptResult: TranscriptResult = {
+    provenance: SAMPLE_PROVENANCE,
+    language: "en",
+    backend: "faster-whisper",
+    segments: [
+      {
+        index: 0,
+        startSec: 0,
+        endSec: 1.5,
+        text: "Hello Pulse",
+        words: [
+          { word: "Hello", startSec: 0, endSec: 0.7, probability: 0.98 },
+          { word: "Pulse", startSec: 0.8, endSec: 1.5, probability: 0.99 },
+        ],
+      },
+    ],
+    timingAdjustments: [],
+    warnings: [],
+  };
+
+  return {
+    probe: vi.fn(async () => probeResult),
+    detectSilences: vi.fn(async () => silenceResult),
+    detectBeats: vi.fn(async () => beatResult),
+    detectScenes: vi.fn(async () => sceneResult),
+    analyzeLoudness: vi.fn(async () => loudnessResult),
+    searchSfx: vi.fn(async () => sfxSearchResult),
+    downloadSfx: vi.fn(async () => ({ localPath: "C:\\SFX\\Whoosh-Fast.wav" })),
+    transcribe: vi.fn(async () => transcriptResult),
+    ...overrides,
+  };
+}
+
+interface TestHarness {
+  client: Client;
+  invoker: PremiereRpcInvoker;
+  invokeMock: ReturnType<typeof vi.fn>;
+  mediaServices: PremiereMediaServices;
+  close: () => Promise<void>;
+}
+
+const activeHarnesses: TestHarness[] = [];
+
+async function createHarness(
+  handler?: (
+    method: string,
+    params: unknown,
+    opts: { tier: PermissionTier; timeoutMs?: number },
+  ) => Promise<unknown>,
+  mediaOverrides?: Partial<PremiereMediaServices>,
+): Promise<TestHarness> {
+  const invokeMock = vi.fn(
+    async (method: string, params: unknown, opts: { tier: PermissionTier; timeoutMs?: number }) => {
+      if (handler) {
+        return await handler(method, params, opts);
+      }
+      return { ok: true };
+    },
+  );
+  const invoker: PremiereRpcInvoker = {
+    invoke: invokeMock as PremiereRpcInvoker["invoke"],
+  };
+  const mediaServices = createMockMediaServices(mediaOverrides);
+
+  const server = createPremiereMcpServer({ invoker, mediaServices });
+  const client = new Client({ name: "test-premiere-mcp-client", version: "0.1.0" });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+  const harness: TestHarness = {
+    client,
+    invoker,
+    invokeMock,
+    mediaServices,
+    close: async () => {
+      await Promise.all([client.close(), server.close()]);
+    },
+  };
+  activeHarnesses.push(harness);
+  return harness;
+}
+
+afterEach(async () => {
+  while (activeHarnesses.length > 0) {
+    const harness = activeHarnesses.pop();
+    if (harness) {
+      await harness.close();
+    }
+  }
+});
+
+function getTextBlock(content: ToolResultContent): string {
+  const textBlock = content.find((c): c is { type: "text"; text: string } => c.type === "text");
+  if (!textBlock) {
+    throw new Error(`Expected text content block, got: ${JSON.stringify(content)}`);
+  }
+  return textBlock.text;
+}
+
+describe("@pulse/premiere-mcp tools", () => {
+  it("registers all 23 exact tools with schemas and accurate MCP annotations", async () => {
+    const { client } = await createHarness();
+    const { tools } = await client.listTools();
+
+    const names = tools.map((t) => t.name).sort();
+    expect(names).toEqual([...EXPECTED_TOOL_NAMES].sort());
+    expect(tools).toHaveLength(23);
+
+    const byName = new Map(tools.map((t) => [t.name, t]));
+
+    for (const tool of tools) {
+      expect(typeof tool.description).toBe("string");
+      expect(tool.description?.trim().length).toBeGreaterThan(10);
+      expect(tool.inputSchema).toBeDefined();
+      expect(tool.inputSchema.type).toBe("object");
+    }
+
+    // Discriminated union and superRefine schemas must advertise full JSON Schema properties
+    const checkpointProps = Object.keys(
+      byName.get("premiere_checkpoint_sequence")?.inputSchema.properties ?? {},
+    ).sort();
+    expect(checkpointProps).toEqual([
+      "action",
+      "expectedUndoStackIndex",
+      "label",
+      "sequenceId",
+      "steps",
+    ]);
+
+    const editClipsProps = Object.keys(
+      byName.get("premiere_edit_clips")?.inputSchema.properties ?? {},
+    );
+    expect(editClipsProps).toEqual(expect.arrayContaining(["action", "target", "startSec"]));
+
+    const searchSfxProps = Object.keys(
+      byName.get("media_search_sfx")?.inputSchema.properties ?? {},
+    );
+    expect(searchSfxProps).toEqual(
+      expect.arrayContaining(["query", "downloadItemId", "targetDir", "allowedLicenses"]),
+    );
+
+    // Pure read-only tools
+    const readOnlyNames = [
+      "premiere_health_check",
+      "premiere_get_project_state",
+      "premiere_get_timeline_state",
+      "premiere_capture_frame",
+      "media_probe",
+      "media_detect_silences",
+      "media_detect_beats",
+      "media_detect_scenes",
+      "media_analyze_loudness",
+      "media_transcribe",
+    ];
+    for (const name of readOnlyNames) {
+      expect(byName.get(name)?.annotations?.readOnlyHint, `${name} readOnlyHint`).toBe(true);
+    }
+
+    // Tools capable of destructive actions advertise destructiveHint: true
+    for (const name of [
+      "premiere_checkpoint_sequence",
+      "premiere_manage_tracks",
+      "premiere_edit_clips",
+    ]) {
+      expect(byName.get(name)?.annotations?.readOnlyHint, `${name} readOnlyHint`).toBe(false);
+      expect(byName.get(name)?.annotations?.destructiveHint, `${name} destructiveHint`).toBe(true);
+    }
+
+    // Non-destructive mutating tools & media_search_sfx (which can download files)
+    for (const name of [
+      "premiere_import_media",
+      "premiere_create_sequence",
+      "premiere_place_clips",
+      "premiere_razor_timeline",
+      "premiere_set_clip_motion",
+      "premiere_apply_effect_or_transition",
+      "premiere_manage_markers",
+      "premiere_create_caption_track",
+      "premiere_export_sequence",
+      "media_search_sfx",
+    ]) {
+      expect(byName.get(name)?.annotations?.readOnlyHint, `${name} readOnlyHint`).toBe(false);
+      expect(byName.get(name)?.annotations?.idempotentHint, `${name} idempotentHint`).toBe(false);
+    }
+  });
+
+  it("resolves dynamic permission tiers per-action matching PremiereCepHostAdapter", async () => {
+    const responses = new Map<string, unknown>([
+      [
+        PREMIERE_METHODS.CHECKPOINT_SEQUENCE,
+        {
+          action: "create",
+          sourceSequenceId: "seq-1",
+          checkpointSequenceId: "seq-backup-1",
+          checkpointName: "_Pulse_Backups_1",
+          videoTrackCount: 2,
+          audioTrackCount: 2,
+          clipCount: 3,
+          undoStackIndex: 5,
+        },
+      ],
+      [
+        PREMIERE_METHODS.MANAGE_TRACKS,
+        {
+          sequenceId: "seq-1",
+          action: "add",
+          mediaType: "video",
+          previousTrackCount: 2,
+          currentTrackCount: 3,
+        },
+      ],
+      [
+        PREMIERE_METHODS.EDIT_CLIPS,
+        {
+          sequenceId: "seq-1",
+          action: "remove",
+          verified: true,
+          clip: null,
+          warnings: [],
+        },
+      ],
+      [
+        PREMIERE_METHODS.MANAGE_MARKERS,
+        {
+          sequenceId: "seq-1",
+          action: "list",
+          markers: [],
+          marker: null,
+        },
+      ],
+    ]);
+
+    const { client, invokeMock } = await createHarness(async (method, params) => {
+      if (
+        method === PREMIERE_METHODS.CHECKPOINT_SEQUENCE &&
+        (params as { action?: string }).action === "undo"
+      ) {
+        return {
+          action: "undo",
+          undoneSteps: 1,
+          previousUndoStackIndex: 5,
+          currentUndoStackIndex: 4,
+        };
+      }
+      if (
+        method === PREMIERE_METHODS.MANAGE_TRACKS &&
+        (params as { action?: string }).action === "delete"
+      ) {
+        return {
+          sequenceId: "seq-1",
+          action: "delete",
+          mediaType: "video",
+          previousTrackCount: 3,
+          currentTrackCount: 2,
+          trackIndex: 2,
+        };
+      }
+      if (
+        method === PREMIERE_METHODS.MANAGE_MARKERS &&
+        (params as { action?: string }).action === "add"
+      ) {
+        return {
+          sequenceId: "seq-1",
+          action: "add",
+          markers: [{ guid: "m-1", timeSec: 1.5, durationSec: 0, name: "Beat 1", comments: "Cue" }],
+          marker: { guid: "m-1", timeSec: 1.5, durationSec: 0, name: "Beat 1", comments: "Cue" },
+        };
+      }
+      return responses.get(method);
+    });
+
+    await client.callTool({
+      name: "premiere_checkpoint_sequence",
+      arguments: { action: "create", label: "Pre-cut" },
+    });
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      PREMIERE_METHODS.CHECKPOINT_SEQUENCE,
+      { action: "create", label: "Pre-cut" },
+      { tier: "mutate", timeoutMs: 75_000 },
+    );
+
+    await client.callTool({
+      name: "premiere_checkpoint_sequence",
+      arguments: { action: "undo", steps: 1, expectedUndoStackIndex: 5 },
+    });
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      PREMIERE_METHODS.CHECKPOINT_SEQUENCE,
+      { action: "undo", steps: 1, expectedUndoStackIndex: 5 },
+      { tier: "destructive", timeoutMs: 75_000 },
+    );
+
+    await client.callTool({
+      name: "premiere_manage_tracks",
+      arguments: { action: "add", mediaType: "video", count: 1 },
+    });
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      PREMIERE_METHODS.MANAGE_TRACKS,
+      { action: "add", mediaType: "video", count: 1 },
+      { tier: "mutate", timeoutMs: 75_000 },
+    );
+
+    await client.callTool({
+      name: "premiere_manage_tracks",
+      arguments: { action: "delete", mediaType: "video", trackIndex: 2 },
+    });
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      PREMIERE_METHODS.MANAGE_TRACKS,
+      { action: "delete", mediaType: "video", trackIndex: 2 },
+      { tier: "destructive", timeoutMs: 75_000 },
+    );
+
+    await client.callTool({
+      name: "premiere_edit_clips",
+      arguments: {
+        action: "remove",
+        target: { mediaType: "video", trackIndex: 0, clipIndex: 0 },
+      },
+    });
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      PREMIERE_METHODS.EDIT_CLIPS,
+      { action: "remove", target: { mediaType: "video", trackIndex: 0, clipIndex: 0 } },
+      { tier: "destructive", timeoutMs: 75_000 },
+    );
+
+    await client.callTool({
+      name: "premiere_manage_markers",
+      arguments: { action: "list" },
+    });
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      PREMIERE_METHODS.MANAGE_MARKERS,
+      { action: "list" },
+      { tier: "read", timeoutMs: 30_000 },
+    );
+
+    await client.callTool({
+      name: "premiere_manage_markers",
+      arguments: { action: "add", timeSec: 1.5, name: "Beat 1", comments: "Cue" },
+    });
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      PREMIERE_METHODS.MANAGE_MARKERS,
+      { action: "add", timeSec: 1.5, name: "Beat 1", comments: "Cue" },
+      { tier: "mutate", timeoutMs: 75_000 },
+    );
+  });
+
+  it("emits native MCP image block and concise JSON metadata for premiere_capture_frame", async () => {
+    const fakeBase64 = Buffer.from("fake-premiere-png").toString("base64");
+    const capturePayload = {
+      mimeType: "image/png" as const,
+      base64: fakeBase64,
+      width: 1920,
+      height: 1080,
+      timeSec: 3.5,
+      timecode: "00:00:03:15",
+      sequenceName: "Main Edit",
+      byteLength: 17,
+    };
+
+    const { client, invokeMock } = await createHarness(async () => capturePayload);
+    const result = await client.callTool({
+      name: "premiere_capture_frame",
+      arguments: { sequenceId: "seq-1", timeSec: 3.5, format: "png" },
+    });
+
+    expect(result.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenCalledWith(
+      PREMIERE_METHODS.CAPTURE_FRAME,
+      { sequenceId: "seq-1", timeSec: 3.5, format: "png" },
+      { tier: "read", timeoutMs: 45_000 },
+    );
+
+    const content = result.content as ToolResultContent;
+    const imageBlock = content.find(
+      (c): c is { type: "image"; data: string; mimeType: string } => c.type === "image",
+    );
+    expect(imageBlock).toEqual({
+      type: "image",
+      mimeType: "image/png",
+      data: fakeBase64,
+    });
+
+    const meta = JSON.parse(getTextBlock(content)) as Record<string, unknown>;
+    expect(meta).toMatchObject({
+      sequenceName: "Main Edit",
+      timeSec: 3.5,
+      timecode: "00:00:03:15",
+      width: 1920,
+      height: 1080,
+      byteLength: 17,
+    });
+  });
+
+  it("executes all 7 local media & SFX tools without touching the Premiere invoker", async () => {
+    const { client, invokeMock, mediaServices } = await createHarness();
+
+    const r1 = await client.callTool({
+      name: "media_probe",
+      arguments: { filePath: "C:\\Media\\interview.mp4" },
+    });
+    expect(r1.isError).toBeFalsy();
+    expect(JSON.parse(getTextBlock(r1.content as ToolResultContent))).toMatchObject({
+      hasVideo: true,
+      hasAudio: true,
+    });
+
+    const r2 = await client.callTool({
+      name: "media_detect_silences",
+      arguments: {
+        filePath: "C:\\Media\\interview.mp4",
+        thresholdDb: -32,
+        minDurationSec: 0.5,
+        keepMarginSec: 0.12,
+      },
+    });
+    expect(r2.isError).toBeFalsy();
+    expect(mediaServices.detectSilences).toHaveBeenCalledWith("C:\\Media\\interview.mp4", {
+      thresholdDb: -32,
+      minDurationSec: 0.5,
+      keepMarginSec: 0.12,
+    });
+
+    const r3 = await client.callTool({
+      name: "media_detect_beats",
+      arguments: { filePath: "C:\\Media\\track.wav", bpmHint: 120, beatsPerBar: 4 },
+    });
+    expect(r3.isError).toBeFalsy();
+    expect(mediaServices.detectBeats).toHaveBeenCalledWith("C:\\Media\\track.wav", {
+      bpmHint: 120,
+      beatsPerBar: 4,
+    });
+
+    const r4 = await client.callTool({
+      name: "media_detect_scenes",
+      arguments: { filePath: "C:\\Media\\interview.mp4", threshold: 0.4, minSceneDurationSec: 1.0 },
+    });
+    expect(r4.isError).toBeFalsy();
+    expect(mediaServices.detectScenes).toHaveBeenCalledWith("C:\\Media\\interview.mp4", {
+      threshold: 0.4,
+      minSceneDurationSec: 1.0,
+    });
+
+    const r5 = await client.callTool({
+      name: "media_analyze_loudness",
+      arguments: { filePath: "C:\\Media\\interview.mp4", blackLeadLookaheadSec: 2.0 },
+    });
+    expect(r5.isError).toBeFalsy();
+    expect(mediaServices.analyzeLoudness).toHaveBeenCalledWith("C:\\Media\\interview.mp4", {
+      blackLeadLookaheadSec: 2.0,
+    });
+
+    const r6 = await client.callTool({
+      name: "media_transcribe",
+      arguments: { filePath: "C:\\Media\\interview.mp4", model: "base", language: "en" },
+    });
+    expect(r6.isError).toBeFalsy();
+    expect(mediaServices.transcribe).toHaveBeenCalledWith("C:\\Media\\interview.mp4", {
+      model: "base",
+      language: "en",
+    });
+
+    // Zero Premiere RPC calls for any local media tool
+    expect(invokeMock).not.toHaveBeenCalled();
+  });
+
+  it("supports media_search_sfx search-only and search + downloadSfx flows", async () => {
+    const { client, mediaServices, invokeMock } = await createHarness();
+
+    // Search only
+    const searchOnly = await client.callTool({
+      name: "media_search_sfx",
+      arguments: { query: "whoosh", allowedLicenses: ["CC0", "LOCAL"], limit: 5 },
+    });
+    expect(searchOnly.isError).toBeFalsy();
+    expect(mediaServices.searchSfx).toHaveBeenCalledWith({
+      query: "whoosh",
+      allowedLicenses: ["CC0", "LOCAL"],
+      limit: 5,
+    });
+    expect(mediaServices.downloadSfx).not.toHaveBeenCalled();
+    const searchPayload = JSON.parse(getTextBlock(searchOnly.content as ToolResultContent)) as {
+      search: SfxSearchResult;
+      downloaded?: { localPath: string };
+    };
+    expect(searchPayload.search.items).toHaveLength(1);
+    expect(searchPayload.downloaded).toBeUndefined();
+
+    // Search + download matching item
+    const searchAndDownload = await client.callTool({
+      name: "media_search_sfx",
+      arguments: {
+        query: "whoosh",
+        allowedLicenses: ["CC0"],
+        downloadItemId: SAMPLE_SFX_ITEM.id,
+        targetDir: "C:\\SFX",
+        overwrite: true,
+      },
+    });
+    expect(searchAndDownload.isError).toBeFalsy();
+    expect(mediaServices.downloadSfx).toHaveBeenCalledWith(SAMPLE_SFX_ITEM, "C:\\SFX", {
+      allowedLicenses: ["CC0"],
+      overwrite: true,
+    });
+    const dlPayload = JSON.parse(getTextBlock(searchAndDownload.content as ToolResultContent)) as {
+      search: SfxSearchResult;
+      downloaded: { localPath: string };
+    };
+    expect(dlPayload.search.items[0]?.id).toBe(SAMPLE_SFX_ITEM.id);
+    expect(dlPayload.downloaded).toEqual({ localPath: "C:\\SFX\\Whoosh-Fast.wav" });
+
+    // Unknown downloadItemId returns ERR_INVALID_PARAMS without calling downloadSfx again
+    const missingItem = await client.callTool({
+      name: "media_search_sfx",
+      arguments: {
+        query: "whoosh",
+        downloadItemId: "non-existent-id",
+        targetDir: "C:\\SFX",
+      },
+    });
+    expect(missingItem.isError).toBe(true);
+    expect(getTextBlock(missingItem.content as ToolResultContent)).toContain("ERR_INVALID_PARAMS");
+    expect(mediaServices.downloadSfx).toHaveBeenCalledTimes(1);
+    expect(invokeMock).not.toHaveBeenCalled();
+  });
+
+  it("formats actionable error hints for all 5 core error codes", async () => {
+    const unreachable = await createHarness(async () => {
+      throw new PulseError("ERR_HOST_UNREACHABLE", "Cannot connect to premiere panel");
+    });
+    const r1 = await unreachable.client.callTool({ name: "premiere_health_check", arguments: {} });
+    expect(r1.isError).toBe(true);
+    const t1 = getTextBlock(r1.content as ToolResultContent);
+    expect(t1).toContain("ERR_HOST_UNREACHABLE");
+    expect(t1).toContain("Window > Extensions > Pulse — Premiere Pro");
+
+    const revoked = await createHarness(async () => {
+      throw new PulseError("ERR_AUTH_REVOKED", "Credential revoked");
+    });
+    const r2 = await revoked.client.callTool({ name: "premiere_get_project_state", arguments: {} });
+    expect(r2.isError).toBe(true);
+    const t2 = getTextBlock(r2.content as ToolResultContent);
+    expect(t2).toContain("ERR_AUTH_REVOKED");
+    expect(t2.toLowerCase()).toContain("re-pair");
+
+    const denied = await createHarness(async () => {
+      throw new PulseError("ERR_PERMISSION_DENIED", "Rejected in panel");
+    });
+    const r3 = await denied.client.callTool({
+      name: "premiere_edit_clips",
+      arguments: {
+        action: "remove",
+        target: { mediaType: "video", trackIndex: 0, clipIndex: 0 },
+      },
+    });
+    expect(r3.isError).toBe(true);
+    const t3 = getTextBlock(r3.content as ToolResultContent);
+    expect(t3).toContain("ERR_PERMISSION_DENIED");
+    expect(t3.toLowerCase()).toContain("denied");
+
+    const timedOut = await createHarness(async () => {
+      throw new PulseError("ERR_APPROVAL_TIMEOUT", "Prompt expired");
+    });
+    const r4 = await timedOut.client.callTool({
+      name: "premiere_razor_timeline",
+      arguments: { timeSec: 2.0 },
+    });
+    expect(r4.isError).toBe(true);
+    const t4 = getTextBlock(r4.content as ToolResultContent);
+    expect(t4).toContain("ERR_APPROVAL_TIMEOUT");
+    expect(t4.toLowerCase()).toContain("timed out");
+
+    const missingDep = await createHarness(undefined, {
+      transcribe: vi.fn(async () => {
+        throw new PulseError("ERR_DEPENDENCY_MISSING", "faster-whisper is not installed");
+      }),
+      probe: vi.fn(async () => {
+        throw new PulseError("ERR_DEPENDENCY_MISSING", "ffprobe executable not found");
+      }),
+    });
+    const r5 = await missingDep.client.callTool({
+      name: "media_transcribe",
+      arguments: { filePath: "C:\\Media\\voice.wav" },
+    });
+    expect(r5.isError).toBe(true);
+    const t5 = getTextBlock(r5.content as ToolResultContent);
+    expect(t5).toContain("ERR_DEPENDENCY_MISSING");
+    expect(t5).toContain("pip install faster-whisper");
+
+    const r6 = await missingDep.client.callTool({
+      name: "media_probe",
+      arguments: { filePath: "C:\\Media\\clip.mp4" },
+    });
+    expect(r6.isError).toBe(true);
+    const t6 = getTextBlock(r6.content as ToolResultContent);
+    expect(t6).toContain("ERR_DEPENDENCY_MISSING");
+    expect(t6).toContain("FFmpeg");
+  });
+
+  it("rejects invalid Premiere and SFX parameters before calling host or media services", async () => {
+    const { client, invokeMock, mediaServices } = await createHarness();
+
+    const badSub = await client.callTool({
+      name: "premiere_import_media",
+      arguments: { files: ["C:\\Subs\\captions.ass"] },
+    });
+    expect(badSub.isError).toBe(true);
+    expect(getTextBlock(badSub.content as ToolResultContent)).toContain(".ass/.ssa");
+
+    const badPreset = await client.callTool({
+      name: "premiere_export_sequence",
+      arguments: { outputPath: "C:\\Out\\final.mp4", presetPath: "relative/preset.epr" },
+    });
+    expect(badPreset.isError).toBe(true);
+    expect(getTextBlock(badPreset.content as ToolResultContent)).toContain(".epr");
+
+    const badUndo = await client.callTool({
+      name: "premiere_checkpoint_sequence",
+      arguments: { action: "undo", steps: 1 },
+    });
+    expect(badUndo.isError).toBe(true);
+    expect(getTextBlock(badUndo.content as ToolResultContent)).toContain("ERR_INVALID_PARAMS");
+
+    const badSfxDownload = await client.callTool({
+      name: "media_search_sfx",
+      arguments: { query: "whoosh", downloadItemId: "cc0-whoosh-1" },
+    });
+    expect(badSfxDownload.isError).toBe(true);
+    expect(getTextBlock(badSfxDownload.content as ToolResultContent)).toContain(
+      "ERR_INVALID_PARAMS",
+    );
+
+    expect(invokeMock).not.toHaveBeenCalled();
+    expect(mediaServices.searchSfx).not.toHaveBeenCalled();
+    expect(mediaServices.downloadSfx).not.toHaveBeenCalled();
+  });
+
+  it("createDefaultMediaServices indexes local SFX directories from PULSE_SFX_DIRS", async () => {
+    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "pulse-premiere-sfx-"));
+    try {
+      await fs.writeFile(path.join(tempDir, "cinematic-riser.wav"), Buffer.from("RIFF0000WAVE"));
+      const services = createDefaultMediaServices({ PULSE_SFX_DIRS: tempDir });
+      const res = await services.searchSfx({
+        query: "riser",
+        allowedLicenses: ["LOCAL"],
+        limit: 5,
+      });
+      expect(res.totalMatches).toBe(1);
+      expect(res.items[0]?.name).toBe("cinematic-riser");
+      expect(res.items[0]?.license).toBe("LOCAL");
+    } finally {
+      await fs.rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("createPremiereAgentInvoker retries read ONCE on ERR_HOST_UNREACHABLE and NEVER retries mutate/destructive", async () => {
+    // 1. Read retries once
+    const readConnect = vi.fn(async () => {});
+    const readRequest = vi
+      .fn()
+      .mockRejectedValueOnce(new PulseError("ERR_HOST_UNREACHABLE", "Socket dropped"))
+      .mockResolvedValueOnce({ ok: true });
+
+    const readInvoker = createPremiereAgentInvoker({
+      client: { connect: readConnect, request: readRequest } as unknown as PulseAgentClient,
+    });
+    expect(await readInvoker.invoke(PREMIERE_METHODS.HEALTH_CHECK, {}, { tier: "read" })).toEqual({
+      ok: true,
+    });
+    expect(readConnect).toHaveBeenCalledTimes(2);
+    expect(readRequest).toHaveBeenCalledTimes(2);
+
+    // 2. Mutate & Destructive NEVER auto-retry, but mark disconnected for next explicit call
+    for (const tier of ["mutate", "destructive"] as const) {
+      const connect = vi.fn(async () => {});
+      const request = vi
+        .fn()
+        .mockRejectedValueOnce(new PulseError("ERR_HOST_UNREACHABLE", "Mid-flight disconnect"))
+        .mockResolvedValueOnce({ ok: true });
+
+      const invoker = createPremiereAgentInvoker({
+        client: { connect, request } as unknown as PulseAgentClient,
+      });
+
+      await expect(
+        invoker.invoke(PREMIERE_METHODS.RAZOR_TIMELINE, { timeSec: 1 }, { tier }),
+      ).rejects.toMatchObject({ code: "ERR_HOST_UNREACHABLE" });
+      expect(connect).toHaveBeenCalledTimes(1);
+      expect(request).toHaveBeenCalledTimes(1);
+
+      // Next explicit call reconnects cleanly
+      expect(
+        await invoker.invoke(PREMIERE_METHODS.RAZOR_TIMELINE, { timeSec: 2 }, { tier }),
+      ).toEqual({ ok: true });
+      expect(connect).toHaveBeenCalledTimes(2);
+      expect(request).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  it("tracks connection generations and resets on ERR_AUTH_REVOKED and non-read ERR_TIMEOUT", async () => {
+    const connect = vi.fn(async () => {});
+    let rejectFirst!: (err: PulseError) => void;
+    let rejectSecond!: (err: PulseError) => void;
+    let started = 0;
+    let markBoth!: () => void;
+    const bothStarted = new Promise<void>((resolve) => {
+      markBoth = resolve;
+    });
+
+    const request = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectFirst = reject;
+            started += 1;
+            if (started === 2) markBoth();
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectSecond = reject;
+            started += 1;
+            if (started === 2) markBoth();
+          }),
+      )
+      .mockResolvedValueOnce({ ok: 1 })
+      .mockResolvedValueOnce({ ok: 2 })
+      .mockRejectedValueOnce(new PulseError("ERR_TIMEOUT", "Mutate timeout"))
+      .mockResolvedValueOnce({ ok: 3 })
+      .mockRejectedValueOnce(new PulseError("ERR_AUTH_REVOKED", "Revoked"))
+      .mockResolvedValueOnce({ ok: 4 });
+
+    const invoker = createPremiereAgentInvoker({
+      client: { connect, request } as unknown as PulseAgentClient,
+    });
+
+    const p1 = invoker.invoke(PREMIERE_METHODS.HEALTH_CHECK, {}, { tier: "read" });
+    const p2 = invoker.invoke(PREMIERE_METHODS.GET_PROJECT_STATE, {}, { tier: "read" });
+    await bothStarted;
+
+    rejectFirst(new PulseError("ERR_HOST_UNREACHABLE", "drop 1"));
+    expect(await p1).toEqual({ ok: 1 });
+    expect(connect).toHaveBeenCalledTimes(2);
+
+    // Stale failure from gen 1 must not trigger a 3rd connect
+    rejectSecond(new PulseError("ERR_HOST_UNREACHABLE", "drop 2"));
+    expect(await p2).toEqual({ ok: 2 });
+    expect(connect).toHaveBeenCalledTimes(2);
+
+    // Mutate timeout resets connected state
+    await expect(
+      invoker.invoke(PREMIERE_METHODS.RAZOR_TIMELINE, { timeSec: 1 }, { tier: "mutate" }),
+    ).rejects.toMatchObject({ code: "ERR_TIMEOUT" });
+    expect(
+      await invoker.invoke(PREMIERE_METHODS.RAZOR_TIMELINE, { timeSec: 2 }, { tier: "mutate" }),
+    ).toEqual({ ok: 3 });
+    expect(connect).toHaveBeenCalledTimes(3);
+
+    // Auth revocation resets connected state without auto-retrying
+    await expect(
+      invoker.invoke(PREMIERE_METHODS.HEALTH_CHECK, {}, { tier: "read" }),
+    ).rejects.toMatchObject({ code: "ERR_AUTH_REVOKED" });
+    expect(await invoker.invoke(PREMIERE_METHODS.HEALTH_CHECK, {}, { tier: "read" })).toEqual({
+      ok: 4,
+    });
+    expect(connect).toHaveBeenCalledTimes(4);
+  });
+
+  it("parses CLI arguments cleanly with env precedence and validation errors", () => {
+    expect(parseCliArgs([], {})).toEqual({ clientId: "mcp-client" });
+
+    expect(
+      parseCliArgs([], {
+        PULSE_CLIENT_ID: "antigravity",
+        PULSE_DISCOVERY_FILE: "C:\\Pulse\\endpoints.json",
+      }),
+    ).toEqual({
+      clientId: "antigravity",
+      discoveryFilePath: "C:\\Pulse\\endpoints.json",
+    });
+
+    expect(
+      parseCliArgs(["--client-id", "claude-code", "--discovery-file=D:\\ep.json"], {
+        PULSE_CLIENT_ID: "env-agent",
+      }),
+    ).toEqual({
+      clientId: "claude-code",
+      discoveryFilePath: "D:\\ep.json",
+    });
+
+    expect(() => parseCliArgs(["--client-id", "../bad"], {})).toThrow(/Invalid clientId/);
+    expect(() => parseCliArgs(["--client-id"], {})).toThrow(/Missing value for --client-id/);
+    expect(() => parseCliArgs(["--unknown"], {})).toThrow(/Unknown option: --unknown/);
+  });
+
+  it("never writes to process.stdout during tool execution or in src/ files", async () => {
+    const stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    try {
+      const { client } = await createHarness(async () => ({
+        ok: true,
+        appVersion: "25.1.0",
+        qeEnabled: true,
+        hasActiveProject: true,
+        activeSequenceName: "Main",
+        activeSequenceId: "seq-1",
+        undoStackIndex: 1,
+      }));
+      await client.callTool({ name: "premiere_health_check", arguments: {} });
+      await client.callTool({
+        name: "media_probe",
+        arguments: { filePath: "C:\\Media\\interview.mp4" },
+      });
+      expect(stdoutSpy).not.toHaveBeenCalled();
+    } finally {
+      stdoutSpy.mockRestore();
+    }
+
+    const entries = await fs.readdir(SRC_DIR, { withFileTypes: true });
+    const tsFiles = entries.filter((e) => e.isFile() && e.name.endsWith(".ts"));
+    expect(tsFiles.length).toBeGreaterThan(0);
+
+    for (const file of tsFiles) {
+      const content = await fs.readFile(path.join(SRC_DIR, file.name), "utf8");
+      expect(content, `${file.name} must not call console.log(`).not.toMatch(/\bconsole\.log\s*\(/);
+      expect(content, `${file.name} must not call process.stdout.write(`).not.toMatch(
+        /\bprocess\.stdout\.write\s*\(/,
+      );
+    }
+  });
+});
