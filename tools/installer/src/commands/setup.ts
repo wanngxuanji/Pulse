@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import {
   ClientIdSchema,
@@ -13,6 +14,7 @@ import {
 import { installSkills, isInsideDirectory } from "@pulse/skill-manager";
 import {
   deployCepExtension,
+  enableMacOsCsxsDebugMode,
   enableWindowsCsxsDebugMode,
   type DeployCepExtensionResult,
   type EnableCsxsDebugModeResult,
@@ -103,8 +105,96 @@ function dedupeClients(rawClients: SkillTargetAgent[]): SkillTargetAgent[] {
   return [...seen];
 }
 
+async function resolveRealpathOrNearestAncestor(targetPath: string): Promise<string> {
+  let current = path.resolve(targetPath);
+  const trailing: string[] = [];
+
+  while (true) {
+    try {
+      const real = await fs.realpath(current);
+      return trailing.length === 0 ? real : path.resolve(real, ...trailing.reverse());
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT") {
+        throw err;
+      }
+      const parent = path.dirname(current);
+      if (parent === current) {
+        return path.resolve(targetPath);
+      }
+      trailing.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
 /**
- * Orchestrates Pulse setup: CEP deployment, Windows CSXS debug flags, safe atomic
+ * Verifies that a project-scope MCP config path (and its `.bak` sibling) stays
+ * strictly inside `projectDir` both lexically and after resolving symlinks/junctions
+ * on any existing parent directory or leaf file.
+ */
+async function assertProjectMcpConfigContainment(
+  candidatePath: string,
+  projectDir: string,
+  realProjectDir: string,
+): Promise<void> {
+  const resolvedProject = path.resolve(projectDir);
+  const resolvedCandidate = path.resolve(candidatePath);
+
+  if (!isInsideDirectory(resolvedCandidate, resolvedProject)) {
+    throw new PulseError(
+      "ERR_PERMISSION_DENIED",
+      `Refusing to write MCP config outside projectDir in project scope: '${resolvedCandidate}'`,
+    );
+  }
+
+  const rel = path.relative(resolvedProject, resolvedCandidate);
+  if (rel.length > 0) {
+    const segments = rel.split(path.sep).filter((s) => s.length > 0);
+    let current = resolvedProject;
+    for (const seg of segments) {
+      current = path.join(current, seg);
+      let lstat;
+      try {
+        lstat = await fs.lstat(current);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+          break;
+        }
+        throw err;
+      }
+
+      if (lstat.isSymbolicLink()) {
+        let realCurrent: string;
+        try {
+          realCurrent = await fs.realpath(current);
+        } catch {
+          throw new PulseError(
+            "ERR_PERMISSION_DENIED",
+            `Refusing to write MCP config through broken or escaping symlink: '${current}'`,
+          );
+        }
+        if (!isInsideDirectory(realCurrent, realProjectDir)) {
+          throw new PulseError(
+            "ERR_PERMISSION_DENIED",
+            `Refusing to write MCP config outside projectDir via symlink: '${current}'`,
+          );
+        }
+      }
+    }
+  }
+
+  const realCandidate = await resolveRealpathOrNearestAncestor(resolvedCandidate);
+  if (!isInsideDirectory(realCandidate, realProjectDir)) {
+    throw new PulseError(
+      "ERR_PERMISSION_DENIED",
+      `Refusing to write MCP config outside projectDir in project scope: '${resolvedCandidate}'`,
+    );
+  }
+}
+
+/**
+ * Orchestrates Pulse setup: CEP deployment, Windows/macOS CSXS debug flags, safe atomic
  * MCP config merges, and Pulse skill installation.
  *
  * Defaults strictly to `scope: "project"` so user-global agent configs are never
@@ -175,12 +265,25 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
       keys: [],
       skippedReason: "Skipped because --no-debug-mode was set",
     };
-  } else {
+  } else if (platform === "win32") {
     debugMode = await enableWindowsCsxsDebugMode({
       execFileImpl: options.execFileImpl,
       dryRun,
       platform,
     });
+  } else if (platform === "darwin") {
+    debugMode = await enableMacOsCsxsDebugMode({
+      execFileImpl: options.execFileImpl,
+      dryRun,
+      platform,
+    });
+  } else {
+    debugMode = {
+      applied: false,
+      dryRun,
+      keys: [],
+      skippedReason: `CSXS PlayerDebugMode only applies to Windows and macOS (current platform: ${platform})`,
+    };
   }
 
   const mcpConfigs: SetupMcpClientReceipt[] = [];
@@ -193,17 +296,27 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
       discoveryFilePath: options.discoveryFilePath,
     });
 
-    for (const client of clients) {
-      const configPath = resolveMcpConfigPath(client, scope, paths.projectDir, paths.homeDir);
+    const clientTargets = clients.map((client) => ({
+      client,
+      configPath: resolveMcpConfigPath(client, scope, paths.projectDir, paths.homeDir),
+    }));
 
-      // Fail-closed isolation invariant: project scope must NEVER escape projectDir.
-      if (scope === "project" && !isInsideDirectory(configPath, paths.projectDir)) {
-        throw new PulseError(
-          "ERR_PERMISSION_DENIED",
-          `Refusing to write MCP config outside projectDir in project scope: '${configPath}'`,
+    // Fail-closed isolation invariant: in project scope, verify ALL target paths
+    // (including parent-directory symlinks/junctions and leaf/backup symlinks) stay
+    // strictly inside projectDir BEFORE writing any config file.
+    if (scope === "project") {
+      const realProjectDir = await resolveRealpathOrNearestAncestor(paths.projectDir);
+      for (const { configPath } of clientTargets) {
+        await assertProjectMcpConfigContainment(configPath, paths.projectDir, realProjectDir);
+        await assertProjectMcpConfigContainment(
+          `${configPath}.bak`,
+          paths.projectDir,
+          realProjectDir,
         );
       }
+    }
 
+    for (const { client, configPath } of clientTargets) {
       const mergeResult =
         client === "codex"
           ? await mergeCodexTomlMcpConfig(configPath, servers, { dryRun })

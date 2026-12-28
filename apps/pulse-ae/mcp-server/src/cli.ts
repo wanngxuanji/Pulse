@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { ClientIdSchema } from "@pulse/protocol";
-import { PulseAgentClient, WindowsDpapiSecretStore } from "@pulse/security";
+import { PulseAgentClient, createPlatformSecretStore } from "@pulse/security";
 import { createAeMcpServer, createPulseAgentInvoker } from "./index.js";
 
 const DEFAULT_CLIENT_ID = "mcp-client";
@@ -62,7 +62,7 @@ export function parseCliArgs(argv: string[], env: NodeJS.ProcessEnv): CliConfig 
 
 async function main(): Promise<void> {
   const config = parseCliArgs(process.argv.slice(2), process.env);
-  const secretStore = new WindowsDpapiSecretStore();
+  const secretStore = createPlatformSecretStore();
   const client = new PulseAgentClient({
     app: "after-effects",
     clientId: config.clientId,

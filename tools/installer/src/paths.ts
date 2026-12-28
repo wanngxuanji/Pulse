@@ -20,6 +20,16 @@ export const CEP_HOST_JSX_FILES: Record<PulseAppId, string> = {
   "after-effects": path.join("host", "pulse-ae-host.jsx"),
 };
 
+export const MACOS_ADOBE_APP_DIRS: Record<PulseAppId, string> = {
+  premiere: "/Applications/Adobe Premiere Pro 2025",
+  "after-effects": "/Applications/Adobe After Effects 2025",
+};
+
+export const MACOS_ADOBE_APP_BUNDLES: Record<PulseAppId, string> = {
+  premiere: "/Applications/Adobe Premiere Pro 2025/Adobe Premiere Pro 2025.app",
+  "after-effects": "/Applications/Adobe After Effects 2025/Adobe After Effects 2025.app",
+};
+
 export interface PulsePaths {
   repoRoot: string;
   projectDir: string;

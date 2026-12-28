@@ -10,21 +10,28 @@ import {
 } from "@pulse/protocol";
 import {
   DEFAULT_PORTS,
-  WindowsDpapiSecretStore,
+  createPlatformSecretStore,
   readEndpointDiscovery,
   type SecretStore,
 } from "@pulse/security";
 import {
+  CSXS_MACOS_DOMAINS,
   CSXS_REGISTRY_KEYS,
   defaultExecFile,
   inspectCepBundle,
   type ExecFileFn,
 } from "../cep-deploy.js";
-import { CEP_BUNDLE_IDS, resolveMcpConfigPath, resolvePulsePaths } from "../paths.js";
+import {
+  CEP_BUNDLE_IDS,
+  MACOS_ADOBE_APP_BUNDLES,
+  resolveMcpConfigPath,
+  resolvePulsePaths,
+} from "../paths.js";
 
 const MIN_NODE_MAJOR = 20;
 const DEFAULT_CLIENTS: SkillTargetAgent[] = ["claude", "antigravity", "codex"];
 const FFMPEG_WINGET_HINT = "Install FFmpeg on Windows: winget install Gyan.FFmpeg";
+const FFMPEG_BREW_HINT = "Install FFmpeg on macOS: brew install ffmpeg";
 
 export type DoctorCheckStatus = "pass" | "warn" | "fail";
 
@@ -102,8 +109,8 @@ function getDefaultAdobePaths(
   }
   if (platform === "darwin") {
     return {
-      premiere: ["/Applications/Adobe Premiere Pro 2025/Adobe Premiere Pro 2025.app"],
-      afterEffects: ["/Applications/Adobe After Effects 2025/Adobe After Effects 2025.app"],
+      premiere: [MACOS_ADOBE_APP_BUNDLES.premiere],
+      afterEffects: [MACOS_ADOBE_APP_BUNDLES["after-effects"]],
     };
   }
   return { premiere: [], afterEffects: [] };
@@ -176,12 +183,53 @@ async function checkCsxsDebugMode(
   platform: NodeJS.Platform,
   execImpl: ExecFileFn,
 ): Promise<DoctorCheck> {
+  if (platform === "darwin") {
+    const domainResults: Record<string, boolean> = {};
+    const missingDomains: string[] = [];
+
+    for (const domain of CSXS_MACOS_DOMAINS) {
+      try {
+        const { stdout } = await execImpl("defaults", ["read", domain, "PlayerDebugMode"], {
+          windowsHide: true,
+          timeout: 10_000,
+        });
+        const enabled = stdout.trim() === "1";
+        domainResults[domain] = enabled;
+        if (!enabled) {
+          missingDomains.push(domain);
+        }
+      } catch {
+        domainResults[domain] = false;
+        missingDomains.push(domain);
+      }
+    }
+
+    if (missingDomains.length === 0) {
+      return {
+        id: "csxs-debug-mode",
+        name: "macOS CSXS PlayerDebugMode",
+        status: "pass",
+        message: "PlayerDebugMode=1 enabled for com.adobe.CSXS.11 and com.adobe.CSXS.12",
+        details: { domains: domainResults },
+      };
+    }
+
+    return {
+      id: "csxs-debug-mode",
+      name: "macOS CSXS PlayerDebugMode",
+      status: "warn",
+      message: `PlayerDebugMode is not enabled for: ${missingDomains.join(", ")}`,
+      hint: "Run 'pulse setup' or 'defaults write com.adobe.CSXS.12 PlayerDebugMode 1' to enable macOS CEP debug mode.",
+      details: { domains: domainResults },
+    };
+  }
+
   if (platform !== "win32") {
     return {
       id: "csxs-debug-mode",
-      name: "Windows CSXS PlayerDebugMode",
+      name: "CSXS PlayerDebugMode",
       status: "pass",
-      message: `Skipped on non-Windows platform (${platform})`,
+      message: `Skipped on non-Windows/macOS platform (${platform})`,
     };
   }
 
@@ -322,7 +370,20 @@ async function checkEndpoints(endpointsFile: string): Promise<DoctorCheck> {
   };
 }
 
-async function checkPairedClients(secretStore: SecretStore): Promise<DoctorCheck> {
+async function checkPairedClients(
+  secretStore: SecretStore | null,
+  unavailableReason: string | null,
+): Promise<DoctorCheck> {
+  if (secretStore === null) {
+    return {
+      id: "paired-clients",
+      name: "Paired Client Credentials",
+      status: "warn",
+      message: unavailableReason ?? "No native OS secret store is available on this platform",
+      hint: "Pulse native secret storage supports Windows (DPAPI) and macOS (Keychain).",
+    };
+  }
+
   // Security invariant: ONLY call listAgentIds (slot names), NEVER getAgentSecret.
   let premiereIds: string[] = [];
   let aeIds: string[] = [];
@@ -478,8 +539,19 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
   const endpointsFile = options.endpointsFile
     ? path.resolve(options.endpointsFile)
     : paths.endpointsFile;
-  const secretStore =
-    options.secretStore ?? new WindowsDpapiSecretStore({ storageDir: paths.secretsDir });
+  let secretStore: SecretStore | null = options.secretStore ?? null;
+  let secretStoreUnavailableReason: string | null = null;
+  if (secretStore === null) {
+    try {
+      secretStore = createPlatformSecretStore({
+        platform,
+        windowsOptions: { storageDir: paths.secretsDir },
+        macosOptions: { indexDir: paths.secretsDir },
+      });
+    } catch (err) {
+      secretStoreUnavailableReason = err instanceof Error ? err.message : String(err);
+    }
+  }
 
   const nodeVersion = options.nodeVersion ?? process.versions.node;
   const nodeMajor = parseNodeMajor(nodeVersion);
@@ -503,6 +575,19 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
   const premiereCandidates = options.adobeSearchDirs?.premiere ?? defaultAdobe.premiere;
   const aeCandidates = options.adobeSearchDirs?.afterEffects ?? defaultAdobe.afterEffects;
 
+  const ffmpegHint =
+    platform === "win32"
+      ? FFMPEG_WINGET_HINT
+      : platform === "darwin"
+        ? FFMPEG_BREW_HINT
+        : "Install FFmpeg and ensure it is available on PATH.";
+  const ffprobeHint =
+    platform === "win32"
+      ? "Install FFmpeg (includes ffprobe) on Windows: winget install Gyan.FFmpeg"
+      : platform === "darwin"
+        ? "Install FFmpeg (includes ffprobe) on macOS: brew install ffmpeg"
+        : "Install FFmpeg (includes ffprobe) and ensure it is available on PATH.";
+
   const checks: DoctorCheck[] = [
     nodeCheck,
     await checkAdobeInstall("adobe-premiere", "Adobe Premiere Pro 2025", premiereCandidates),
@@ -510,17 +595,11 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
     await checkDeployedCep("premiere", extensionsDir),
     await checkDeployedCep("after-effects", extensionsDir),
     await checkCsxsDebugMode(platform, execImpl),
-    await checkBinaryTool("ffmpeg", "FFmpeg", "ffmpeg", execImpl, FFMPEG_WINGET_HINT),
-    await checkBinaryTool(
-      "ffprobe",
-      "FFprobe",
-      "ffprobe",
-      execImpl,
-      `Install FFmpeg (includes ffprobe) on Windows: winget install Gyan.FFmpeg`,
-    ),
+    await checkBinaryTool("ffmpeg", "FFmpeg", "ffmpeg", execImpl, ffmpegHint),
+    await checkBinaryTool("ffprobe", "FFprobe", "ffprobe", execImpl, ffprobeHint),
     await checkFasterWhisper(platform, execImpl),
     await checkEndpoints(endpointsFile),
-    await checkPairedClients(secretStore),
+    await checkPairedClients(secretStore, secretStoreUnavailableReason),
     await checkMcpConfigs(clients, scope, paths.projectDir, paths.homeDir),
   ];
 

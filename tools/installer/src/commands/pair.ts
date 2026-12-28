@@ -2,7 +2,7 @@ import { AE_METHODS, PREMIERE_METHODS, PulseError, type PulseAppId } from "@puls
 import {
   DEFAULT_PORTS,
   PulseAgentClient,
-  WindowsDpapiSecretStore,
+  createPlatformSecretStore,
   readEndpointDiscovery,
   redeemPairingBundle,
   type AgentRequestOptions,
@@ -32,6 +32,7 @@ export interface PairOptions {
   pin: string;
   secretStore?: SecretStore;
   secretsDir?: string;
+  platform?: NodeJS.Platform;
   verify?: boolean;
   discoveryFilePath?: string;
   endpointsFile?: string;
@@ -52,8 +53,8 @@ export interface PairResult {
 
 /**
  * Redeems a `pulse-pair-v1.*` pairing bundle using its 6-digit PIN, stores the
- * decrypted 32-byte agent credential in `SecretStore` (DPAPI by default), zeroes
- * in-memory secret bytes immediately, and optionally verifies live `health_check`.
+ * decrypted 32-byte agent credential in `SecretStore` (Windows DPAPI or macOS Keychain by default),
+ * zeroes in-memory secret bytes immediately, and optionally verifies live `health_check`.
  *
  * Security invariant: NEVER returns or prints raw secret bytes, pairing keys, or PINs.
  */
@@ -73,9 +74,15 @@ export async function runPair(options: PairOptions): Promise<PairResult> {
 
   const secretStore =
     options.secretStore ??
-    new WindowsDpapiSecretStore(
-      options.secretsDir !== undefined ? { storageDir: options.secretsDir } : {},
-    );
+    createPlatformSecretStore({
+      platform: options.platform,
+      ...(options.secretsDir !== undefined
+        ? {
+            windowsOptions: { storageDir: options.secretsDir },
+            macosOptions: { indexDir: options.secretsDir },
+          }
+        : {}),
+    });
 
   try {
     await secretStore.saveAgentSecret(redeemed.app, redeemed.clientId, redeemed.secret);

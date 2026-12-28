@@ -41,6 +41,7 @@ interface CepRuntimeModule {
     discoveryFilePath: string;
   }) => PanelRuntimeController;
   WindowsDpapiSecretStore: new () => unknown;
+  createPlatformSecretStore: () => unknown;
   DEFAULT_PORTS: { "after-effects": number };
 }
 
@@ -161,6 +162,7 @@ function createCepController(): { controller: PanelRuntimeController; error: str
     const nodeOs = nodeRequire("node:os") as NodeOsModule;
     const nodeProcess = nodeRequire("node:process") as {
       env: Record<string, string | undefined>;
+      platform?: string;
       cwd(): string;
     };
 
@@ -169,9 +171,14 @@ function createCepController(): { controller: PanelRuntimeController; error: str
     const runtimePath = nodePath.resolve(nodePath.join(extDir, "panel-runtime.cjs"));
     const runtimeMod = nodeRequire(runtimePath) as CepRuntimeModule;
 
-    const localAppData =
-      nodeProcess.env.LOCALAPPDATA ?? nodePath.join(nodeOs.homedir(), "AppData", "Local");
-    const discoveryFilePath = nodePath.join(localAppData, "Pulse", "endpoints.json");
+    const dataDir =
+      nodeProcess.platform === "darwin"
+        ? nodePath.join(nodeOs.homedir(), "Library", "Application Support", "Pulse")
+        : nodePath.join(
+            nodeProcess.env.LOCALAPPDATA ?? nodePath.join(nodeOs.homedir(), "AppData", "Local"),
+            "Pulse",
+          );
+    const discoveryFilePath = nodePath.join(dataDir, "endpoints.json");
 
     const evalScript = (script: string): Promise<string> =>
       new Promise<string>((resolve) => {
@@ -181,7 +188,7 @@ function createCepController(): { controller: PanelRuntimeController; error: str
       });
 
     const adapter = new runtimeMod.AeCepHostAdapter({ evalScript });
-    const secretStore = new runtimeMod.WindowsDpapiSecretStore();
+    const secretStore = runtimeMod.createPlatformSecretStore();
     const controller = new runtimeMod.AePanelRuntime({
       adapter,
       secretStore,
