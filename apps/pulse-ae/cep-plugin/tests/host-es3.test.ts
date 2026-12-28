@@ -4,9 +4,108 @@ import os from "node:os";
 import path from "node:path";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
+import { deflateSync, inflateSync } from "node:zlib";
 import { AE_METHODS, PulseError, type ExecutionContext } from "@pulse/protocol";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { AeCepHostAdapter, resolveAeMethodTier } from "../src/ae-host-adapter.js";
+
+const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i += 1) {
+    let c = i;
+    for (let k = 0; k < 8; k += 1) {
+      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(buf: Buffer): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i += 1) {
+    c = (CRC32_TABLE[(c ^ (buf[i] ?? 0)) & 0xff] ?? 0) ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function makePngChunk(type: string, data: Buffer): Buffer {
+  const typeBuf = Buffer.from(type, "ascii");
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length, 0);
+  const crcBuf = Buffer.alloc(4);
+  crcBuf.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0);
+  return Buffer.concat([len, typeBuf, data, crcBuf]);
+}
+
+function createRgbaPng(width: number, height: number, rgbaPixels: Uint8Array): Buffer {
+  const stride = width * 4;
+  const raw = Buffer.alloc(height * (1 + stride));
+  for (let y = 0; y < height; y += 1) {
+    raw[y * (1 + stride)] = 0;
+    Buffer.from(rgbaPixels.buffer, rgbaPixels.byteOffset + y * stride, stride).copy(
+      raw,
+      y * (1 + stride) + 1,
+    );
+  }
+
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+
+  return Buffer.concat([
+    PNG_SIG,
+    makePngChunk("IHDR", ihdr),
+    makePngChunk("IDAT", deflateSync(raw)),
+    makePngChunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+function decodeRgbaPng(buf: Buffer): { width: number; height: number; pixels: Buffer } {
+  expect(buf.subarray(0, 8).equals(PNG_SIG)).toBe(true);
+  let offset = 8;
+  let width = 0;
+  let height = 0;
+  const idats: Buffer[] = [];
+  let sawIend = false;
+
+  while (offset < buf.length) {
+    const length = buf.readUInt32BE(offset);
+    const type = buf.subarray(offset + 4, offset + 8).toString("ascii");
+    const data = buf.subarray(offset + 8, offset + 8 + length);
+    const storedCrc = buf.readUInt32BE(offset + 8 + length);
+    const computedCrc = crc32(buf.subarray(offset + 4, offset + 8 + length));
+    expect(storedCrc).toBe(computedCrc);
+    offset += 12 + length;
+
+    if (type === "IHDR") {
+      width = data.readUInt32BE(0);
+      height = data.readUInt32BE(4);
+    } else if (type === "IDAT") {
+      idats.push(data);
+    } else if (type === "IEND") {
+      sawIend = true;
+      break;
+    }
+  }
+  expect(sawIend).toBe(true);
+
+  const raw = inflateSync(Buffer.concat(idats));
+  const stride = width * 4;
+  const pixels = Buffer.alloc(height * stride);
+  for (let y = 0; y < height; y += 1) {
+    expect(raw[y * (1 + stride)]).toBe(0);
+    raw.copy(pixels, y * stride, y * (1 + stride) + 1, (y + 1) * (1 + stride));
+  }
+  return { width, height, pixels };
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -247,13 +346,16 @@ describe("ExtendScript ES3 host bundle", () => {
     expect(undoFn?.body).toContain("app.executeCommand(16)");
   });
 
-  it("restores comp.resolutionFactor in finally inside vision.ts", async () => {
-    const visionSrc = await fs.readFile(visionSourcePath, "utf8");
-    expect(visionSrc).toContain("comp.resolutionFactor");
-    expect(visionSrc).toMatch(/finally\s*\{[\s\S]*comp\.resolutionFactor\s*=\s*origRes/);
+  it("never assigns comp.resolutionFactor in vision.ts or built pulse-ae-host.jsx", async () => {
+    const visionSrc = stripCommentsAndStrings(await fs.readFile(visionSourcePath, "utf8"));
+    const bundleSrc = stripCommentsAndStrings(await fs.readFile(hostBundlePath, "utf8"));
+
+    expect(visionSrc).not.toMatch(/comp\.resolutionFactor\s*=/);
+    expect(bundleSrc).not.toMatch(/comp\.resolutionFactor\s*=/);
+    expect(bundleSrc).not.toMatch(/\.resolutionFactor\s*=/);
   });
 
-  it("closes undo groups and restores resolutionFactor on runtime errors in __pulseAeDispatch", async () => {
+  it("closes undo groups and never mutates comp.resolutionFactor on runtime errors in __pulseAeDispatch", async () => {
     const bundle = await fs.readFile(hostBundlePath, "utf8");
     const undoEvents: string[] = [];
     const resolutionHistory: Array<[number, number]> = [];
@@ -268,7 +370,7 @@ describe("ExtendScript ES3 host bundle", () => {
       time: 2,
       numLayers: 1,
       selectedLayers: [] as unknown[],
-      _res: [1, 1] as [number, number],
+      _res: [2, 2] as [number, number],
       get resolutionFactor(): [number, number] {
         return this._res;
       },
@@ -374,11 +476,8 @@ describe("ExtendScript ES3 host bundle", () => {
       ok: false,
       error: { code: "ERR_HOST_EXECUTION", message: "saveFrameToPng boom" },
     });
-    expect(resolutionHistory).toEqual([
-      [4, 4],
-      [1, 1],
-    ]);
-    expect(comp.resolutionFactor).toEqual([1, 1]);
+    expect(resolutionHistory).toEqual([]);
+    expect(comp.resolutionFactor).toEqual([2, 2]);
 
     const undoOk = JSON.parse(
       dispatch(JSON.stringify({ method: AE_METHODS.UNDO_LAST, params: {} })),
@@ -386,6 +485,123 @@ describe("ExtendScript ES3 host bundle", () => {
     expect(undoOk.ok).toBe(true);
     expect(undoOk.data.undone).toBe(true);
     expect(undoEvents).toEqual(["begin:Pulse: ae.apply_effect", "end", "cmd:16"]);
+  });
+
+  it("reads existing comp.resolutionFactor without mutating it and defaults invalid values to [1, 1]", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const resolutionWrites: unknown[] = [];
+    let currentRes: unknown = [2, 4];
+    const comp = {
+      id: 1,
+      name: "Main",
+      width: 1920,
+      height: 1080,
+      frameRate: 30,
+      duration: 10,
+      pixelAspect: 1,
+      time: 1,
+      numLayers: 0,
+      selectedLayers: [] as unknown[],
+      get resolutionFactor(): unknown {
+        return currentRes;
+      },
+      set resolutionFactor(next: unknown) {
+        resolutionWrites.push(next);
+        currentRes = next;
+      },
+      saveFrameToPng: () => undefined,
+    };
+    function CompItem() {}
+    Object.setPrototypeOf(comp, CompItem.prototype);
+
+    const vmCtx = vm.createContext({
+      $: { global: {} },
+      app: {
+        version: "25.1.0",
+        effects: [],
+        project: {
+          file: null,
+          numItems: 1,
+          activeItem: comp,
+          item: () => comp,
+        },
+      },
+      CompItem,
+      TextLayer: function TextLayer() {},
+      ShapeLayer: function ShapeLayer() {},
+      AVLayer: function AVLayer() {},
+      CameraLayer: function CameraLayer() {},
+      LightLayer: function LightLayer() {},
+      PropertyType: { PROPERTY: 6212, INDEXED_GROUP: 6213, NAMED_GROUP: 6214 },
+      PropertyValueType: {
+        NO_VALUE: 6412,
+        ThreeD_SPATIAL: 6413,
+        ThreeD: 6414,
+        TwoD_SPATIAL: 6415,
+        TwoD: 6416,
+        OneD: 6417,
+        COLOR: 6418,
+        CUSTOM_VALUE: 6419,
+        MARKER: 6420,
+        LAYER_INDEX: 6421,
+        MASK_INDEX: 6422,
+        SHAPE: 6423,
+        TEXT_DOCUMENT: 6424,
+      },
+      File: function File(this: { fsName: string }, p: string) {
+        this.fsName = p;
+      },
+      KeyframeEase: function KeyframeEase(
+        this: { speed: number; influence: number },
+        speed: number,
+        influence: number,
+      ) {
+        this.speed = speed;
+        this.influence = influence;
+      },
+    });
+    vm.runInContext(bundle, vmCtx);
+    const dispatch = vmCtx.__pulseAeDispatch as (payload: string) => string;
+
+    const existingRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.CAPTURE_FRAME,
+          params: { scale: 0.25, outputPath: "C:\\tmp\\frame.png" },
+        }),
+      ),
+    ) as { ok: boolean; data: { width: number; height: number } };
+    expect(existingRes.ok).toBe(true);
+    expect(existingRes.data.width).toBe(960);
+    expect(existingRes.data.height).toBe(270);
+
+    currentRes = undefined;
+    const missingRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.CAPTURE_FRAME,
+          params: { scale: 0.25, outputPath: "C:\\tmp\\frame.png" },
+        }),
+      ),
+    ) as { ok: boolean; data: { width: number; height: number } };
+    expect(missingRes.ok).toBe(true);
+    expect(missingRes.data.width).toBe(1920);
+    expect(missingRes.data.height).toBe(1080);
+
+    currentRes = [0, -2];
+    const invalidRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.CAPTURE_FRAME,
+          params: { scale: 0.25, outputPath: "C:\\tmp\\frame.png" },
+        }),
+      ),
+    ) as { ok: boolean; data: { width: number; height: number } };
+    expect(invalidRes.ok).toBe(true);
+    expect(invalidRes.data.width).toBe(1920);
+    expect(invalidRes.data.height).toBe(1080);
+
+    expect(resolutionWrites).toEqual([]);
   });
 
   it("uses AE temporal ease dimensions for OneD, TwoD, ThreeD, spatial, and COLOR properties", async () => {
@@ -901,10 +1117,7 @@ describe("AeCepHostAdapter", () => {
 
   it("captures frame into unique temp PNG, returns base64 result, and always unlinks temp file on success and error", async () => {
     const tempDir = await makeTempDir();
-    const fakePng = Buffer.from([
-      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e,
-      0x44, 0xae, 0x42, 0x60, 0x82,
-    ]);
+    const opaquePng = createRgbaPng(1, 1, new Uint8Array([0x7c, 0x3a, 0xed, 0xff]));
     let successTempPath = "";
 
     const successAdapter = new AeCepHostAdapter({
@@ -920,7 +1133,7 @@ describe("AeCepHostAdapter", () => {
         expect(path.dirname(payload.params.outputPath)).toBe(tempDir);
         expect(path.extname(payload.params.outputPath)).toBe(".png");
         successTempPath = payload.params.outputPath;
-        await fs.writeFile(successTempPath, fakePng);
+        await fs.writeFile(successTempPath, opaquePng);
         return JSON.stringify({
           ok: true,
           data: {
@@ -940,12 +1153,12 @@ describe("AeCepHostAdapter", () => {
     );
     expect(frame).toEqual({
       mimeType: "image/png",
-      base64: fakePng.toString("base64"),
+      base64: opaquePng.toString("base64"),
       width: 960,
       height: 540,
       time: 1.5,
       compName: "Main",
-      byteLength: fakePng.byteLength,
+      byteLength: opaquePng.byteLength,
     });
     await expect(fs.access(successTempPath)).rejects.toThrow();
 
@@ -959,7 +1172,7 @@ describe("AeCepHostAdapter", () => {
           params: { outputPath: string };
         };
         errorTempPath = payload.params.outputPath;
-        await fs.writeFile(errorTempPath, fakePng);
+        await fs.writeFile(errorTempPath, opaquePng);
         return "EvalScript error.";
       },
     });
@@ -970,6 +1183,65 @@ describe("AeCepHostAdapter", () => {
       (err: unknown) => err instanceof PulseError && err.code === "ERR_HOST_EXECUTION",
     );
     await expect(fs.access(errorTempPath)).rejects.toThrow();
+  });
+
+  it("composites transparent RGBA captured PNGs over opaque black and updates byteLength", async () => {
+    const tempDir = await makeTempDir();
+    const sourceRgba = new Uint8Array([
+      // (0, 0): transparent black background
+      0, 0, 0, 0,
+      // (1, 0): semi-transparent white
+      255, 255, 255, 128,
+      // (0, 1): fully opaque pixel
+      200, 100, 50, 255,
+      // (1, 1): transparent pixel with non-zero RGB channels
+      80, 160, 240, 0,
+    ]);
+    const transparentPng = createRgbaPng(2, 2, sourceRgba);
+    let capturedTempPath = "";
+
+    const adapter = new AeCepHostAdapter({
+      tempDir,
+      evalScript: async (script) => {
+        const argLiteral = script.slice("__pulseAeDispatch(".length, -1);
+        const payload = JSON.parse(vm.runInNewContext(argLiteral) as string) as {
+          params: { outputPath: string };
+        };
+        capturedTempPath = payload.params.outputPath;
+        await fs.writeFile(capturedTempPath, transparentPng);
+        return JSON.stringify({
+          ok: true,
+          data: {
+            width: 2,
+            height: 2,
+            time: 0.5,
+            compName: "Main",
+          },
+        });
+      },
+    });
+
+    const frame = (await adapter.execute(AE_METHODS.CAPTURE_FRAME, { scale: 1 }, defaultCtx)) as {
+      mimeType: "image/png";
+      base64: string;
+      width: number;
+      height: number;
+      time: number;
+      compName: string;
+      byteLength: number;
+    };
+
+    const decodedBuf = Buffer.from(frame.base64, "base64");
+    expect(frame.byteLength).toBe(decodedBuf.byteLength);
+
+    const decoded = decodeRgbaPng(decodedBuf);
+    expect(decoded.width).toBe(2);
+    expect(decoded.height).toBe(2);
+    expect(Array.from(decoded.pixels)).toEqual([
+      0, 0, 0, 255, 128, 128, 128, 255, 200, 100, 50, 255, 0, 0, 0, 255,
+    ]);
+
+    await expect(fs.access(capturedTempPath)).rejects.toThrow();
   });
 
   it("never calls evalScript or creates tempDir when AbortSignal is pre-aborted", async () => {
@@ -995,10 +1267,7 @@ describe("AeCepHostAdapter", () => {
 
   it("rejects jpeg format, waits for async PNG flush with IEND trailer, and cleans up on empty/missing PNG", async () => {
     const tempDir = await makeTempDir();
-    const validPng = Buffer.from([
-      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e,
-      0x44, 0xae, 0x42, 0x60, 0x82,
-    ]);
+    const validPng = createRgbaPng(1, 1, new Uint8Array([0x10, 0x20, 0x30, 0xff]));
     const pngHeaderOnly = validPng.subarray(0, 8);
 
     // 1. Reject jpeg before calling evalScript

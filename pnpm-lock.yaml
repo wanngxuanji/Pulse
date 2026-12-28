@@ -38,6 +38,9 @@ importers:
 
   apps/pulse-ae/cep-plugin:
     dependencies:
+      '@pulse/media-engine':
+        specifier: workspace:*
+        version: link:../../../packages/media-engine
       '@pulse/panel-ui':
         specifier: workspace:*
         version: link:../../../packages/panel-ui
