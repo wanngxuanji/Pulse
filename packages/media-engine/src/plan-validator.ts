@@ -119,13 +119,16 @@ export function validateEditPlan(
 
   for (const [track, intervals] of intervalsByTrack.entries()) {
     intervals.sort((a, b) => a.startSec - b.startSec || a.endSec - b.endSec);
+    let maxEndPrev = intervals[0];
     for (let i = 1; i < intervals.length; i += 1) {
-      const prev = intervals[i - 1]!;
       const curr = intervals[i]!;
-      if (curr.startSec < prev.endSec - EPSILON) {
+      if (maxEndPrev !== undefined && curr.startSec < maxEndPrev.endSec - EPSILON) {
         errors.push(
-          `Overlapping steps on track ${track}: '${prev.id}' [${prev.startSec}s, ${prev.endSec}s] overlaps '${curr.id}' [${curr.startSec}s, ${curr.endSec}s]`,
+          `Overlapping steps on track ${track}: '${maxEndPrev.id}' [${maxEndPrev.startSec}s, ${maxEndPrev.endSec}s] overlaps '${curr.id}' [${curr.startSec}s, ${curr.endSec}s]`,
         );
+      }
+      if (maxEndPrev === undefined || curr.endSec > maxEndPrev.endSec) {
+        maxEndPrev = curr;
       }
     }
   }

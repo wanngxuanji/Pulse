@@ -430,4 +430,16 @@ describe("validateEditPlan", () => {
     expect(receipt.valid).toBe(true);
     expect(receipt.warnings.length).toBeGreaterThan(0);
   });
+
+  it("reports all nested-interval secondary overlaps via sweep-line maxEnd tracking", () => {
+    const steps: EditPlanStep[] = [
+      { id: "outer", kind: "place", startSec: 0, endSec: 10, trackIndex: 0 },
+      { id: "inner1", kind: "place", startSec: 1, endSec: 2, trackIndex: 0 },
+      { id: "inner2", kind: "place", startSec: 5, endSec: 8, trackIndex: 0 },
+    ];
+    const receipt = validateEditPlan(steps, 12.0, 30);
+    expect(receipt.valid).toBe(false);
+    expect(receipt.errors.some((e) => e.includes("'outer'") && e.includes("'inner1'"))).toBe(true);
+    expect(receipt.errors.some((e) => e.includes("'outer'") && e.includes("'inner2'"))).toBe(true);
+  });
 });

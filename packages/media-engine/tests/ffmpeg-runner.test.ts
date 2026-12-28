@@ -10,6 +10,7 @@ import {
   FfmpegRunner,
   MediaProber,
   computePartialSha256,
+  defaultKillProcessTree,
   escapeFfmpegFilterPath,
   parseRationalFrameRate,
   sanitizeFfmpegNumber,
@@ -37,6 +38,8 @@ function createFakeChild(pid = 4242): FakeChildHandle {
     stderr,
     stdin: null,
     killed: false,
+    exitCode: null,
+    signalCode: null,
     kill: killSpy,
   }) as unknown as ChildProcess;
 
@@ -254,6 +257,48 @@ describe("FfmpegRunner", () => {
     const runner = new FfmpegRunner({ spawnImpl });
     const avail = await runner.checkAvailability();
     expect(avail).toEqual({ ffmpeg: true, ffprobe: false });
+  });
+});
+
+describe("defaultKillProcessTree", () => {
+  it("waits for taskkill completion on win32 instead of synchronously calling child.kill(SIGKILL)", async () => {
+    const target = createFakeChild(4242);
+    const killerEmitter = new EventEmitter();
+    const spawned: { command: string; args: readonly string[]; shell: unknown }[] = [];
+
+    const spawnImpl: SpawnFn = (command, args, options) => {
+      spawned.push({ command, args, shell: options.shell });
+      return killerEmitter as unknown as ChildProcess;
+    };
+
+    const killPromise = defaultKillProcessTree(target.child, "win32", spawnImpl, 500);
+
+    expect(spawned).toEqual([
+      {
+        command: "taskkill",
+        args: ["/PID", "4242", "/T", "/F"],
+        shell: false,
+      },
+    ]);
+    // Must NOT call child.kill("SIGKILL") synchronously before taskkill finishes
+    expect(target.killSpy).not.toHaveBeenCalled();
+
+    killerEmitter.emit("close", 0, null);
+    await killPromise;
+    expect(target.killSpy).toHaveBeenCalledTimes(1);
+    expect(target.killSpy).toHaveBeenCalledWith("SIGKILL");
+  });
+
+  it("falls back to SIGKILL after fallbackMs if taskkill hangs", async () => {
+    const target = createFakeChild(4343);
+    const hangingKiller = new EventEmitter();
+    const spawnImpl: SpawnFn = () => hangingKiller as unknown as ChildProcess;
+
+    const killPromise = defaultKillProcessTree(target.child, "win32", spawnImpl, 25);
+    expect(target.killSpy).not.toHaveBeenCalled();
+
+    await killPromise;
+    expect(target.killSpy).toHaveBeenCalledWith("SIGKILL");
   });
 });
 

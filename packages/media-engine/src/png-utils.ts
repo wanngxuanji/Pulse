@@ -163,7 +163,26 @@ export function compositePngOverBackground(
     throw new PulseError("ERR_INVALID_PARAMS", "Unsupported PNG compression or filter method");
   }
 
-  // Non-RGBA PNGs (e.g. colorType 2 RGB or 0 Grayscale) are already opaque
+  const validColorTypes = new Set([0, 2, 3, 4, 6]);
+  if (!validColorTypes.has(colorType)) {
+    throw new PulseError("ERR_INVALID_PARAMS", `Invalid PNG colorType: ${colorType}`, {
+      colorType,
+    });
+  }
+
+  if (idatChunks.length === 0) {
+    throw new PulseError("ERR_INVALID_PARAMS", "PNG is missing IDAT image data");
+  }
+
+  if (colorType === 4) {
+    throw new PulseError(
+      "ERR_INVALID_PARAMS",
+      "Unsupported PNG colorType 4 (Grayscale+Alpha); convert to 8-bit RGBA before compositing",
+      { colorType },
+    );
+  }
+
+  // Non-RGBA opaque PNGs (colorType 0 Grayscale, 2 RGB, 3 Indexed) are returned untouched
   if (colorType !== 6) {
     return pngBytes;
   }
@@ -176,22 +195,24 @@ export function compositePngOverBackground(
     );
   }
 
-  if (idatChunks.length === 0) {
-    throw new PulseError("ERR_INVALID_PARAMS", "PNG is missing IDAT image data");
-  }
-
-  let rawScanlines: Buffer;
-  try {
-    rawScanlines = inflateSync(Buffer.concat(idatChunks));
-  } catch (err) {
-    throw new PulseError("ERR_INVALID_PARAMS", "Failed to decompress PNG IDAT stream", undefined, {
-      cause: err,
-    });
-  }
-
   const bpp = 4;
   const stride = width * bpp;
   const expectedLength = height * (1 + stride);
+
+  let rawScanlines: Buffer;
+  try {
+    rawScanlines = inflateSync(Buffer.concat(idatChunks), {
+      maxOutputLength: expectedLength + 1,
+    });
+  } catch (err) {
+    throw new PulseError(
+      "ERR_INVALID_PARAMS",
+      "Failed to decompress PNG IDAT stream (corrupt or oversized payload)",
+      { expectedLength },
+      { cause: err },
+    );
+  }
+
   if (rawScanlines.length !== expectedLength) {
     throw new PulseError(
       "ERR_INVALID_PARAMS",

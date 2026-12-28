@@ -196,4 +196,77 @@ describe("compositePngOverBackground", () => {
     expect(() => compositePngOverBackground(validRgba, [300, 0, 0])).toThrow(PulseError);
     expect(() => compositePngOverBackground(validRgba, [-1, 0, 0])).toThrow(PulseError);
   });
+
+  it("fails closed with ERR_INVALID_PARAMS on decompression bomb oversized IDAT payload", () => {
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(1, 0); // width = 1
+    ihdr.writeUInt32BE(1, 4); // height = 1
+    ihdr[8] = 8; // bitDepth
+    ihdr[9] = 6; // RGBA -> expected decompressed size = 5 bytes
+    ihdr[10] = 0;
+    ihdr[11] = 0;
+    ihdr[12] = 0;
+
+    // Highly compressible 100 KB zero payload in a 1x1 PNG
+    const oversizedCompressed = deflateSync(Buffer.alloc(100_000, 0));
+    const bombPng = Buffer.concat([
+      PNG_SIG,
+      makeChunk("IHDR", ihdr),
+      makeChunk("IDAT", oversizedCompressed),
+      makeChunk("IEND", Buffer.alloc(0)),
+    ]);
+
+    expect(() => compositePngOverBackground(bombPng)).toThrow(PulseError);
+    try {
+      compositePngOverBackground(bombPng);
+    } catch (err) {
+      expect(err).toBeInstanceOf(PulseError);
+      expect((err as PulseError).code).toBe("ERR_INVALID_PARAMS");
+      expect((err as PulseError).cause).toMatchObject({ code: "ERR_BUFFER_TOO_LARGE" });
+    }
+  });
+
+  it("rejects invalid colorType, missing IDAT on colorType 2, and unsupported colorType 4", () => {
+    const makeRawPng = (colorType: number, includeIdat: boolean): Buffer => {
+      const ihdr = Buffer.alloc(13);
+      ihdr.writeUInt32BE(1, 0);
+      ihdr.writeUInt32BE(1, 4);
+      ihdr[8] = 8;
+      ihdr[9] = colorType;
+      ihdr[10] = 0;
+      ihdr[11] = 0;
+      ihdr[12] = 0;
+
+      const chunks = [PNG_SIG, makeChunk("IHDR", ihdr)];
+      if (includeIdat) {
+        chunks.push(makeChunk("IDAT", deflateSync(Buffer.from([0, 128, 255]))));
+      }
+      chunks.push(makeChunk("IEND", Buffer.alloc(0)));
+      return Buffer.concat(chunks);
+    };
+
+    // Invalid colorType 99
+    expect(() => compositePngOverBackground(makeRawPng(99, true))).toThrow(PulseError);
+    try {
+      compositePngOverBackground(makeRawPng(99, true));
+    } catch (err) {
+      expect((err as PulseError).code).toBe("ERR_INVALID_PARAMS");
+    }
+
+    // colorType 2 (RGB) missing IDAT
+    expect(() => compositePngOverBackground(makeRawPng(2, false))).toThrow(PulseError);
+    try {
+      compositePngOverBackground(makeRawPng(2, false));
+    } catch (err) {
+      expect((err as PulseError).code).toBe("ERR_INVALID_PARAMS");
+    }
+
+    // colorType 4 (Grayscale+Alpha) rejected rather than passed through uncomposited
+    expect(() => compositePngOverBackground(makeRawPng(4, true))).toThrow(PulseError);
+    try {
+      compositePngOverBackground(makeRawPng(4, true));
+    } catch (err) {
+      expect((err as PulseError).code).toBe("ERR_INVALID_PARAMS");
+    }
+  });
 });

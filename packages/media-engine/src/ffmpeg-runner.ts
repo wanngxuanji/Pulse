@@ -127,32 +127,61 @@ export function sanitizeFfmpegNumber(value: number, label: string): string {
 
 /**
  * Default orphan-proof process-tree termination helper.
- * On Windows, invokes `taskkill /PID <pid> /T /F` (`shell: false`) in addition
- * to `child.kill("SIGKILL")`.
+ * On Windows, waits for `taskkill /PID <pid> /T /F` (`shell: false`) to finish
+ * (up to `fallbackMs`, unref'd) before falling back to `child.kill("SIGKILL")`
+ * if the root process is still running, avoiding the race that leaves grandchild
+ * processes orphaned.
  */
 export function defaultKillProcessTree(
   child: ChildProcess,
   platform: NodeJS.Platform = process.platform,
-): void {
-  if (platform === "win32" && typeof child.pid === "number" && child.pid > 0) {
-    try {
-      const killer = spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
-        shell: false,
-        windowsHide: true,
-        stdio: "ignore",
-      });
-      killer.on("error", () => {
-        // Ignore taskkill errors (e.g. process already exited)
-      });
-    } catch {
-      // Fall through to direct kill
+  spawnImpl: SpawnFn = spawn,
+  fallbackMs: number = 500,
+): Promise<void> {
+  const killDirectIfRunning = (): void => {
+    if (child.exitCode !== null || child.signalCode !== null || child.killed) {
+      return;
     }
+    try {
+      child.kill("SIGKILL");
+    } catch {
+      // Ignore errors when process is already terminated
+    }
+  };
+
+  if (platform === "win32" && typeof child.pid === "number" && child.pid > 0) {
+    return new Promise<void>((resolve) => {
+      let done = false;
+      let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
+
+      const finish = (): void => {
+        if (done) return;
+        done = true;
+        if (fallbackTimer !== undefined) {
+          clearTimeout(fallbackTimer);
+        }
+        killDirectIfRunning();
+        resolve();
+      };
+
+      try {
+        const killer = spawnImpl("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+          shell: false,
+          windowsHide: true,
+          stdio: "ignore",
+        });
+        fallbackTimer = setTimeout(finish, fallbackMs);
+        fallbackTimer.unref?.();
+        killer.once("close", finish);
+        killer.once("error", finish);
+      } catch {
+        finish();
+      }
+    });
   }
-  try {
-    child.kill("SIGKILL");
-  } catch {
-    // Ignore errors when process is already terminated
-  }
+
+  killDirectIfRunning();
+  return Promise.resolve();
 }
 
 function validateArgsNoNul(args: readonly string[]): void {
