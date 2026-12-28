@@ -497,7 +497,7 @@ export class PremiereCepHostAdapter implements HostAdapter {
       adapterKind: "cep-es3",
       supportsAtomicUndoGroup: false,
       supportsSequenceSnapshot: true,
-      canEnumerateInstalledEffects: true,
+      canEnumerateInstalledEffects: false,
       canCaptureFrame: true,
     };
   }

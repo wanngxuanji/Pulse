@@ -56,8 +56,20 @@ export function createPulseAgentInvoker(opts: CreatePulseAgentInvokerOptions): A
             connected = false;
           }
           if (err.code === "ERR_HOST_UNREACHABLE" && reqOpts.tier === "read") {
-            await ensureConnected();
-            return await opts.client.request<TParams, TResult>(method, params, reqOpts);
+            const retryGen = await ensureConnected();
+            try {
+              return await opts.client.request<TParams, TResult>(method, params, reqOpts);
+            } catch (retryErr) {
+              if (
+                retryErr instanceof PulseError &&
+                (retryErr.code === "ERR_HOST_UNREACHABLE" ||
+                  retryErr.code === "ERR_AUTH_REVOKED") &&
+                retryGen === connectionGen
+              ) {
+                connected = false;
+              }
+              throw retryErr;
+            }
           }
         }
         throw err;

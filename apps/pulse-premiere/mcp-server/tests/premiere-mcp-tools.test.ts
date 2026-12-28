@@ -930,6 +930,48 @@ describe("@pulse/premiere-mcp tools", () => {
     expect(connect).toHaveBeenCalledTimes(4);
   });
 
+  it("resets connected = false when a read retry fails with ERR_HOST_UNREACHABLE or ERR_AUTH_REVOKED so the next call reconnects", async () => {
+    const connect = vi.fn(async () => {});
+    const request = vi
+      .fn()
+      // Call 1: initial read fails with ERR_HOST_UNREACHABLE -> retry also fails with ERR_HOST_UNREACHABLE
+      .mockRejectedValueOnce(new PulseError("ERR_HOST_UNREACHABLE", "drop initial"))
+      .mockRejectedValueOnce(new PulseError("ERR_HOST_UNREACHABLE", "drop retry"))
+      // Call 2: reconnects cleanly and succeeds
+      .mockResolvedValueOnce({ ok: "recovered-after-unreachable" })
+      // Call 3: initial read fails with ERR_HOST_UNREACHABLE -> retry fails with ERR_AUTH_REVOKED
+      .mockRejectedValueOnce(new PulseError("ERR_HOST_UNREACHABLE", "drop before revoke"))
+      .mockRejectedValueOnce(new PulseError("ERR_AUTH_REVOKED", "revoked on retry"))
+      // Call 4: reconnects cleanly and succeeds
+      .mockResolvedValueOnce({ ok: "recovered-after-revoked" });
+
+    const invoker = createPremiereAgentInvoker({
+      client: { connect, request } as unknown as PulseAgentClient,
+    });
+
+    await expect(
+      invoker.invoke(PREMIERE_METHODS.HEALTH_CHECK, {}, { tier: "read" }),
+    ).rejects.toMatchObject({ code: "ERR_HOST_UNREACHABLE", message: "drop retry" });
+    expect(connect).toHaveBeenCalledTimes(2);
+
+    // Must reconnect (3rd connect) because failed read retry reset connected = false
+    expect(await invoker.invoke(PREMIERE_METHODS.HEALTH_CHECK, {}, { tier: "read" })).toEqual({
+      ok: "recovered-after-unreachable",
+    });
+    expect(connect).toHaveBeenCalledTimes(3);
+
+    await expect(
+      invoker.invoke(PREMIERE_METHODS.HEALTH_CHECK, {}, { tier: "read" }),
+    ).rejects.toMatchObject({ code: "ERR_AUTH_REVOKED", message: "revoked on retry" });
+    expect(connect).toHaveBeenCalledTimes(4);
+
+    // Must reconnect (5th connect) because ERR_AUTH_REVOKED during retry reset connected = false
+    expect(await invoker.invoke(PREMIERE_METHODS.HEALTH_CHECK, {}, { tier: "read" })).toEqual({
+      ok: "recovered-after-revoked",
+    });
+    expect(connect).toHaveBeenCalledTimes(5);
+  });
+
   it("parses CLI arguments cleanly with env precedence and validation errors", () => {
     expect(parseCliArgs([], {})).toEqual({ clientId: "mcp-client" });
 

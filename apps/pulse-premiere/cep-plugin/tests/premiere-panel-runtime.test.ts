@@ -32,7 +32,7 @@ const BASE_CAPABILITIES: HostCapabilities = {
   adapterKind: "cep-es3",
   supportsAtomicUndoGroup: false,
   supportsSequenceSnapshot: true,
-  canEnumerateInstalledEffects: true,
+  canEnumerateInstalledEffects: false,
   canCaptureFrame: true,
 };
 
@@ -107,6 +107,14 @@ function createMockAdapter(overrides?: {
           verified: true,
           clip: null,
           warnings: [],
+        };
+      }
+      if (method === PREMIERE_METHODS.MANAGE_MARKERS) {
+        return {
+          sequenceId: "seq-1",
+          action: (params as { action?: string }).action ?? "list",
+          markers: [],
+          marker: null,
         };
       }
       if (method === PREMIERE_METHODS.CHECKPOINT_SEQUENCE) {
@@ -401,6 +409,139 @@ describe("PremierePanelRuntime", () => {
           (entry) => entry.status === "blocked" && entry.errorCode === "ERR_APPROVAL_TIMEOUT",
         ),
     ).toBe(true);
+  });
+
+  it("executes premiere.manage_markers action=list immediately without approval under Confirm Mode and logs tier=read", async () => {
+    const discoveryFilePath = await makeDiscoveryPath();
+    const secretStore = new MemorySecretStore();
+    const adapter = createMockAdapter();
+    const runtime = new PremierePanelRuntime({
+      adapter,
+      secretStore,
+      port: 0,
+      discoveryFilePath,
+      approvalTimeoutMs: 5_000,
+    });
+    runtimes.push(runtime);
+    const { port } = await runtime.start();
+    await runtime.startPairing("claude-code");
+    runtime.setConfirmMutations(true);
+
+    const seenPendingApprovals: Array<unknown> = [];
+    const unsubscribe = runtime.subscribe(() => {
+      if (runtime.getSnapshot().pendingApproval !== null) {
+        seenPendingApprovals.push(runtime.getSnapshot().pendingApproval);
+      }
+    });
+
+    const client = new PulseAgentClient({
+      app: "premiere",
+      clientId: "claude-code",
+      secretStore,
+      port,
+    });
+    clients.push(client);
+    await client.connect();
+
+    const res = await client.request<
+      { action: "list" },
+      { sequenceId: string; action: string; markers: unknown[] }
+    >(PREMIERE_METHODS.MANAGE_MARKERS, { action: "list" }, { tier: "read" });
+
+    unsubscribe();
+    expect(res).toEqual({ sequenceId: "seq-1", action: "list", markers: [], marker: null });
+    expect(seenPendingApprovals).toHaveLength(0);
+    expect(runtime.getSnapshot().pendingApproval).toBeNull();
+    expect(adapter.execute).toHaveBeenCalledWith(
+      PREMIERE_METHODS.MANAGE_MARKERS,
+      { action: "list" },
+      expect.objectContaining({ clientId: "claude-code", tier: "read" }),
+    );
+
+    const logEntry = runtime
+      .getSnapshot()
+      .actionLogs.find((entry) => entry.method === PREMIERE_METHODS.MANAGE_MARKERS);
+    expect(logEntry).toBeDefined();
+    expect(logEntry?.tier).toBe("read");
+    expect(logEntry?.status).toBe("success");
+  });
+
+  it("blocks parameterized destructive Premiere RPCs with spoofed read/mutate tiers at PulsePanelServer when allowDestructive is false", async () => {
+    const discoveryFilePath = await makeDiscoveryPath();
+    const secretStore = new MemorySecretStore();
+    const adapter = createMockAdapter();
+    const runtime = new PremierePanelRuntime({
+      adapter,
+      secretStore,
+      port: 0,
+      discoveryFilePath,
+    });
+    runtimes.push(runtime);
+    const { port } = await runtime.start();
+    await runtime.startPairing("claude-code");
+    expect(runtime.getSnapshot().allowDestructive).toBe(false);
+
+    const client = new PulseAgentClient({
+      app: "premiere",
+      clientId: "claude-code",
+      secretStore,
+      port,
+    });
+    clients.push(client);
+    await client.connect();
+
+    const cases: Array<{
+      method: string;
+      params: Record<string, unknown>;
+      spoofedTier: "read" | "mutate";
+    }> = [
+      {
+        method: PREMIERE_METHODS.EDIT_CLIPS,
+        params: {
+          action: "remove",
+          target: { mediaType: "video", trackIndex: 0, clipIndex: 0 },
+        },
+        spoofedTier: "read",
+      },
+      {
+        method: PREMIERE_METHODS.MANAGE_TRACKS,
+        params: {
+          action: "delete",
+          mediaType: "video",
+          trackIndex: 1,
+        },
+        spoofedTier: "mutate",
+      },
+      {
+        method: PREMIERE_METHODS.CHECKPOINT_SEQUENCE,
+        params: {
+          action: "undo",
+          steps: 1,
+          expectedUndoStackIndex: 5,
+        },
+        spoofedTier: "read",
+      },
+    ];
+
+    for (const testCase of cases) {
+      await expect(
+        client.request(testCase.method, testCase.params, { tier: testCase.spoofedTier }),
+      ).rejects.toSatisfy(
+        (err: unknown) => err instanceof PulseError && err.code === "ERR_PERMISSION_DENIED",
+      );
+    }
+
+    // Blocked at PulsePanelServer before ever reaching adapter.execute.
+    expect(adapter.execute).not.toHaveBeenCalled();
+
+    const blockedLogs = runtime.getSnapshot().actionLogs;
+    expect(blockedLogs).toHaveLength(cases.length);
+    for (let i = 0; i < cases.length; i += 1) {
+      expect(blockedLogs[i]?.method).toBe(cases[i]?.method);
+      expect(blockedLogs[i]?.tier).toBe("destructive");
+      expect(blockedLogs[i]?.status).toBe("blocked");
+      expect(blockedLogs[i]?.errorCode).toBe("ERR_PERMISSION_DENIED");
+    }
   });
 
   it("clears lingering pendingApproval banner when client mutate request times out and on stop()", async () => {

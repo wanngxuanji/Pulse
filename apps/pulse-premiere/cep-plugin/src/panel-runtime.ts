@@ -140,10 +140,10 @@ export class PremierePanelRuntime {
       discoveryFilePath: options.discoveryFilePath,
       approvalTimeoutMs: options.approvalTimeoutMs,
       approvalGate: (request) => this.enqueueApproval(request),
-      resolveMethodTier: (method) =>
+      resolveMethodTier: (method, params) =>
         typeof adapterWithResolver.resolveMethodTier === "function"
-          ? adapterWithResolver.resolveMethodTier(method)
-          : resolvePremiereMethodTier(method),
+          ? adapterWithResolver.resolveMethodTier(method, params)
+          : resolvePremiereMethodTier(method, params),
       now: this.now,
     });
 
@@ -493,14 +493,11 @@ export class PremierePanelRuntime {
    * honest empty list without failing.
    */
   async rescanEffects(): Promise<AeEffectInfo[]> {
-    const epoch = this.lifecycleEpoch;
-    if (epoch === this.lifecycleEpoch) {
-      this.updateSnapshot({
-        effects: [],
-        isScanningEffects: false,
-        lastError: null,
-      });
-    }
+    this.updateSnapshot({
+      effects: [],
+      isScanningEffects: false,
+      lastError: null,
+    });
     return [];
   }
 

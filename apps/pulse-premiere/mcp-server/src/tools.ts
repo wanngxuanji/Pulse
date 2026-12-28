@@ -401,7 +401,7 @@ export function registerPremiereTools(
   registerPremiereJsonTool(server, invoker, {
     name: "premiere_checkpoint_sequence",
     description:
-      "Create a sequence snapshot backup in _Pulse_Backups (action='create') or execute a guarded undo (action='undo', destructive tier).",
+      "Create a '[checkpoint]' cloned sequence snapshot via seq.clone() (action='create') or execute a guarded undo (action='undo', destructive tier).",
     method: PREMIERE_METHODS.CHECKPOINT_SEQUENCE,
     annotations: DESTRUCTIVE_ANNOTATIONS,
     inputSchema: PremiereCheckpointSequenceParamsSchema,
