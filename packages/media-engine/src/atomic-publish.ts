@@ -264,7 +264,6 @@ export async function stageAndPublishFile(
     } else {
       try {
         await link(tempPath, canonicalDest);
-        await unlink(tempPath);
       } catch (err) {
         const code = (err as NodeJS.ErrnoException).code;
         if (code === "EEXIST") {

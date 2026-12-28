@@ -114,10 +114,17 @@ function isLoopbackHost(hostname: string): boolean {
 }
 
 function isPrivateOrLoopbackHost(hostname: string): boolean {
-  const lower = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  const lower = hostname
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "")
+    .replace(/\.+$/, "");
   if (
     lower === "localhost" ||
     lower.endsWith(".localhost") ||
+    lower === "local" ||
+    lower.endsWith(".local") ||
+    lower === "internal" ||
+    lower.endsWith(".internal") ||
     lower === "::1" ||
     lower === "0.0.0.0"
   ) {
@@ -136,7 +143,7 @@ function isPrivateOrLoopbackHost(hostname: string): boolean {
     if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
   }
 
-  // IPv6 private / link-local / unspecified / IPv4-mapped literals
+  // IPv6 private / link-local / unspecified / IPv4-embedded (mapped, compatible, NAT64) literals
   if (lower.includes(":")) {
     if (
       lower === "::" ||
@@ -146,7 +153,10 @@ function isPrivateOrLoopbackHost(hostname: string): boolean {
       lower.startsWith("fe9") ||
       lower.startsWith("fea") ||
       lower.startsWith("feb") ||
-      lower.startsWith("::ffff:")
+      lower.startsWith("::ffff:") ||
+      /^::[0-9a-f]{1,4}(?::[0-9a-f]{1,4})?$/.test(lower) ||
+      lower.startsWith("64:ff9b::") ||
+      lower.startsWith("64:ff9b:1:")
     ) {
       return true;
     }

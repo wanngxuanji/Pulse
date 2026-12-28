@@ -550,6 +550,12 @@ describe("SfxCatalog.download", () => {
       "http://127.0.0.1:8080/sound.wav",
       "https://169.254.169.254/latest/meta-data/",
       "https://127.0.0.1/internal.wav",
+      "https://localhost./sound.wav",
+      "https://metadata.google.internal./sound.wav",
+      "https://printer.local./sound.wav",
+      "https://[::127.0.0.1]/sound.wav",
+      "https://[64:ff9b::127.0.0.1]/sound.wav",
+      "https://[64:ff9b:1::10.0.0.1]/sound.wav",
     ]) {
       await expect(
         catalog.download({ ...baseItem, downloadUrl: badUrl }, dir),
