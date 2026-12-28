@@ -7,9 +7,11 @@ import type {
   AeEffectInfo,
   ApprovalRequest,
   HostCapabilities,
+  LiveContextSummary,
 } from "@pulse/protocol";
 import {
   ActionLogView,
+  LiveContextBar,
   PanelShell,
   PluginCatalogView,
   PulsePanelApp,
@@ -776,5 +778,137 @@ describe("SecuritySettingsView", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Revoke failed: Keystore unavailable",
     );
+  });
+});
+
+describe("LiveContextBar", () => {
+  const premiereContext: LiveContextSummary = {
+    app: "premiere",
+    hasActiveTarget: true,
+    targetName: "Main Edit — Final Cut",
+    timecode: "00:01:12:08",
+    playheadSec: 72.266,
+    selectionCount: 2,
+    selectionLabels: ["Clip A", "Clip B"],
+    updatedAt: 1_735_300_050_000,
+  };
+
+  it("renders active target name, tabular-nums timecode, selection labels, and invokes Refresh & quick action", async () => {
+    const user = userEvent.setup();
+    const onRefresh = vi.fn();
+    const onQuickAction = vi.fn();
+
+    render(
+      <LiveContextBar
+        app="premiere"
+        context={premiereContext}
+        onRefresh={onRefresh}
+        onQuickAction={onQuickAction}
+        quickActionLabel="Snapshot"
+      />,
+    );
+
+    expect(screen.getByText("Main Edit — Final Cut")).toBeInTheDocument();
+    const timecodeEl = screen.getByText("00:01:12:08");
+    expect(timecodeEl).toBeInTheDocument();
+    expect(timecodeEl).toHaveClass("pulse-context-timecode");
+    expect(screen.getByText("2 selected · Clip A, Clip B")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /^refresh$/i }));
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole("button", { name: /^snapshot$/i }));
+    expect(onQuickAction).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders empty target states for Premiere and After Effects with fallback timecode", () => {
+    const { rerender } = render(<LiveContextBar app="premiere" context={null} />);
+
+    expect(screen.getByText("No active sequence")).toBeInTheDocument();
+    expect(screen.getByText("--:--:--:--")).toBeInTheDocument();
+    expect(screen.getByText("No clip selected")).toBeInTheDocument();
+
+    rerender(
+      <LiveContextBar
+        app="after-effects"
+        context={{
+          app: "after-effects",
+          hasActiveTarget: false,
+          targetName: null,
+          timecode: null,
+          playheadSec: null,
+          selectionCount: 0,
+          selectionLabels: [],
+          updatedAt: 1_735_300_055_000,
+        }}
+      />,
+    );
+
+    expect(screen.getByText("No active composition")).toBeInTheDocument();
+    expect(screen.getByText("--:--:--:--")).toBeInTheDocument();
+    expect(screen.getByText("No layer selected")).toBeInTheDocument();
+  });
+
+  it("disables Refresh while refreshing and surfaces inline error when quick action rejects", async () => {
+    const user = userEvent.setup();
+    const onQuickAction = vi.fn().mockRejectedValue(new Error("No sequence open"));
+
+    const { rerender } = render(
+      <LiveContextBar
+        app="premiere"
+        context={premiereContext}
+        isRefreshing={true}
+        onRefresh={vi.fn()}
+        onQuickAction={onQuickAction}
+        quickActionLabel="Snapshot"
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: /refresh/i })).toBeDisabled();
+
+    rerender(
+      <LiveContextBar
+        app="premiere"
+        context={premiereContext}
+        isRefreshing={false}
+        onRefresh={vi.fn()}
+        onQuickAction={onQuickAction}
+        quickActionLabel="Snapshot"
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: /^snapshot$/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Snapshot failed: No sequence open");
+  });
+
+  it("wires optional LiveContextBar props through PulsePanelApp above the tabs and omits bar when unset", async () => {
+    const user = userEvent.setup();
+    const onRefreshContext = vi.fn();
+    const onQuickAction = vi.fn();
+
+    const { rerender } = render(<PulsePanelApp {...createBaseProps()} />);
+    expect(screen.queryByRole("region", { name: /live context/i })).not.toBeInTheDocument();
+
+    rerender(
+      <PulsePanelApp
+        {...createBaseProps({
+          app: "premiere",
+          liveContext: premiereContext,
+          onRefreshContext,
+          onQuickAction,
+          quickActionLabel: "Snapshot",
+        })}
+      />,
+    );
+
+    const region = screen.getByRole("region", { name: /live context/i });
+    expect(region).toBeInTheDocument();
+    expect(within(region).getByText("Main Edit — Final Cut")).toBeInTheDocument();
+    expect(within(region).getByText("00:01:12:08")).toBeInTheDocument();
+
+    await user.click(within(region).getByRole("button", { name: /^refresh$/i }));
+    await user.click(within(region).getByRole("button", { name: /^snapshot$/i }));
+    expect(onRefreshContext).toHaveBeenCalledTimes(1);
+    expect(onQuickAction).toHaveBeenCalledTimes(1);
   });
 });

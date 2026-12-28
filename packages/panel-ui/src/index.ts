@@ -20,6 +20,11 @@ export function PulsePanelApp({
   allowDestructive,
   approveAllUntil,
   activePairing,
+  liveContext,
+  isRefreshingContext,
+  onRefreshContext,
+  onQuickAction,
+  quickActionLabel,
   onStartPairing,
   onRevokeClient,
   onToggleConfirmMutations,
@@ -77,6 +82,11 @@ export function PulsePanelApp({
     onTabChange: setActiveTab,
     pendingApproval,
     approveAllUntil,
+    liveContext,
+    isRefreshingContext,
+    onRefreshContext,
+    onQuickAction,
+    quickActionLabel,
     onResolveApproval,
     onToggleLock,
     activityAlertCount,
@@ -86,6 +96,7 @@ export function PulsePanelApp({
 }
 
 export { ActionLogView } from "./components/ActionLogView.js";
+export { LiveContextBar } from "./components/LiveContextBar.js";
 export { PanelShell } from "./components/PanelShell.js";
 export { PluginCatalogView } from "./components/PluginCatalogView.js";
 export { SecuritySettingsView } from "./components/SecuritySettingsView.js";
@@ -93,6 +104,7 @@ export type {
   ActionLogViewProps,
   ActivePairingDisplay,
   ConnectionState,
+  LiveContextBarProps,
   PanelShellProps,
   PanelTab,
   PluginCatalogViewProps,

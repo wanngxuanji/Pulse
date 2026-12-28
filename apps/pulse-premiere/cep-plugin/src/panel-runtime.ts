@@ -9,8 +9,10 @@ import {
   type ExecutionContext,
   type HostAdapter,
   type HostCapabilities,
+  type LiveContextSummary,
   type PermissionTier,
   type PremiereAssetKind,
+  type PremiereGetLiveContextResult,
   type PremiereInstalledAsset,
   type PremiereListInstalledAssetsResult,
 } from "@pulse/protocol";
@@ -24,6 +26,7 @@ import { resolvePremiereMethodTier } from "./premiere-host-adapter.js";
 
 const APP_ID = "premiere" as const;
 const DEFAULT_MAX_ACTION_LOGS = 500;
+const DEFAULT_LIVE_CONTEXT_POLL_MS = 1_500;
 
 const PREMIERE_ASSET_CATEGORIES: Record<PremiereAssetKind, string> = {
   video_effect: "Video Effects",
@@ -64,6 +67,7 @@ export interface PremierePanelRuntimeOptions {
   discoveryFilePath?: string;
   approvalTimeoutMs?: number;
   maxActionLogs?: number;
+  liveContextPollMs?: number;
   now?: () => number;
 }
 
@@ -76,6 +80,8 @@ export interface PremierePanelRuntimeSnapshot {
   actionLogs: ActionLogEntry[];
   effects: AeEffectInfo[];
   isScanningEffects: boolean;
+  liveContext: LiveContextSummary | null;
+  isRefreshingContext: boolean;
   pendingApproval: ApprovalRequest | null;
   confirmMutations: boolean;
   allowDestructive: boolean;
@@ -108,6 +114,46 @@ function normalizeMaxActionLogs(value: number | undefined): number {
   return value;
 }
 
+function normalizeLiveContextPollMs(value: number | undefined): number {
+  if (value === undefined) {
+    return DEFAULT_LIVE_CONTEXT_POLL_MS;
+  }
+  if (!Number.isFinite(value) || value <= 0) {
+    return 0;
+  }
+  return Math.floor(value);
+}
+
+function toPremiereLiveContextSummary(
+  result: PremiereGetLiveContextResult,
+  updatedAt: number,
+): LiveContextSummary {
+  const hasActiveTarget = Boolean(result?.hasActiveSequence && result.sequence);
+  const selectedVideo = Array.isArray(result?.selectedVideoClips) ? result.selectedVideoClips : [];
+  const selectedAudio = Array.isArray(result?.selectedAudioClips) ? result.selectedAudioClips : [];
+  const selectedAll = [...selectedVideo, ...selectedAudio];
+  const selectionLabels = selectedAll
+    .map((clip) => (typeof clip?.name === "string" ? clip.name.trim() : ""))
+    .filter((name) => name.length > 0)
+    .slice(0, 10);
+
+  return {
+    app: APP_ID,
+    hasActiveTarget,
+    targetName: hasActiveTarget ? (result.sequence?.name ?? null) : null,
+    timecode: hasActiveTarget && typeof result.timecode === "string" ? result.timecode : null,
+    playheadSec:
+      hasActiveTarget &&
+      typeof result.playheadSec === "number" &&
+      Number.isFinite(result.playheadSec)
+        ? Math.max(0, result.playheadSec)
+        : null,
+    selectionCount: selectedAll.length,
+    selectionLabels,
+    updatedAt: Math.max(0, Math.floor(updatedAt)),
+  };
+}
+
 function extractUndoStackIndex(result: unknown): number | null {
   if (typeof result !== "object" || result === null) {
     return null;
@@ -131,12 +177,16 @@ export class PremierePanelRuntime {
   private readonly secretStore: SecretStore;
   private readonly server: PulsePanelServer;
   private readonly maxActionLogs: number;
+  private readonly liveContextPollMs: number;
   private readonly now: () => number;
   private readonly listeners = new Set<() => void>();
   private readonly approvalQueue: DeferredApproval[] = [];
 
   private unsubscribeLogs: (() => void) | null = null;
   private unsubscribeClients: (() => void) | null = null;
+  private liveContextTimer: ReturnType<typeof setInterval> | null = null;
+  private liveContextSeq = 0;
+  private activeLiveContextToken: number | null = null;
   private lifecycleQueue: Promise<void> = Promise.resolve();
   private lifecycleEpoch = 0;
   private running = false;
@@ -148,6 +198,7 @@ export class PremierePanelRuntime {
     this.adapter = options.adapter;
     this.secretStore = options.secretStore;
     this.maxActionLogs = normalizeMaxActionLogs(options.maxActionLogs);
+    this.liveContextPollMs = normalizeLiveContextPollMs(options.liveContextPollMs);
     this.now = options.now ?? (() => Date.now());
 
     const observedAdapter: HostAdapter = {
@@ -192,6 +243,8 @@ export class PremierePanelRuntime {
       actionLogs: [],
       effects: [],
       isScanningEffects: false,
+      liveContext: null,
+      isRefreshingContext: false,
       pendingApproval: null,
       confirmMutations: policy.confirmMutations,
       allowDestructive: policy.allowDestructive,
@@ -340,6 +393,106 @@ export class PremierePanelRuntime {
       pendingApproval: nextPending,
       ...this.syncPolicyPatch(),
     });
+
+    if (
+      entry.status === "success" &&
+      entry.tier !== "read" &&
+      this.liveContextPollMs > 0 &&
+      this.running &&
+      !this.locked
+    ) {
+      void this.refreshLiveContextInternal("background");
+    }
+  }
+
+  private startLiveContextPoller(epoch: number): void {
+    this.stopLiveContextPoller();
+    if (
+      this.liveContextPollMs <= 0 ||
+      !this.running ||
+      this.locked ||
+      epoch !== this.lifecycleEpoch
+    ) {
+      return;
+    }
+
+    const timer = setInterval(() => {
+      if (
+        !this.running ||
+        this.locked ||
+        this.activeLiveContextToken !== null ||
+        epoch !== this.lifecycleEpoch
+      ) {
+        return;
+      }
+      void this.refreshLiveContextInternal("background");
+    }, this.liveContextPollMs);
+
+    if (
+      typeof timer === "object" &&
+      timer !== null &&
+      "unref" in timer &&
+      typeof timer.unref === "function"
+    ) {
+      timer.unref();
+    }
+    this.liveContextTimer = timer;
+  }
+
+  private stopLiveContextPoller(): void {
+    if (this.liveContextTimer !== null) {
+      clearInterval(this.liveContextTimer);
+      this.liveContextTimer = null;
+    }
+  }
+
+  private async refreshLiveContextInternal(
+    source: "manual" | "background",
+  ): Promise<LiveContextSummary | null> {
+    if (!this.running || this.locked || this.activeLiveContextToken !== null) {
+      return this.snapshot.liveContext;
+    }
+
+    const epoch = this.lifecycleEpoch;
+    const token = ++this.liveContextSeq;
+    this.activeLiveContextToken = token;
+    if (source === "manual") {
+      this.updateSnapshot({ isRefreshingContext: true });
+    }
+
+    try {
+      const result = await this.adapter.execute<
+        { includeEffects: boolean },
+        PremiereGetLiveContextResult
+      >(
+        PREMIERE_METHODS.GET_LIVE_CONTEXT,
+        { includeEffects: false },
+        {
+          requestId: `live-context-${this.now()}`,
+          clientId: "panel-ui",
+          tier: "read",
+        },
+      );
+      if (epoch !== this.lifecycleEpoch || !this.running || this.locked) {
+        return this.snapshot.liveContext;
+      }
+      this.observeUndoStackIndex(result);
+      const summary = toPremiereLiveContextSummary(result, this.now());
+      this.updateSnapshot({
+        liveContext: summary,
+        isRefreshingContext: false,
+      });
+      return summary;
+    } catch {
+      if (epoch === this.lifecycleEpoch && this.snapshot.isRefreshingContext) {
+        this.updateSnapshot({ isRefreshingContext: false });
+      }
+      return this.snapshot.liveContext;
+    } finally {
+      if (this.activeLiveContextToken === token) {
+        this.activeLiveContextToken = null;
+      }
+    }
   }
 
   private enqueueLifecycle<T>(task: () => Promise<T>): Promise<T> {
@@ -378,6 +531,7 @@ export class PremierePanelRuntime {
       port = started.port;
     } catch (err) {
       if (epoch === this.lifecycleEpoch) {
+        this.stopLiveContextPoller();
         this.unsubscribeLogs?.();
         this.unsubscribeLogs = null;
         this.unsubscribeClients?.();
@@ -386,6 +540,7 @@ export class PremierePanelRuntime {
         this.updateSnapshot({
           connectionState: "error",
           port: null,
+          isRefreshingContext: false,
           lastError: formatErrorMessage(err),
         });
       }
@@ -420,9 +575,12 @@ export class PremierePanelRuntime {
       capabilities,
       effects: [],
       isScanningEffects: false,
+      isRefreshingContext: false,
       lastError,
       ...this.syncPolicyPatch(),
     });
+
+    this.startLiveContextPoller(epoch);
 
     return { port };
   }
@@ -434,6 +592,8 @@ export class PremierePanelRuntime {
   private async stopInternal(): Promise<void> {
     this.lifecycleEpoch += 1;
     this.running = false;
+    this.stopLiveContextPoller();
+    this.activeLiveContextToken = null;
     this.unsubscribeLogs?.();
     this.unsubscribeLogs = null;
     this.unsubscribeClients?.();
@@ -447,6 +607,7 @@ export class PremierePanelRuntime {
       connectedClients: [],
       pendingApproval: null,
       isScanningEffects: false,
+      isRefreshingContext: false,
       ...this.syncPolicyPatch(),
     });
 
@@ -603,6 +764,34 @@ export class PremierePanelRuntime {
     });
   }
 
+  refreshLiveContext(): Promise<LiveContextSummary | null> {
+    return this.refreshLiveContextInternal("manual");
+  }
+
+  async createCheckpoint(label?: string): Promise<void> {
+    const normalizedLabel = label && label.trim().length > 0 ? label.trim() : "panel";
+    await this.runOnHost(async () => {
+      const result = await this.adapter.execute<
+        { action: "create"; label: string; backupBinName: string },
+        unknown
+      >(
+        PREMIERE_METHODS.CHECKPOINT_SEQUENCE,
+        {
+          action: "create",
+          label: normalizedLabel,
+          backupBinName: "_Pulse_Backups",
+        },
+        {
+          requestId: `checkpoint-${this.now()}`,
+          clientId: "panel-ui",
+          tier: "mutate",
+        },
+      );
+      this.observeUndoStackIndex(result);
+    });
+    await this.refreshLiveContext();
+  }
+
   async undoLast(): Promise<void> {
     await this.runOnHost(async () => {
       let expectedUndoStackIndex = this.lastKnownUndoStackIndex;
@@ -650,5 +839,9 @@ export class PremierePanelRuntime {
       );
       this.observeUndoStackIndex(undoResult);
     });
+
+    if (this.liveContextPollMs > 0 && this.running && !this.locked) {
+      void this.refreshLiveContextInternal("background");
+    }
   }
 }

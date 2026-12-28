@@ -3,17 +3,20 @@ import {
   AE_METHODS,
   type ActionLogEntry,
   type AeEffectInfo,
+  type AeGetLiveContextResult,
   type AeListEffectsResult,
   type ApprovalDecision,
   type ApprovalRequest,
   type HostAdapter,
   type HostCapabilities,
+  type LiveContextSummary,
 } from "@pulse/protocol";
 import { PulsePanelServer, createPairingBundle, type SecretStore } from "@pulse/security";
 import { resolveAeMethodTier } from "./ae-host-adapter.js";
 
 const APP_ID = "after-effects" as const;
 const DEFAULT_MAX_ACTION_LOGS = 500;
+const DEFAULT_LIVE_CONTEXT_POLL_MS = 1_500;
 
 export interface AePanelRuntimeOptions {
   adapter: HostAdapter;
@@ -22,6 +25,7 @@ export interface AePanelRuntimeOptions {
   discoveryFilePath?: string;
   approvalTimeoutMs?: number;
   maxActionLogs?: number;
+  liveContextPollMs?: number;
   now?: () => number;
 }
 
@@ -34,6 +38,8 @@ export interface AePanelRuntimeSnapshot {
   actionLogs: ActionLogEntry[];
   effects: AeEffectInfo[];
   isScanningEffects: boolean;
+  liveContext: LiveContextSummary | null;
+  isRefreshingContext: boolean;
   pendingApproval: ApprovalRequest | null;
   confirmMutations: boolean;
   allowDestructive: boolean;
@@ -65,6 +71,44 @@ function normalizeMaxActionLogs(value: number | undefined): number {
   return value;
 }
 
+function normalizeLiveContextPollMs(value: number | undefined): number {
+  if (value === undefined) {
+    return DEFAULT_LIVE_CONTEXT_POLL_MS;
+  }
+  if (!Number.isFinite(value) || value <= 0) {
+    return 0;
+  }
+  return Math.floor(value);
+}
+
+function toAeLiveContextSummary(
+  result: AeGetLiveContextResult,
+  updatedAt: number,
+): LiveContextSummary {
+  const hasActiveTarget = Boolean(result?.hasActiveComp && result.comp);
+  const selectedLayers = Array.isArray(result?.selectedLayers) ? result.selectedLayers : [];
+  const selectionLabels = selectedLayers
+    .map((layer) => (typeof layer?.name === "string" ? layer.name.trim() : ""))
+    .filter((name) => name.length > 0)
+    .slice(0, 10);
+
+  return {
+    app: APP_ID,
+    hasActiveTarget,
+    targetName: hasActiveTarget ? (result.comp?.name ?? null) : null,
+    timecode: hasActiveTarget && typeof result.timecode === "string" ? result.timecode : null,
+    playheadSec:
+      hasActiveTarget &&
+      typeof result.playheadSec === "number" &&
+      Number.isFinite(result.playheadSec)
+        ? Math.max(0, result.playheadSec)
+        : null,
+    selectionCount: selectedLayers.length,
+    selectionLabels,
+    updatedAt: Math.max(0, Math.floor(updatedAt)),
+  };
+}
+
 /**
  * Coordinates the After Effects `PulsePanelServer`, DPAPI/injected secret store,
  * pairing lifecycle, approval queue, and immutable UI snapshots for React.
@@ -74,12 +118,16 @@ export class AePanelRuntime {
   private readonly secretStore: SecretStore;
   private readonly server: PulsePanelServer;
   private readonly maxActionLogs: number;
+  private readonly liveContextPollMs: number;
   private readonly now: () => number;
   private readonly listeners = new Set<() => void>();
   private readonly approvalQueue: DeferredApproval[] = [];
 
   private unsubscribeLogs: (() => void) | null = null;
   private unsubscribeClients: (() => void) | null = null;
+  private liveContextTimer: ReturnType<typeof setInterval> | null = null;
+  private liveContextSeq = 0;
+  private activeLiveContextToken: number | null = null;
   private lifecycleQueue: Promise<void> = Promise.resolve();
   private lifecycleEpoch = 0;
   private running = false;
@@ -90,6 +138,7 @@ export class AePanelRuntime {
     this.adapter = options.adapter;
     this.secretStore = options.secretStore;
     this.maxActionLogs = normalizeMaxActionLogs(options.maxActionLogs);
+    this.liveContextPollMs = normalizeLiveContextPollMs(options.liveContextPollMs);
     this.now = options.now ?? (() => Date.now());
 
     this.server = new PulsePanelServer({
@@ -114,6 +163,8 @@ export class AePanelRuntime {
       actionLogs: [],
       effects: [],
       isScanningEffects: false,
+      liveContext: null,
+      isRefreshingContext: false,
       pendingApproval: null,
       confirmMutations: policy.confirmMutations,
       allowDestructive: policy.allowDestructive,
@@ -250,6 +301,102 @@ export class AePanelRuntime {
       pendingApproval: nextPending,
       ...this.syncPolicyPatch(),
     });
+
+    if (
+      entry.status === "success" &&
+      entry.tier !== "read" &&
+      this.liveContextPollMs > 0 &&
+      this.running &&
+      !this.locked
+    ) {
+      void this.refreshLiveContextInternal("background");
+    }
+  }
+
+  private startLiveContextPoller(epoch: number): void {
+    this.stopLiveContextPoller();
+    if (
+      this.liveContextPollMs <= 0 ||
+      !this.running ||
+      this.locked ||
+      epoch !== this.lifecycleEpoch
+    ) {
+      return;
+    }
+
+    const timer = setInterval(() => {
+      if (
+        !this.running ||
+        this.locked ||
+        this.activeLiveContextToken !== null ||
+        epoch !== this.lifecycleEpoch
+      ) {
+        return;
+      }
+      void this.refreshLiveContextInternal("background");
+    }, this.liveContextPollMs);
+
+    if (
+      typeof timer === "object" &&
+      timer !== null &&
+      "unref" in timer &&
+      typeof timer.unref === "function"
+    ) {
+      timer.unref();
+    }
+    this.liveContextTimer = timer;
+  }
+
+  private stopLiveContextPoller(): void {
+    if (this.liveContextTimer !== null) {
+      clearInterval(this.liveContextTimer);
+      this.liveContextTimer = null;
+    }
+  }
+
+  private async refreshLiveContextInternal(
+    source: "manual" | "background",
+  ): Promise<LiveContextSummary | null> {
+    if (!this.running || this.locked || this.activeLiveContextToken !== null) {
+      return this.snapshot.liveContext;
+    }
+
+    const epoch = this.lifecycleEpoch;
+    const token = ++this.liveContextSeq;
+    this.activeLiveContextToken = token;
+    if (source === "manual") {
+      this.updateSnapshot({ isRefreshingContext: true });
+    }
+
+    try {
+      const result = await this.adapter.execute<Record<string, never>, AeGetLiveContextResult>(
+        AE_METHODS.GET_LIVE_CONTEXT,
+        {},
+        {
+          requestId: `live-context-${this.now()}`,
+          clientId: "panel-ui",
+          tier: "read",
+        },
+      );
+      if (epoch !== this.lifecycleEpoch || !this.running || this.locked) {
+        return this.snapshot.liveContext;
+      }
+      const summary = toAeLiveContextSummary(result, this.now());
+      this.updateSnapshot({
+        liveContext: summary,
+        isRefreshingContext: false,
+      });
+      return summary;
+    } catch {
+      if (epoch === this.lifecycleEpoch && this.snapshot.isRefreshingContext) {
+        this.updateSnapshot({ isRefreshingContext: false });
+      }
+      return this.snapshot.liveContext;
+    } finally {
+      if (this.activeLiveContextToken === token) {
+        this.activeLiveContextToken = null;
+      }
+    }
   }
 
   private enqueueLifecycle<T>(task: () => Promise<T>): Promise<T> {
@@ -288,6 +435,7 @@ export class AePanelRuntime {
       port = started.port;
     } catch (err) {
       if (epoch === this.lifecycleEpoch) {
+        this.stopLiveContextPoller();
         this.unsubscribeLogs?.();
         this.unsubscribeLogs = null;
         this.unsubscribeClients?.();
@@ -296,6 +444,7 @@ export class AePanelRuntime {
         this.updateSnapshot({
           connectionState: "error",
           port: null,
+          isRefreshingContext: false,
           lastError: formatErrorMessage(err),
         });
       }
@@ -342,6 +491,8 @@ export class AePanelRuntime {
       }
     }
 
+    this.startLiveContextPoller(epoch);
+
     return { port };
   }
 
@@ -352,6 +503,8 @@ export class AePanelRuntime {
   private async stopInternal(): Promise<void> {
     this.lifecycleEpoch += 1;
     this.running = false;
+    this.stopLiveContextPoller();
+    this.activeLiveContextToken = null;
     this.unsubscribeLogs?.();
     this.unsubscribeLogs = null;
     this.unsubscribeClients?.();
@@ -365,6 +518,7 @@ export class AePanelRuntime {
       connectedClients: [],
       pendingApproval: null,
       isScanningEffects: false,
+      isRefreshingContext: false,
       ...this.syncPolicyPatch(),
     });
 
@@ -516,6 +670,10 @@ export class AePanelRuntime {
     });
   }
 
+  refreshLiveContext(): Promise<LiveContextSummary | null> {
+    return this.refreshLiveContextInternal("manual");
+  }
+
   async undoLast(): Promise<void> {
     await this.runOnHost(() =>
       this.adapter.execute(
@@ -528,5 +686,8 @@ export class AePanelRuntime {
         },
       ),
     );
+    if (this.liveContextPollMs > 0 && this.running && !this.locked) {
+      void this.refreshLiveContextInternal("background");
+    }
   }
 }

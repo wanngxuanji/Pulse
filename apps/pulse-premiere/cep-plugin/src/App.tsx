@@ -1,5 +1,5 @@
 import { PulsePanelApp } from "@pulse/panel-ui";
-import type { AeEffectInfo, ApprovalDecision } from "@pulse/protocol";
+import type { AeEffectInfo, ApprovalDecision, LiveContextSummary } from "@pulse/protocol";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import type { PremierePanelRuntimeSnapshot } from "./panel-runtime.js";
 
@@ -9,6 +9,8 @@ export interface PanelRuntimeController {
   startPairing(clientId: string): Promise<unknown>;
   revokeClient(clientId: string): Promise<void>;
   rescanEffects(): Promise<AeEffectInfo[]>;
+  refreshLiveContext(): Promise<LiveContextSummary | null>;
+  createCheckpoint(label?: string): Promise<void>;
   resolveApproval(requestId: string, decision: ApprovalDecision): void;
   setConfirmMutations(enabled: boolean): void;
   setAllowDestructive(enabled: boolean): void;
@@ -81,6 +83,8 @@ function createPreviewController(): PanelRuntimeController {
     actionLogs: [],
     effects: [],
     isScanningEffects: false,
+    liveContext: null,
+    isRefreshingContext: false,
     pendingApproval: null,
     confirmMutations: false,
     allowDestructive: false,
@@ -112,6 +116,12 @@ function createPreviewController(): PanelRuntimeController {
     },
     async rescanEffects() {
       return [];
+    },
+    async refreshLiveContext() {
+      return snapshot.liveContext;
+    },
+    async createCheckpoint() {
+      throw new Error("Snapshot is only available inside Adobe Premiere Pro CEP 12.");
     },
     resolveApproval() {
       update({ pendingApproval: null });
@@ -290,6 +300,15 @@ export function App({ runtime: injectedRuntime }: AppProps) {
         actionLogs={snapshot.actionLogs}
         effects={snapshot.effects}
         isScanningEffects={snapshot.isScanningEffects}
+        liveContext={snapshot.liveContext}
+        isRefreshingContext={snapshot.isRefreshingContext}
+        onRefreshContext={async () => {
+          await state.controller.refreshLiveContext();
+        }}
+        onQuickAction={async () => {
+          await state.controller.createCheckpoint("panel");
+        }}
+        quickActionLabel="Snapshot"
         pendingApproval={snapshot.pendingApproval}
         confirmMutations={snapshot.confirmMutations}
         allowDestructive={snapshot.allowDestructive}
