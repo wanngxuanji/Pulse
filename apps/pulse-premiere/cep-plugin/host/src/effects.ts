@@ -15,6 +15,7 @@ import {
   findQeTrackItemByTicks,
   makeHostError,
   readTimeTicks,
+  tryEnableQe,
 } from "./ticks";
 
 function foldString(value: string): string {
@@ -540,6 +541,93 @@ export function handleCreateCaptionTrack(params: Record<string, unknown>): Recor
     startSec: startSec,
     created: created,
     projectItemNodeId: String(item.nodeId || ""),
+    warnings: warnings,
+  };
+}
+
+function sanitizeQeNameList(raw: unknown): string[] {
+  var out: string[] = [];
+  if (!raw || typeof raw !== "object") {
+    return out;
+  }
+  var listObj = raw as { length?: unknown; [index: number]: unknown };
+  var len = typeof listObj.length === "number" ? Math.floor(listObj.length) : 0;
+  var seen: Record<string, boolean> = {};
+  for (var i = 0; i < len; i += 1) {
+    var val = listObj[i];
+    if (typeof val !== "string") {
+      continue;
+    }
+    var cleaned = val.replace(/^\s+|\s+$/g, "");
+    if (cleaned.length === 0) {
+      continue;
+    }
+    if (!Object.prototype.hasOwnProperty.call(seen, cleaned)) {
+      seen[cleaned] = true;
+      out.push(cleaned);
+    }
+  }
+  return out;
+}
+
+export function handleListInstalledEffects(): Record<string, unknown> {
+  var videoEffects: string[] = [];
+  var audioEffects: string[] = [];
+  var videoTransitions: string[] = [];
+  var audioTransitions: string[] = [];
+  var warnings: string[] = [];
+
+  var q = tryEnableQe();
+  if (!q || !q.project) {
+    warnings.push("Premiere Pro QE DOM is not available for effect/transition enumeration");
+    return {
+      videoEffects: videoEffects,
+      audioEffects: audioEffects,
+      videoTransitions: videoTransitions,
+      audioTransitions: audioTransitions,
+      warnings: warnings,
+    };
+  }
+
+  var qeProj = q.project;
+
+  try {
+    if (typeof qeProj.getVideoEffectList === "function") {
+      videoEffects = sanitizeQeNameList(qeProj.getVideoEffectList());
+    }
+  } catch (veErr) {
+    warnings.push("Failed to enumerate QE video effects: " + String(veErr));
+  }
+
+  try {
+    if (typeof qeProj.getAudioEffectList === "function") {
+      audioEffects = sanitizeQeNameList(qeProj.getAudioEffectList());
+    }
+  } catch (aeErr) {
+    warnings.push("Failed to enumerate QE audio effects: " + String(aeErr));
+  }
+
+  try {
+    if (typeof qeProj.getVideoTransitionList === "function") {
+      videoTransitions = sanitizeQeNameList(qeProj.getVideoTransitionList());
+    }
+  } catch (vtErr) {
+    warnings.push("Failed to enumerate QE video transitions: " + String(vtErr));
+  }
+
+  try {
+    if (typeof qeProj.getAudioTransitionList === "function") {
+      audioTransitions = sanitizeQeNameList(qeProj.getAudioTransitionList());
+    }
+  } catch (atErr) {
+    warnings.push("Failed to enumerate QE audio transitions: " + String(atErr));
+  }
+
+  return {
+    videoEffects: videoEffects,
+    audioEffects: audioEffects,
+    videoTransitions: videoTransitions,
+    audioTransitions: audioTransitions,
     warnings: warnings,
   };
 }

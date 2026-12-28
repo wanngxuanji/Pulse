@@ -1639,7 +1639,7 @@ describe("PremiereCepHostAdapter", () => {
       adapterKind: "cep-es3",
       supportsAtomicUndoGroup: false,
       supportsSequenceSnapshot: true,
-      canEnumerateInstalledEffects: false,
+      canEnumerateInstalledEffects: true,
       canCaptureFrame: true,
     });
 

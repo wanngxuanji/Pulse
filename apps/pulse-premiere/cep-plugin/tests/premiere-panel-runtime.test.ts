@@ -32,7 +32,7 @@ const BASE_CAPABILITIES: HostCapabilities = {
   adapterKind: "cep-es3",
   supportsAtomicUndoGroup: false,
   supportsSequenceSnapshot: true,
-  canEnumerateInstalledEffects: false,
+  canEnumerateInstalledEffects: true,
   canCaptureFrame: true,
 };
 
@@ -117,6 +117,70 @@ function createMockAdapter(overrides?: {
           marker: null,
         };
       }
+      if (method === PREMIERE_METHODS.LIST_INSTALLED_ASSETS) {
+        return {
+          assets: [
+            {
+              kind: "video_effect",
+              name: "Lumetri Color",
+              matchName: "Lumetri Color",
+              category: "Video Effects",
+              source: "qe",
+              readOnly: false,
+            },
+            {
+              kind: "audio_effect",
+              name: "Parametric Equalizer",
+              matchName: "Parametric Equalizer",
+              category: "Audio Effects",
+              source: "qe",
+              readOnly: false,
+            },
+            {
+              kind: "video_transition",
+              name: "Cross Dissolve",
+              matchName: "Cross Dissolve",
+              category: "Video Transitions",
+              source: "qe",
+              readOnly: false,
+            },
+            {
+              kind: "audio_transition",
+              name: "Constant Power",
+              matchName: "Constant Power",
+              category: "Audio Transitions",
+              source: "qe",
+              readOnly: false,
+            },
+            {
+              kind: "mogrt",
+              name: "Lower Third VN",
+              category: "Graphics Templates (.mogrt)",
+              path: "C:\\Users\\Editor\\AppData\\Roaming\\Adobe\\Common\\Motion Graphics Templates\\lower-third.mogrt",
+              source: "filesystem",
+              readOnly: false,
+            },
+            {
+              kind: "lut",
+              name: "SLOG3_Rec709",
+              category: "Lumetri LUTs",
+              path: "C:\\Users\\Editor\\AppData\\Roaming\\Adobe\\Common\\LUTs\\SLOG3_Rec709.cube",
+              source: "filesystem",
+              readOnly: false,
+            },
+            {
+              kind: "preset",
+              name: "Zoom Pop",
+              category: "Presets (.prfpset · read-only)",
+              path: "C:\\Users\\Editor\\Documents\\Adobe\\Premiere Pro\\25.0\\Profile-Editor\\Effect Presets and Custom Items.prfpset",
+              source: "filesystem",
+              readOnly: true,
+            },
+          ],
+          totalCount: 7,
+          warnings: [],
+        };
+      }
       if (method === PREMIERE_METHODS.CHECKPOINT_SEQUENCE) {
         const p = params as { action: string; steps?: number; expectedUndoStackIndex?: number };
         if (p.action === "undo") {
@@ -182,7 +246,7 @@ afterEach(async () => {
 });
 
 describe("PremierePanelRuntime", () => {
-  it("starts loopback server, writes premiere discovery record, loads capabilities, and returns empty effects safely", async () => {
+  it("starts loopback server, writes premiere discovery record, loads capabilities, and populates effects on rescanEffects()", async () => {
     const discoveryFilePath = await makeDiscoveryPath();
     const secretStore = new MemorySecretStore();
     const adapter = createMockAdapter();
@@ -210,15 +274,27 @@ describe("PremierePanelRuntime", () => {
     expect(after.connectionState).toBe("listening");
     expect(after.port).toBe(port);
     expect(after.capabilities).toEqual(BASE_CAPABILITIES);
+    expect(after.capabilities?.canEnumerateInstalledEffects).toBe(true);
     expect(after.effects).toEqual([]);
     expect(after.isScanningEffects).toBe(false);
     expect(after.pairedClients).toEqual([]);
     expect(after.lastError).toBeNull();
 
     const rescanned = await runtime.rescanEffects();
-    expect(rescanned).toEqual([]);
-    expect(runtime.getSnapshot().effects).toEqual([]);
+    expect(rescanned).toHaveLength(7);
+    expect(runtime.getSnapshot().effects).toEqual(rescanned);
     expect(runtime.getSnapshot().isScanningEffects).toBe(false);
+    expect(rescanned.map((e) => e.category)).toEqual([
+      "Video Effects",
+      "Audio Effects",
+      "Video Transitions",
+      "Audio Transitions",
+      "Graphics Templates (.mogrt)",
+      "Lumetri LUTs",
+      "Presets (.prfpset · read-only)",
+    ]);
+    // Every matchName must be unique so React list keys in PluginCatalogView never collide
+    expect(new Set(rescanned.map((e) => e.matchName)).size).toBe(rescanned.length);
 
     const discovery = await readEndpointDiscovery(discoveryFilePath, "premiere");
     expect(discovery).not.toBeNull();

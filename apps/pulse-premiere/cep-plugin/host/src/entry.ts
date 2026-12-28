@@ -3,6 +3,7 @@ import { handleCheckpointSequence } from "./checkpoint";
 import {
   handleApplyEffectOrTransition,
   handleCreateCaptionTrack,
+  handleListInstalledEffects,
   handleManageMarkers,
 } from "./effects";
 import { handleGetProjectState, handleGetTimelineState, handleHealthCheck } from "./introspect";
@@ -105,6 +106,9 @@ function dispatch(jsonPayload: string): string {
         break;
       case "premiere.export_sequence":
         data = handleExportSequence(params);
+        break;
+      case "premiere.list_installed_assets":
+        data = handleListInstalledEffects();
         break;
       default:
         throw makeHostError("ERR_INVALID_PARAMS", "Unknown Premiere Pro method: " + method);

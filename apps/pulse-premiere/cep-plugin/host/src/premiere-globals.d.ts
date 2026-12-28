@@ -239,12 +239,12 @@ interface PremiereQeProject {
   undo?(): boolean | void;
   getVideoEffectByName?(name: string): PremiereQeEffect | null | undefined;
   getAudioEffectByName?(name: string): PremiereQeEffect | null | undefined;
-  getVideoEffectList?(): string[];
-  getAudioEffectList?(): string[];
+  getVideoEffectList?(): string[] | null | undefined;
+  getAudioEffectList?(): string[] | null | undefined;
   getVideoTransitionByName?(name: string): PremiereQeTransition | null | undefined;
   getAudioTransitionByName?(name: string): PremiereQeTransition | null | undefined;
-  getVideoTransitionList?(): string[];
-  getAudioTransitionList?(): string[];
+  getVideoTransitionList?(): string[] | null | undefined;
+  getAudioTransitionList?(): string[] | null | undefined;
 }
 
 interface PremiereQeNamespace {

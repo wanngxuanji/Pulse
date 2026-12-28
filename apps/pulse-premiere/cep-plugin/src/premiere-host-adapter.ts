@@ -28,6 +28,8 @@ import {
   PremiereHealthCheckResultSchema,
   PremiereImportMediaParamsSchema,
   PremiereImportMediaResultSchema,
+  PremiereListInstalledAssetsParamsSchema,
+  PremiereListInstalledAssetsResultSchema,
   PremiereManageMarkersParamsSchema,
   PremiereManageMarkersResultSchema,
   PremiereManageTracksParamsSchema,
@@ -44,8 +46,10 @@ import {
   type HostAdapter,
   type HostCapabilities,
   type PermissionTier,
+  type PremiereInstalledAsset,
 } from "@pulse/protocol";
 import { z } from "zod";
+import { scanLocalPremiereAssets, type LocalAssetScanOptions } from "./asset-scanner.js";
 
 export type EvalScriptFn = (script: string) => Promise<string>;
 
@@ -56,6 +60,7 @@ export interface PremiereCepHostAdapterOptions {
   tempDir?: string;
   evalTimeoutMs?: number;
   captureTimeoutMs?: number;
+  localAssetScanOptions?: LocalAssetScanOptions;
 }
 
 const DEFAULT_EVAL_TIMEOUT_MS = 15_000;
@@ -195,6 +200,14 @@ const RawCaptureFrameHostResultSchema = z.object({
   sequenceName: z.string().min(1),
 });
 
+const RawListInstalledEffectsHostResultSchema = z.object({
+  videoEffects: z.array(z.string()).default([]),
+  audioEffects: z.array(z.string()).default([]),
+  videoTransitions: z.array(z.string()).default([]),
+  audioTransitions: z.array(z.string()).default([]),
+  warnings: z.array(z.string()).default([]),
+});
+
 const HostEnvelopeSchema = z.union([
   z.object({
     ok: z.literal(true),
@@ -290,6 +303,11 @@ const METHOD_CONTRACTS: Record<string, MethodContract> = {
     paramsSchema: PremiereExportSequenceParamsSchema,
     resultSchema: PremiereExportSequenceResultSchema,
   },
+  [PREMIERE_METHODS.LIST_INSTALLED_ASSETS]: {
+    paramsSchema: PremiereListInstalledAssetsParamsSchema,
+    resultSchema: PremiereListInstalledAssetsResultSchema,
+    allowUndefinedParams: true,
+  },
 };
 
 function readActionField(params: unknown): string | undefined {
@@ -311,6 +329,7 @@ export function resolvePremiereMethodTier(method: string, params?: unknown): Per
     case PREMIERE_METHODS.GET_PROJECT_STATE:
     case PREMIERE_METHODS.GET_TIMELINE_STATE:
     case PREMIERE_METHODS.CAPTURE_FRAME:
+    case PREMIERE_METHODS.LIST_INSTALLED_ASSETS:
       return "read";
     case PREMIERE_METHODS.MANAGE_MARKERS:
       return action === "list" ? "read" : "mutate";
@@ -463,6 +482,7 @@ export class PremiereCepHostAdapter implements HostAdapter {
   private readonly tempDir: string;
   private readonly evalTimeoutMs: number;
   private readonly captureTimeoutMs: number;
+  private readonly localAssetScanOptions?: LocalAssetScanOptions;
   private evalScriptBusy = false;
   private resolvedHostMeta?: { jsxPath: string; hash: string };
   private hostMetaPromise?: Promise<{ jsxPath: string; hash: string }>;
@@ -474,6 +494,7 @@ export class PremiereCepHostAdapter implements HostAdapter {
     this.tempDir = options.tempDir ?? os.tmpdir();
     this.evalTimeoutMs = options.evalTimeoutMs ?? DEFAULT_EVAL_TIMEOUT_MS;
     this.captureTimeoutMs = options.captureTimeoutMs ?? DEFAULT_CAPTURE_TIMEOUT_MS;
+    this.localAssetScanOptions = options.localAssetScanOptions;
   }
 
   resolveMethodTier(method: string, params?: unknown): PermissionTier {
@@ -497,7 +518,7 @@ export class PremiereCepHostAdapter implements HostAdapter {
       adapterKind: "cep-es3",
       supportsAtomicUndoGroup: false,
       supportsSequenceSnapshot: true,
-      canEnumerateInstalledEffects: false,
+      canEnumerateInstalledEffects: true,
       canCaptureFrame: true,
     };
   }
@@ -538,6 +559,13 @@ export class PremiereCepHostAdapter implements HostAdapter {
     if (method === PREMIERE_METHODS.CAPTURE_FRAME) {
       return (await this.executeCaptureFrame(
         parsedParams.data as z.infer<typeof PremiereCaptureFrameParamsSchema>,
+        ctx,
+      )) as TResult;
+    }
+
+    if (method === PREMIERE_METHODS.LIST_INSTALLED_ASSETS) {
+      return (await this.executeListInstalledAssets(
+        parsedParams.data as z.infer<typeof PremiereListInstalledAssetsParamsSchema>,
         ctx,
       )) as TResult;
     }
@@ -664,6 +692,140 @@ export class PremiereCepHostAdapter implements HostAdapter {
     } finally {
       await fs.unlink(expectedPngPath).catch(() => undefined);
     }
+  }
+
+  private async executeListInstalledAssets(
+    params: z.infer<typeof PremiereListInstalledAssetsParamsSchema>,
+    ctx: ExecutionContext,
+  ): Promise<z.infer<typeof PremiereListInstalledAssetsResultSchema>> {
+    const kindFilter = params.kinds ? new Set(params.kinds) : null;
+    const needQe =
+      !kindFilter ||
+      kindFilter.has("video_effect") ||
+      kindFilter.has("audio_effect") ||
+      kindFilter.has("video_transition") ||
+      kindFilter.has("audio_transition");
+    const needMogrt = !kindFilter || kindFilter.has("mogrt");
+    const needLuts = !kindFilter || kindFilter.has("lut");
+    const needPresets = !kindFilter || kindFilter.has("preset");
+
+    const assets: PremiereInstalledAsset[] = [];
+    const warnings: string[] = [];
+
+    if (needQe) {
+      const rawHost = await this.invokeHost(
+        PREMIERE_METHODS.LIST_INSTALLED_ASSETS,
+        {},
+        this.evalTimeoutMs,
+        ctx.signal,
+      );
+      const parsedHost = RawListInstalledEffectsHostResultSchema.safeParse(rawHost);
+      if (!parsedHost.success) {
+        throw new PulseError(
+          "ERR_HOST_EXECUTION",
+          `Invalid result payload returned by ${PREMIERE_METHODS.LIST_INSTALLED_ASSETS}`,
+          { issues: parsedHost.error.issues },
+        );
+      }
+
+      warnings.push(...parsedHost.data.warnings);
+
+      for (const name of parsedHost.data.videoEffects) {
+        if (name.trim().length > 0) {
+          assets.push({
+            kind: "video_effect",
+            name,
+            matchName: name,
+            category: "Video Effects",
+            source: "qe",
+            readOnly: false,
+          });
+        }
+      }
+      for (const name of parsedHost.data.audioEffects) {
+        if (name.trim().length > 0) {
+          assets.push({
+            kind: "audio_effect",
+            name,
+            matchName: name,
+            category: "Audio Effects",
+            source: "qe",
+            readOnly: false,
+          });
+        }
+      }
+      for (const name of parsedHost.data.videoTransitions) {
+        if (name.trim().length > 0) {
+          assets.push({
+            kind: "video_transition",
+            name,
+            matchName: name,
+            category: "Video Transitions",
+            source: "qe",
+            readOnly: false,
+          });
+        }
+      }
+      for (const name of parsedHost.data.audioTransitions) {
+        if (name.trim().length > 0) {
+          assets.push({
+            kind: "audio_transition",
+            name,
+            matchName: name,
+            category: "Audio Transitions",
+            source: "qe",
+            readOnly: false,
+          });
+        }
+      }
+    }
+
+    if (needMogrt || needLuts || needPresets) {
+      const localScan = await scanLocalPremiereAssets({
+        ...this.localAssetScanOptions,
+        includeMogrt: (this.localAssetScanOptions?.includeMogrt ?? true) && needMogrt,
+        includeLuts: (this.localAssetScanOptions?.includeLuts ?? true) && needLuts,
+        includePresets: (this.localAssetScanOptions?.includePresets ?? true) && needPresets,
+        includeMogrtControls: params.includeMogrtControls,
+      });
+      assets.push(...localScan.assets);
+      warnings.push(...localScan.warnings);
+    }
+
+    const searchQuery = params.search?.trim().toLowerCase() ?? "";
+    const filtered = assets.filter((asset) => {
+      if (kindFilter && !kindFilter.has(asset.kind)) {
+        return false;
+      }
+      if (searchQuery.length > 0) {
+        const haystack = [asset.name, asset.matchName ?? "", asset.category ?? "", asset.path ?? ""]
+          .join(" ")
+          .toLowerCase();
+        if (!haystack.includes(searchQuery)) {
+          return false;
+        }
+      }
+      return true;
+    });
+
+    const totalCount = filtered.length;
+    const limitedAssets =
+      params.maxResults !== undefined ? filtered.slice(0, params.maxResults) : filtered;
+
+    const validated = PremiereListInstalledAssetsResultSchema.safeParse({
+      assets: limitedAssets,
+      totalCount,
+      warnings,
+    });
+    if (!validated.success) {
+      throw new PulseError(
+        "ERR_HOST_EXECUTION",
+        `Installed assets result failed validation for ${PREMIERE_METHODS.LIST_INSTALLED_ASSETS}`,
+        { issues: validated.error.issues },
+      );
+    }
+
+    return validated.data;
   }
 
   private async invokeHost(
