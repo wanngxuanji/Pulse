@@ -1,0 +1,624 @@
+import { randomBytes } from "node:crypto";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { AE_METHODS, PREMIERE_METHODS } from "@pulse/protocol";
+import { MemorySecretStore, createPairingBundle, writeEndpointDiscovery } from "@pulse/security";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { parseCliCommand, runCli } from "../src/cli.js";
+import { deployCepExtension, type ExecFileFn } from "../src/cep-deploy.js";
+import { runDoctor } from "../src/commands/doctor.js";
+import { formatPairResult, runPair } from "../src/commands/pair.js";
+import { runSetup } from "../src/commands/setup.js";
+import { runSkillsInstall, runSkillsList } from "../src/commands/skills.js";
+import {
+  resolveCepExtensionsDir,
+  resolveMcpConfigPath,
+  resolvePulseDataDir,
+} from "../src/paths.js";
+
+const tempDirs: string[] = [];
+
+async function makeTempDir(prefix: string): Promise<string> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+async function createMockCepBundle(
+  bundleDir: string,
+  app: "premiere" | "after-effects",
+): Promise<void> {
+  await fs.mkdir(path.join(bundleDir, "CSXS"), { recursive: true });
+  await fs.mkdir(path.join(bundleDir, "host"), { recursive: true });
+  await fs.writeFile(
+    path.join(bundleDir, "CSXS", "manifest.xml"),
+    `<ExtensionManifest ExtensionBundleId="${app === "premiere" ? "com.pulse.premiere" : "com.pulse.ae"}"/>`,
+    "utf8",
+  );
+  await fs.writeFile(path.join(bundleDir, "panel-runtime.cjs"), "// mock runtime\n", "utf8");
+  const jsxName = app === "premiere" ? "pulse-premiere-host.jsx" : "pulse-ae-host.jsx";
+  await fs.writeFile(path.join(bundleDir, "host", jsxName), "// mock jsx\n", "utf8");
+}
+
+async function createMockSkillsRoot(skillsRoot: string): Promise<void> {
+  const skillDir = path.join(skillsRoot, "pulse-premiere-coeditor");
+  await fs.mkdir(skillDir, { recursive: true });
+  await fs.writeFile(
+    path.join(skillDir, "SKILL.md"),
+    [
+      "---",
+      "name: pulse-premiere-coeditor",
+      "description: Premiere co-editor skill",
+      "---",
+      "# Pulse Premiere Co-Editor",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+}
+
+afterEach(async () => {
+  await Promise.all(
+    tempDirs.splice(0, tempDirs.length).map((dir) => fs.rm(dir, { recursive: true, force: true })),
+  );
+});
+
+describe("runSetup (Review Focus #2 — zero global agent config pollution by default)", () => {
+  it("deploys CEP bundles, merges MCP configs, and installs skills strictly inside projectDir while leaving fakeHomeDir untouched", async () => {
+    const root = await makeTempDir("pulse-setup-");
+    const repoRoot = path.join(root, "repo");
+    const projectDir = path.join(root, "project");
+    const fakeHomeDir = path.join(root, "fake-home");
+    const fakeExtensionsDir = path.join(root, "fake-appdata", "Adobe", "CEP", "extensions");
+    const skillsRoot = path.join(repoRoot, ".agents", "skills");
+
+    await fs.mkdir(projectDir, { recursive: true });
+    await fs.mkdir(fakeHomeDir, { recursive: true });
+    await createMockCepBundle(
+      path.join(repoRoot, "apps", "pulse-premiere", "cep-plugin", "dist", "cep"),
+      "premiere",
+    );
+    await createMockCepBundle(
+      path.join(repoRoot, "apps", "pulse-ae", "cep-plugin", "dist", "cep"),
+      "after-effects",
+    );
+    await createMockSkillsRoot(skillsRoot);
+
+    const execFileMock = vi.fn<ExecFileFn>().mockResolvedValue({ stdout: "", stderr: "" });
+
+    const result = await runSetup({
+      repoRoot,
+      projectDir,
+      homeDir: fakeHomeDir,
+      extensionsDir: fakeExtensionsDir,
+      skillsRoot,
+      platform: "win32",
+      clientId: "test-client",
+      nodeExecPath: "C:\\Program Files\\nodejs\\node.exe",
+      execFileImpl: execFileMock,
+    });
+
+    expect(result.scope).toBe("project");
+    expect(result.cepDeployments).toHaveLength(2);
+    expect(result.debugMode.applied).toBe(true);
+    expect(result.debugMode.keys).toEqual([
+      "HKCU\\Software\\Adobe\\CSXS.11",
+      "HKCU\\Software\\Adobe\\CSXS.12",
+    ]);
+
+    // Verify reg.exe was called cleanly with array arguments
+    expect(execFileMock).toHaveBeenCalledTimes(2);
+    expect(execFileMock).toHaveBeenNthCalledWith(
+      1,
+      "reg.exe",
+      [
+        "add",
+        "HKCU\\Software\\Adobe\\CSXS.11",
+        "/v",
+        "PlayerDebugMode",
+        "/t",
+        "REG_SZ",
+        "/d",
+        "1",
+        "/f",
+      ],
+      expect.objectContaining({ windowsHide: true }),
+    );
+
+    // Verify CEP extensions were deployed into fakeExtensionsDir
+    await expect(
+      fs.stat(path.join(fakeExtensionsDir, "com.pulse.premiere", "CSXS", "manifest.xml")),
+    ).resolves.toBeDefined();
+    await expect(
+      fs.stat(path.join(fakeExtensionsDir, "com.pulse.ae", "host", "pulse-ae-host.jsx")),
+    ).resolves.toBeDefined();
+
+    // Verify project-local MCP configs exist inside projectDir
+    await expect(fs.stat(path.join(projectDir, ".mcp.json"))).resolves.toBeDefined();
+    await expect(fs.stat(path.join(projectDir, ".antigravity", "mcp.json"))).resolves.toBeDefined();
+    await expect(fs.stat(path.join(projectDir, ".codex", "config.toml"))).resolves.toBeDefined();
+
+    // Verify project-local skills were installed
+    await expect(
+      fs.stat(path.join(projectDir, ".claude", "skills", "pulse-premiere-coeditor", "SKILL.md")),
+    ).resolves.toBeDefined();
+    await expect(
+      fs.stat(path.join(projectDir, ".agents", "skills", "pulse-premiere-coeditor", "SKILL.md")),
+    ).resolves.toBeDefined();
+
+    // CRITICAL: fakeHomeDir must remain completely empty (zero global writes!)
+    const homeEntries = await fs.readdir(fakeHomeDir);
+    expect(homeEntries).toEqual([]);
+  });
+});
+
+describe("runPair (zero secret leakage)", () => {
+  it("decrypts a real createPairingBundle payload, saves secret to SecretStore, verifies health_check, and leaks zero secret/PIN bytes", async () => {
+    const rawSecret = randomBytes(32);
+    const secretHex = rawSecret.toString("hex");
+    const secretB64 = rawSecret.toString("base64");
+    const secretB64Url = rawSecret.toString("base64url");
+
+    const bundle = await createPairingBundle({
+      app: "premiere",
+      clientId: "claude-editor",
+      secret: rawSecret,
+    });
+
+    const store = new MemorySecretStore();
+    const requestMock = vi.fn().mockResolvedValue({ ok: true, hostVersion: "25.0" });
+    const connectMock = vi.fn().mockResolvedValue(undefined);
+    const disconnectMock = vi.fn().mockResolvedValue(undefined);
+
+    const result = await runPair({
+      pairingKey: bundle.pairingKey,
+      pin: bundle.pin,
+      secretStore: store,
+      verify: true,
+      verifyClientFactory: () => ({
+        connect: connectMock,
+        request: requestMock,
+        disconnect: disconnectMock,
+      }),
+    });
+
+    expect(result.paired).toBe(true);
+    expect(result.app).toBe("premiere");
+    expect(result.clientId).toBe("claude-editor");
+    expect(result.verified).toBe(true);
+    expect(connectMock).toHaveBeenCalledTimes(1);
+    expect(requestMock).toHaveBeenCalledWith(
+      PREMIERE_METHODS.HEALTH_CHECK,
+      {},
+      expect.objectContaining({ tier: "read" }),
+    );
+    expect(disconnectMock).toHaveBeenCalledTimes(1);
+
+    // Stored secret matches the original 32-byte key
+    const stored = await store.getAgentSecret("premiere", "claude-editor");
+    expect(stored).not.toBeNull();
+    expect(stored!.equals(rawSecret)).toBe(true);
+
+    // Neither JSON output nor formatted text may contain the raw secret, pairingKey, or PIN
+    const serialized = `${JSON.stringify(result)}\n${formatPairResult(result)}`;
+    expect(serialized).not.toContain(secretHex);
+    expect(serialized).not.toContain(secretB64);
+    expect(serialized).not.toContain(secretB64Url);
+    expect(serialized).not.toContain(bundle.pairingKey);
+    expect(serialized).not.toContain(bundle.pin);
+  });
+});
+
+describe("runDoctor (strictly read-only, winget FFmpeg hint, zero secret leakage)", () => {
+  it("reports winget install Gyan.FFmpeg hint when ffmpeg is missing, lists only client slot names, and makes zero filesystem writes", async () => {
+    const root = await makeTempDir("pulse-doctor-");
+    const projectDir = path.join(root, "project");
+    const fakeHomeDir = path.join(root, "fake-home");
+    const fakeExtensionsDir = path.join(root, "extensions");
+    const endpointsFile = path.join(root, "data", "endpoints.json");
+
+    await fs.mkdir(projectDir, { recursive: true });
+    await fs.mkdir(fakeHomeDir, { recursive: true });
+    await createMockCepBundle(path.join(fakeExtensionsDir, "com.pulse.premiere"), "premiere");
+    await createMockCepBundle(path.join(fakeExtensionsDir, "com.pulse.ae"), "after-effects");
+    await writeEndpointDiscovery(endpointsFile, {
+      app: "premiere",
+      host: "127.0.0.1",
+      port: 19421,
+      pid: 4321,
+      updatedAt: Date.now(),
+    });
+
+    const rawSecret = randomBytes(32);
+    const store = new MemorySecretStore();
+    await store.saveAgentSecret("premiere", "claude-main", rawSecret);
+    const getSecretSpy = vi.spyOn(store, "getAgentSecret");
+
+    const execFileMock = vi.fn<ExecFileFn>().mockImplementation(async (file, args) => {
+      if (file === "reg.exe" && args[0] === "query") {
+        return { stdout: "    PlayerDebugMode    REG_SZ    1\r\n", stderr: "" };
+      }
+      if (file === "ffmpeg" || file === "ffprobe") {
+        const err = new Error(`spawn ${file} ENOENT`) as NodeJS.ErrnoException;
+        err.code = "ENOENT";
+        throw err;
+      }
+      if (file === "python" || file === "python3") {
+        throw new Error("ModuleNotFoundError: No module named 'faster_whisper'");
+      }
+      return { stdout: "", stderr: "" };
+    });
+
+    const report = await runDoctor({
+      projectDir,
+      homeDir: fakeHomeDir,
+      extensionsDir: fakeExtensionsDir,
+      endpointsFile,
+      secretStore: store,
+      platform: "win32",
+      nodeVersion: "22.15.0",
+      adobeSearchDirs: {
+        premiere: [path.join(root, "nonexistent-ppro.exe")],
+        afterEffects: [path.join(root, "nonexistent-ae.exe")],
+      },
+      execFileImpl: execFileMock,
+    });
+
+    expect(report.ok).toBe(false);
+    const ffmpegCheck = report.checks.find((c) => c.id === "ffmpeg");
+    expect(ffmpegCheck).toBeDefined();
+    expect(ffmpegCheck?.status).toBe("fail");
+    expect(ffmpegCheck?.hint).toContain("winget install Gyan.FFmpeg");
+
+    const pairedCheck = report.checks.find((c) => c.id === "paired-clients");
+    expect(pairedCheck?.status).toBe("pass");
+    expect(pairedCheck?.message).toContain("claude-main");
+
+    // Doctor MUST NEVER call getAgentSecret or print any secret bytes
+    expect(getSecretSpy).not.toHaveBeenCalled();
+    const reportJson = JSON.stringify(report);
+    expect(reportJson).not.toContain(rawSecret.toString("hex"));
+    expect(reportJson).not.toContain(rawSecret.toString("base64"));
+    expect(reportJson).not.toContain(rawSecret.toString("base64url"));
+
+    // Doctor MUST NOT create any files in projectDir or fakeHomeDir
+    expect(await fs.readdir(projectDir)).toEqual([]);
+    expect(await fs.readdir(fakeHomeDir)).toEqual([]);
+  });
+});
+
+describe("runSkillsList and runSkillsInstall", () => {
+  it("lists skills and installs strictly into project scope by default", async () => {
+    const root = await makeTempDir("pulse-skills-cmd-");
+    const skillsRoot = path.join(root, "skills-src");
+    const projectDir = path.join(root, "project");
+    const fakeHomeDir = path.join(root, "fake-home");
+
+    await fs.mkdir(projectDir, { recursive: true });
+    await fs.mkdir(fakeHomeDir, { recursive: true });
+    await createMockSkillsRoot(skillsRoot);
+
+    const listed = await runSkillsList({ skillsRoot });
+    expect(listed.skills.map((s) => s.name)).toEqual(["pulse-premiere-coeditor"]);
+
+    const installed = await runSkillsInstall({
+      skillsRoot,
+      projectDir,
+      homeDir: fakeHomeDir,
+      targets: ["claude", "codex"],
+    });
+    expect(installed.scope).toBe("project");
+    expect(await fs.readdir(fakeHomeDir)).toEqual([]);
+    await expect(
+      fs.stat(path.join(projectDir, ".claude", "skills", "pulse-premiere-coeditor", "SKILL.md")),
+    ).resolves.toBeDefined();
+  });
+});
+
+describe("CLI argument parsing and dispatch", () => {
+  it("parses setup, pair, doctor --json, skills list, and skills install", () => {
+    const setupCmd = parseCliCommand([
+      "setup",
+      "--apps",
+      "premiere",
+      "--clients",
+      "claude,codex",
+      "--scope",
+      "project",
+      "--client-id",
+      "studio-1",
+      "--dry-run",
+    ]);
+    expect(setupCmd.kind).toBe("setup");
+    if (setupCmd.kind === "setup") {
+      expect(setupCmd.apps).toEqual(["premiere"]);
+      expect(setupCmd.clients).toEqual(["claude", "codex"]);
+      expect(setupCmd.scope).toBe("project");
+      expect(setupCmd.clientId).toBe("studio-1");
+      expect(setupCmd.dryRun).toBe(true);
+    }
+
+    const pairCmd = parseCliCommand([
+      "pair",
+      "--key",
+      "pulse-pair-v1.abc",
+      "--pin",
+      "123456",
+      "--verify",
+    ]);
+    expect(pairCmd.kind).toBe("pair");
+    if (pairCmd.kind === "pair") {
+      expect(pairCmd.pairingKey).toBe("pulse-pair-v1.abc");
+      expect(pairCmd.pin).toBe("123456");
+      expect(pairCmd.verify).toBe(true);
+    }
+
+    const doctorCmd = parseCliCommand(["doctor", "--json"]);
+    expect(doctorCmd.kind).toBe("doctor");
+    if (doctorCmd.kind === "doctor") {
+      expect(doctorCmd.json).toBe(true);
+    }
+
+    const skillsListCmd = parseCliCommand(["skills", "list"]);
+    expect(skillsListCmd.kind).toBe("skills-list");
+
+    const skillsInstallCmd = parseCliCommand([
+      "skills",
+      "install",
+      "--targets",
+      "antigravity",
+      "--overwrite",
+      "--dry-run",
+    ]);
+    expect(skillsInstallCmd.kind).toBe("skills-install");
+    if (skillsInstallCmd.kind === "skills-install") {
+      expect(skillsInstallCmd.targets).toEqual(["antigravity"]);
+      expect(skillsInstallCmd.scope).toBe("project");
+      expect(skillsInstallCmd.overwrite).toBe(true);
+      expect(skillsInstallCmd.dryRun).toBe(true);
+    }
+  });
+
+  it("returns exit code 1 for unknown subcommands and prints error to stderr", async () => {
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const exitCode = await runCli(["nonexistent-command"], {
+      stdout: (chunk) => stdout.push(chunk),
+      stderr: (chunk) => stderr.push(chunk),
+    });
+
+    expect(exitCode).toBe(1);
+    expect(stderr.join("")).toMatch(/unknown command/i);
+  });
+
+  it("outputs valid JSON for 'doctor --json'", async () => {
+    const root = await makeTempDir("pulse-cli-doctor-");
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+
+    const exitCode = await runCli(["doctor", "--json", "--project-dir", root], {
+      stdout: (chunk) => stdout.push(chunk),
+      stderr: (chunk) => stderr.push(chunk),
+      homeDir: path.join(root, "fake-home"),
+      extensionsDir: path.join(root, "extensions"),
+      endpointsFile: path.join(root, "endpoints.json"),
+      secretStore: new MemorySecretStore(),
+      adobeSearchDirs: { premiere: [], afterEffects: [] },
+      execFileImpl: async () => {
+        throw new Error("not found");
+      },
+    });
+
+    // Doctor exits 1 when fail checks exist, but stdout is valid structured JSON
+    expect(exitCode).toBe(1);
+    const parsed = JSON.parse(stdout.join("")) as { ok: boolean; checks: unknown[] };
+    expect(parsed.ok).toBe(false);
+    expect(Array.isArray(parsed.checks)).toBe(true);
+    expect(stderr.join("")).toBe("");
+  });
+
+  it("returns exit code 0 for 'doctor --json' when all required checks pass even if optional faster-whisper warns", async () => {
+    const root = await makeTempDir("pulse-cli-doctor-ok-");
+    const extensionsDir = path.join(root, "extensions");
+    await createMockCepBundle(path.join(extensionsDir, "com.pulse.premiere"), "premiere");
+    await createMockCepBundle(path.join(extensionsDir, "com.pulse.ae"), "after-effects");
+
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const exitCode = await runCli(["doctor", "--json", "--project-dir", root], {
+      stdout: (chunk) => stdout.push(chunk),
+      stderr: (chunk) => stderr.push(chunk),
+      homeDir: path.join(root, "fake-home"),
+      extensionsDir,
+      endpointsFile: path.join(root, "endpoints.json"),
+      secretStore: new MemorySecretStore(),
+      platform: "win32",
+      nodeVersion: "22.15.0",
+      adobeSearchDirs: { premiere: [], afterEffects: [] },
+      execFileImpl: async (file, args) => {
+        if (file === "reg.exe" && args[0] === "query") {
+          return { stdout: "    PlayerDebugMode    REG_SZ    1\r\n", stderr: "" };
+        }
+        if (file === "ffmpeg" || file === "ffprobe") {
+          return { stdout: `${file} version 7.1\n`, stderr: "" };
+        }
+        throw new Error("not installed");
+      },
+    });
+
+    expect(exitCode).toBe(0);
+    const parsed = JSON.parse(stdout.join("")) as {
+      ok: boolean;
+      checks: Array<{ id: string; status: string }>;
+    };
+    expect(parsed.ok).toBe(true);
+    expect(parsed.checks.find((c) => c.id === "faster-whisper")?.status).toBe("warn");
+    expect(stderr.join("")).toBe("");
+  });
+
+  it("rejects malformed --port values and supports --help / --version", async () => {
+    expect(() =>
+      parseCliCommand(["pair", "--key", "pulse-pair-v1.x", "--pin", "123456", "--port", "123abc"]),
+    ).toThrow(/Invalid --port/i);
+
+    const helpOut: string[] = [];
+    expect(await runCli(["--help"], { stdout: (c) => helpOut.push(c) })).toBe(0);
+    expect(helpOut.join("")).toContain("pulse setup");
+
+    const verOut: string[] = [];
+    expect(await runCli(["--version"], { stdout: (c) => verOut.push(c) })).toBe(0);
+    expect(verOut.join("")).toContain("@pulse/cli");
+  });
+});
+
+describe("paths, CEP deploy edge cases, and AE pairing", () => {
+  it("resolves project and user MCP config paths and cross-platform data/CEP dirs", () => {
+    const proj = path.resolve("tmp-proj");
+    const home = path.resolve("tmp-home");
+
+    expect(resolveMcpConfigPath("claude", "project", proj, home)).toBe(
+      path.join(proj, ".mcp.json"),
+    );
+    expect(resolveMcpConfigPath("antigravity", "project", proj, home)).toBe(
+      path.join(proj, ".antigravity", "mcp.json"),
+    );
+    expect(resolveMcpConfigPath("codex", "project", proj, home)).toBe(
+      path.join(proj, ".codex", "config.toml"),
+    );
+
+    expect(resolveMcpConfigPath("claude", "user", proj, home)).toBe(
+      path.join(home, ".claude.json"),
+    );
+    expect(resolveMcpConfigPath("antigravity", "user", proj, home)).toBe(
+      path.join(home, ".gemini", "antigravity", "mcp_config.json"),
+    );
+    expect(resolveMcpConfigPath("codex", "user", proj, home)).toBe(
+      path.join(home, ".codex", "config.toml"),
+    );
+
+    expect(resolveCepExtensionsDir("win32", { APPDATA: "C:\\Fake\\Roaming" }, home)).toBe(
+      path.join(path.resolve("C:\\Fake\\Roaming"), "Adobe", "CEP", "extensions"),
+    );
+    expect(resolvePulseDataDir("win32", { LOCALAPPDATA: "C:\\Fake\\Local" }, home)).toBe(
+      path.join(path.resolve("C:\\Fake\\Local"), "Pulse"),
+    );
+    expect(resolveCepExtensionsDir("darwin", {}, home)).toContain("Application Support");
+    expect(resolvePulseDataDir("linux", {}, home)).toContain(".local");
+  });
+
+  it("validates incomplete CEP bundles and safely redeploys symlinked CEP bundles without deleting source", async () => {
+    const root = await makeTempDir("pulse-cep-deploy-");
+    const sourceDir = path.join(root, "dist-cep");
+    const extensionsDir = path.join(root, "extensions");
+
+    await fs.mkdir(path.join(sourceDir, "CSXS"), { recursive: true });
+    await fs.writeFile(path.join(sourceDir, "CSXS", "manifest.xml"), "<m/>", "utf8");
+
+    // Incomplete bundle (missing panel-runtime.cjs and host jsx) must fail
+    await expect(deployCepExtension({ app: "premiere", sourceDir, extensionsDir })).rejects.toThrow(
+      /incomplete/i,
+    );
+
+    await createMockCepBundle(sourceDir, "premiere");
+    const first = await deployCepExtension({
+      app: "premiere",
+      sourceDir,
+      extensionsDir,
+      symlink: true,
+    });
+    expect(first.mode).toBe("symlink");
+
+    // Re-deploying over an existing symlink must NOT delete sourceDir contents
+    const second = await deployCepExtension({
+      app: "premiere",
+      sourceDir,
+      extensionsDir,
+      symlink: false,
+    });
+    expect(second.mode).toBe("copy");
+    await expect(fs.stat(path.join(sourceDir, "panel-runtime.cjs"))).resolves.toBeDefined();
+    await expect(
+      fs.stat(path.join(extensionsDir, "com.pulse.premiere", "panel-runtime.cjs")),
+    ).resolves.toBeDefined();
+  });
+
+  it("verifies AE health_check on runPair and never leaks wrong PIN in error messages", async () => {
+    const bundle = await createPairingBundle({
+      app: "after-effects",
+      clientId: "codex-ae",
+    });
+    const store = new MemorySecretStore();
+    const wrongPin = bundle.pin === "000000" ? "999999" : "000000";
+
+    await expect(
+      runPair({ pairingKey: bundle.pairingKey, pin: wrongPin, secretStore: store }),
+    ).rejects.toSatisfy((err: unknown) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      return !msg.includes(wrongPin) && !msg.includes(bundle.pairingKey);
+    });
+
+    const requestMock = vi.fn().mockResolvedValue({ ok: true });
+    const result = await runPair({
+      pairingKey: bundle.pairingKey,
+      pin: bundle.pin,
+      secretStore: store,
+      verify: true,
+      verifyClientFactory: () => ({
+        connect: async () => undefined,
+        request: requestMock,
+        disconnect: async () => undefined,
+      }),
+    });
+    expect(result.app).toBe("after-effects");
+    expect(result.defaultPort).toBe(19422);
+    expect(requestMock).toHaveBeenCalledWith(
+      AE_METHODS.HEALTH_CHECK,
+      {},
+      expect.objectContaining({ tier: "read" }),
+    );
+  });
+
+  it("explicitly supports --scope user isolated to fakeHomeDir", async () => {
+    const root = await makeTempDir("pulse-setup-user-");
+    const repoRoot = path.join(root, "repo");
+    const projectDir = path.join(root, "project");
+    const fakeHomeDir = path.join(root, "fake-home");
+    const skillsRoot = path.join(repoRoot, ".agents", "skills");
+
+    await fs.mkdir(projectDir, { recursive: true });
+    await fs.mkdir(fakeHomeDir, { recursive: true });
+    await createMockSkillsRoot(skillsRoot);
+
+    const res = await runSetup({
+      scope: "user",
+      repoRoot,
+      projectDir,
+      homeDir: fakeHomeDir,
+      skillsRoot,
+      skipCep: true,
+      clients: ["claude", "antigravity", "codex"],
+      nodeExecPath: "node",
+    });
+
+    expect(res.scope).toBe("user");
+    await expect(fs.stat(path.join(fakeHomeDir, ".claude.json"))).resolves.toBeDefined();
+    await expect(
+      fs.stat(path.join(fakeHomeDir, ".gemini", "antigravity", "mcp_config.json")),
+    ).resolves.toBeDefined();
+    await expect(fs.stat(path.join(fakeHomeDir, ".codex", "config.toml"))).resolves.toBeDefined();
+    await expect(
+      fs.stat(
+        path.join(
+          fakeHomeDir,
+          ".gemini",
+          "config",
+          "skills",
+          "pulse-premiere-coeditor",
+          "SKILL.md",
+        ),
+      ),
+    ).resolves.toBeDefined();
+    expect(await fs.readdir(projectDir)).toEqual([]);
+  });
+});
