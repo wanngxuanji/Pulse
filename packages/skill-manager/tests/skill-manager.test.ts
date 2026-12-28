@@ -397,6 +397,111 @@ describe("@pulse/skill-manager installer [Review Focus #2]", () => {
     expect(owRes.results[0]?.installedSkills).toEqual(["pulse-premiere-coeditor"]);
     expect(await fs.readFile(path.join(existingDir, "SKILL.md"), "utf8")).toContain("# Version 2");
   });
+
+  it("rejects empty or whitespace userHomeDir with ERR_INVALID_PARAMS instead of resolving to cwd", async () => {
+    const tempSkills = await makeTempDir("pulse-blank-home-src-");
+    const tempProj = await makeTempDir("pulse-blank-home-proj-");
+
+    await createSampleSkill(tempSkills, "pulse-premiere-coeditor", {
+      name: "pulse-premiere-coeditor",
+      description: "Premiere co-editor",
+      license: "MIT",
+    });
+
+    for (const blankHome of ["", "   ", "\t\n"]) {
+      await expect(
+        installSkills({
+          skillsRoot: tempSkills,
+          targets: ["claude"],
+          scope: "user",
+          allowUserScope: true,
+          projectRoot: tempProj,
+          userHomeDir: blankHome,
+        }),
+      ).rejects.toSatisfy(
+        (err: unknown) => err instanceof PulseError && err.code === "ERR_INVALID_PARAMS",
+      );
+    }
+  });
+
+  it("rejects cyclic symlinks and cross-skill symlinks inside a skill directory (including during dryRun)", async () => {
+    const tempSkills = await makeTempDir("pulse-symlink-src-");
+    const tempProj = await makeTempDir("pulse-symlink-proj-");
+
+    const skillA = await createSampleSkill(tempSkills, "skill-a", {
+      name: "skill-a",
+      description: "Skill A with cyclic link",
+      license: "MIT",
+    });
+    const skillB = await createSampleSkill(tempSkills, "skill-b", {
+      name: "skill-b",
+      description: "Skill B sibling",
+      license: "MIT",
+    });
+    const skillC = await createSampleSkill(tempSkills, "skill-c", {
+      name: "skill-c",
+      description: "Skill C with cross-skill link",
+      license: "MIT",
+    });
+
+    const linkType = process.platform === "win32" ? "junction" : "dir";
+
+    // Cyclic symlink: skill-a/loop -> skill-a
+    await fs.symlink(skillA, path.join(skillA, "loop"), linkType);
+
+    // Must fail both in normal mode and dryRun mode with ERR_PERMISSION_DENIED
+    await expect(
+      installSkills({
+        skillsRoot: tempSkills,
+        targets: ["claude"],
+        projectRoot: tempProj,
+        skillNames: ["skill-a"],
+        dryRun: true,
+      }),
+    ).rejects.toSatisfy(
+      (err: unknown) => err instanceof PulseError && err.code === "ERR_PERMISSION_DENIED",
+    );
+
+    await expect(
+      installSkills({
+        skillsRoot: tempSkills,
+        targets: ["claude"],
+        projectRoot: tempProj,
+        skillNames: ["skill-a"],
+      }),
+    ).rejects.toSatisfy(
+      (err: unknown) => err instanceof PulseError && err.code === "ERR_PERMISSION_DENIED",
+    );
+
+    // Cross-skill symlink: skill-c/sibling -> ../skill-b
+    await fs.symlink(skillB, path.join(skillC, "sibling"), linkType);
+
+    await expect(
+      installSkills({
+        skillsRoot: tempSkills,
+        targets: ["claude"],
+        projectRoot: tempProj,
+        skillNames: ["skill-c"],
+        dryRun: true,
+      }),
+    ).rejects.toSatisfy(
+      (err: unknown) => err instanceof PulseError && err.code === "ERR_PERMISSION_DENIED",
+    );
+
+    await expect(
+      installSkills({
+        skillsRoot: tempSkills,
+        targets: ["claude"],
+        projectRoot: tempProj,
+        skillNames: ["skill-c"],
+      }),
+    ).rejects.toSatisfy(
+      (err: unknown) => err instanceof PulseError && err.code === "ERR_PERMISSION_DENIED",
+    );
+
+    // Project root must remain clean (no partial writes)
+    expect(await fs.readdir(tempProj)).toEqual([]);
+  });
 });
 
 describe("@pulse/skill-manager deterministic learning extractors", () => {

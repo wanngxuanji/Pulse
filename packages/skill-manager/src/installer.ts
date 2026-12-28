@@ -165,94 +165,137 @@ async function assertSafeDestinationPath(
   }
 }
 
-async function validateSourceTreeSafe(srcDir: string, realSkillsRoot: string): Promise<void> {
+async function validateSourceTreeSafe(
+  srcDir: string,
+  realSkillDir: string,
+  ancestors: Set<string>,
+): Promise<void> {
   const realSrc = await fs.realpath(srcDir);
-  if (!isInsideDirectory(realSrc, realSkillsRoot)) {
+  if (!isInsideDirectory(realSrc, realSkillDir)) {
     throw new PulseError(
       "ERR_PERMISSION_DENIED",
-      `Source path '${srcDir}' escapes skillsRoot '${realSkillsRoot}'`,
+      `Source path '${srcDir}' escapes skill directory '${realSkillDir}'`,
     );
   }
 
-  const entries = await fs.readdir(srcDir, { withFileTypes: true });
-  for (const entry of entries) {
-    const srcEntry = path.join(srcDir, entry.name);
-    if (entry.isSymbolicLink()) {
-      let realTarget: string;
-      try {
-        realTarget = await fs.realpath(srcEntry);
-      } catch {
-        throw new PulseError(
-          "ERR_PERMISSION_DENIED",
-          `Source skill contains broken symlink '${srcEntry}'`,
-        );
+  const srcKey = normalizeForComparison(realSrc);
+  if (ancestors.has(srcKey)) {
+    throw new PulseError(
+      "ERR_PERMISSION_DENIED",
+      `Cyclic symlink detected in source skill at '${srcDir}'`,
+    );
+  }
+
+  ancestors.add(srcKey);
+  try {
+    const entries = await fs.readdir(srcDir, { withFileTypes: true });
+    for (const entry of entries) {
+      const srcEntry = path.join(srcDir, entry.name);
+      if (entry.isSymbolicLink()) {
+        let realTarget: string;
+        try {
+          realTarget = await fs.realpath(srcEntry);
+        } catch {
+          throw new PulseError(
+            "ERR_PERMISSION_DENIED",
+            `Source skill contains broken symlink '${srcEntry}'`,
+          );
+        }
+        if (!isInsideDirectory(realTarget, realSkillDir)) {
+          throw new PulseError(
+            "ERR_PERMISSION_DENIED",
+            `Source skill contains escaping symlink '${srcEntry}'`,
+          );
+        }
+        const targetStat = await fs.stat(realTarget);
+        if (targetStat.isDirectory()) {
+          if (ancestors.has(normalizeForComparison(realTarget))) {
+            throw new PulseError(
+              "ERR_PERMISSION_DENIED",
+              `Source skill contains cyclic symlink '${srcEntry}'`,
+            );
+          }
+          await validateSourceTreeSafe(realTarget, realSkillDir, ancestors);
+        }
+      } else if (entry.isDirectory()) {
+        await validateSourceTreeSafe(srcEntry, realSkillDir, ancestors);
       }
-      if (!isInsideDirectory(realTarget, realSkillsRoot)) {
-        throw new PulseError(
-          "ERR_PERMISSION_DENIED",
-          `Source skill contains escaping symlink '${srcEntry}'`,
-        );
-      }
-      const targetStat = await fs.stat(realTarget);
-      if (targetStat.isDirectory()) {
-        await validateSourceTreeSafe(realTarget, realSkillsRoot);
-      }
-    } else if (entry.isDirectory()) {
-      await validateSourceTreeSafe(srcEntry, realSkillsRoot);
     }
+  } finally {
+    ancestors.delete(srcKey);
   }
 }
 
 async function copyDirectorySafe(
   srcDir: string,
   destDir: string,
-  realSkillsRoot: string,
+  realSkillDir: string,
+  ancestors: Set<string>,
 ): Promise<void> {
   const realSrc = await fs.realpath(srcDir);
-  if (!isInsideDirectory(realSrc, realSkillsRoot)) {
+  if (!isInsideDirectory(realSrc, realSkillDir)) {
     throw new PulseError(
       "ERR_PERMISSION_DENIED",
-      `Source path '${srcDir}' escapes skillsRoot '${realSkillsRoot}'`,
+      `Source path '${srcDir}' escapes skill directory '${realSkillDir}'`,
     );
   }
 
-  await fs.mkdir(destDir, { recursive: true });
-  const entries = await fs.readdir(srcDir, { withFileTypes: true });
+  const srcKey = normalizeForComparison(realSrc);
+  if (ancestors.has(srcKey)) {
+    throw new PulseError(
+      "ERR_PERMISSION_DENIED",
+      `Cyclic symlink detected in source skill at '${srcDir}'`,
+    );
+  }
 
-  for (const entry of entries) {
-    const srcEntry = path.join(srcDir, entry.name);
-    const destEntry = path.join(destDir, entry.name);
+  ancestors.add(srcKey);
+  try {
+    await fs.mkdir(destDir, { recursive: true });
+    const entries = await fs.readdir(srcDir, { withFileTypes: true });
 
-    if (entry.isSymbolicLink()) {
-      let realTarget: string;
-      try {
-        realTarget = await fs.realpath(srcEntry);
-      } catch {
-        throw new PulseError(
-          "ERR_PERMISSION_DENIED",
-          `Source skill contains broken symlink '${srcEntry}'`,
-        );
+    for (const entry of entries) {
+      const srcEntry = path.join(srcDir, entry.name);
+      const destEntry = path.join(destDir, entry.name);
+
+      if (entry.isSymbolicLink()) {
+        let realTarget: string;
+        try {
+          realTarget = await fs.realpath(srcEntry);
+        } catch {
+          throw new PulseError(
+            "ERR_PERMISSION_DENIED",
+            `Source skill contains broken symlink '${srcEntry}'`,
+          );
+        }
+        if (!isInsideDirectory(realTarget, realSkillDir)) {
+          throw new PulseError(
+            "ERR_PERMISSION_DENIED",
+            `Source skill contains escaping symlink '${srcEntry}'`,
+          );
+        }
+        const targetStat = await fs.stat(realTarget);
+        if (targetStat.isDirectory()) {
+          if (ancestors.has(normalizeForComparison(realTarget))) {
+            throw new PulseError(
+              "ERR_PERMISSION_DENIED",
+              `Source skill contains cyclic symlink '${srcEntry}'`,
+            );
+          }
+          await copyDirectorySafe(realTarget, destEntry, realSkillDir, ancestors);
+        } else if (targetStat.isFile()) {
+          await fs.copyFile(realTarget, destEntry);
+        }
+        continue;
       }
-      if (!isInsideDirectory(realTarget, realSkillsRoot)) {
-        throw new PulseError(
-          "ERR_PERMISSION_DENIED",
-          `Source skill contains escaping symlink '${srcEntry}'`,
-        );
+
+      if (entry.isDirectory()) {
+        await copyDirectorySafe(srcEntry, destEntry, realSkillDir, ancestors);
+      } else if (entry.isFile()) {
+        await fs.copyFile(srcEntry, destEntry);
       }
-      const targetStat = await fs.stat(realTarget);
-      if (targetStat.isDirectory()) {
-        await copyDirectorySafe(realTarget, destEntry, realSkillsRoot);
-      } else if (targetStat.isFile()) {
-        await fs.copyFile(realTarget, destEntry);
-      }
-      continue;
     }
-
-    if (entry.isDirectory()) {
-      await copyDirectorySafe(srcEntry, destEntry, realSkillsRoot);
-    } else if (entry.isFile()) {
-      await fs.copyFile(srcEntry, destEntry);
-    }
+  } finally {
+    ancestors.delete(srcKey);
   }
 }
 
@@ -314,6 +357,13 @@ export async function installSkills(options: InstallSkillsOptions): Promise<Skil
 
   if (typeof options.projectRoot !== "string" || options.projectRoot.trim().length === 0) {
     throw new PulseError("ERR_INVALID_PARAMS", "projectRoot must be a non-empty path");
+  }
+
+  if (
+    options.userHomeDir !== undefined &&
+    (typeof options.userHomeDir !== "string" || options.userHomeDir.trim().length === 0)
+  ) {
+    throw new PulseError("ERR_INVALID_PARAMS", "userHomeDir must be a non-empty path");
   }
 
   if (options.skillNames !== undefined) {
@@ -419,13 +469,21 @@ export async function installSkills(options: InstallSkillsOptions): Promise<Skil
         continue;
       }
 
+      const realSkillDir = await fs.realpath(entry.sourceDir);
+      if (!isInsideDirectory(realSkillDir, realSkillsRoot)) {
+        throw new PulseError(
+          "ERR_PERMISSION_DENIED",
+          `Source skill '${entry.sourceDir}' escapes skillsRoot '${realSkillsRoot}'`,
+        );
+      }
+      await validateSourceTreeSafe(entry.sourceDir, realSkillDir, new Set());
+
       if (!dryRun) {
-        await validateSourceTreeSafe(entry.sourceDir, realSkillsRoot);
         await fs.mkdir(destRoot, { recursive: true });
         if (exists && overwrite) {
           await fs.rm(destSkillDir, { recursive: true, force: true });
         }
-        await copyDirectorySafe(entry.sourceDir, destSkillDir, realSkillsRoot);
+        await copyDirectorySafe(entry.sourceDir, destSkillDir, realSkillDir, new Set());
       }
 
       installedSkills.push(folderName);
