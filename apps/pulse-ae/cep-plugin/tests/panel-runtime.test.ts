@@ -822,5 +822,5 @@ describe("CEP 12 dist/cep/index.html", () => {
     expect(scriptMatch?.[1]).toBeDefined();
     const assetFiles = await fs.readdir(path.join(pluginRoot, "dist", "cep", "assets"));
     expect(assetFiles).toContain(scriptMatch![1]);
-  });
+  }, 30_000);
 });

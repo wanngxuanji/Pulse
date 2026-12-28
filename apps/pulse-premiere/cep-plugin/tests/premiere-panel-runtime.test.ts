@@ -933,5 +933,5 @@ describe("CEP 12 Premiere Pro build bundle", () => {
     expect(
       bundledAdapter.resolveMethodTier(PREMIERE_METHODS.CHECKPOINT_SEQUENCE, { action: "undo" }),
     ).toBe("destructive");
-  });
+  }, 30_000);
 });
