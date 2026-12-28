@@ -145,7 +145,7 @@ export function buildPulseMcpServers(
 
 /**
  * Safely merges Pulse MCP server definitions into a JSON MCP config (`.mcp.json`,
- * `.antigravity/mcp.json`, `~/.claude.json`, `~/.gemini/antigravity/mcp_config.json`).
+ * `.antigravity/mcp.json`, `~/.claude.json`, `~/.gemini/config/mcp_config.json`).
  *
  * Preserves all unrelated top-level keys and MCP servers verbatim, writes a `.bak`
  * backup before modifying an existing file, writes atomically via same-directory
@@ -165,7 +165,7 @@ export async function mergeJsonMcpConfig(
   const existingRaw = await readExistingText(resolvedPath);
   let rootObj: Record<string, unknown> = {};
 
-  if (existingRaw !== null) {
+  if (existingRaw !== null && existingRaw.trim().length > 0) {
     let parsed: unknown;
     try {
       parsed = JSON.parse(existingRaw);

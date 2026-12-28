@@ -67,11 +67,11 @@ node tools/installer/dist/cli.js setup \
   --client-id claude-code
 ```
 
-| Agent         | `--scope user` Config Path (Windows 11 & macOS) | Backup Created                              |
-| :------------ | :---------------------------------------------- | :------------------------------------------ |
-| `claude`      | `~/.claude.json`                                | `~/.claude.json.bak`                        |
-| `antigravity` | `~/.gemini/antigravity/mcp_config.json`         | `~/.gemini/antigravity/mcp_config.json.bak` |
-| `codex`       | `~/.codex/config.toml`                          | `~/.codex/config.toml.bak`                  |
+| Agent         | `--scope user` Config Path (Windows 11 & macOS) | Backup Created                         |
+| :------------ | :---------------------------------------------- | :------------------------------------- |
+| `claude`      | `~/.claude.json`                                | `~/.claude.json.bak`                   |
+| `antigravity` | `~/.gemini/config/mcp_config.json`              | `~/.gemini/config/mcp_config.json.bak` |
+| `codex`       | `~/.codex/config.toml`                          | `~/.codex/config.toml.bak`             |
 
 > Existing unrelated MCP servers, top-level keys, and TOML comments are preserved verbatim. Invalid JSON/TOML fails loudly without modifying the original file.
 

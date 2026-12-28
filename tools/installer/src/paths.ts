@@ -147,7 +147,7 @@ export function resolveMcpConfigPath(
     case "claude":
       return path.resolve(resolvedHome, ".claude.json");
     case "antigravity":
-      return path.resolve(resolvedHome, ".gemini", "antigravity", "mcp_config.json");
+      return path.resolve(resolvedHome, ".gemini", "config", "mcp_config.json");
     case "codex":
       return path.resolve(resolvedHome, ".codex", "config.toml");
   }

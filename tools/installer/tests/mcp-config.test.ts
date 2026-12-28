@@ -144,6 +144,29 @@ describe("mergeJsonMcpConfig (Review Focus #3)", () => {
     await expect(fs.stat(`${configPath}.bak`)).rejects.toThrow();
   });
 
+  it("treats an existing 0-byte or whitespace-only JSON config as an empty object", async () => {
+    const dir = await makeTempDir("pulse-mcp-empty-");
+    const configPath = path.join(dir, "mcp_config.json");
+    await fs.writeFile(configPath, "", "utf8");
+
+    const servers = buildPulseMcpServers({
+      repoRoot: dir,
+      apps: ["premiere", "after-effects"],
+      clientId: "antigravity",
+      nodeExecPath: "node",
+    });
+
+    const result = await mergeJsonMcpConfig(configPath, servers);
+    expect(result.changed).toBe(true);
+    expect(result.backupPath).toBe(`${configPath}.bak`);
+
+    const parsed = JSON.parse(await fs.readFile(configPath, "utf8")) as {
+      mcpServers: Record<string, unknown>;
+    };
+    expect(parsed.mcpServers["pulse-premiere"]).toEqual(servers["pulse-premiere"]);
+    expect(parsed.mcpServers["pulse-ae"]).toEqual(servers["pulse-ae"]);
+  });
+
   it("fails loudly on corrupt/invalid JSON and leaves original file byte-for-byte untouched", async () => {
     const dir = await makeTempDir("pulse-mcp-corrupt-");
     const configPath = path.join(dir, ".mcp.json");

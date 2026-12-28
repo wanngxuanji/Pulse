@@ -55,11 +55,11 @@ node tools/installer/dist/cli.js setup --scope user --clients claude,antigravity
 
 **Safe `.bak` atomic MCP config merging:**
 
-| Client        | `--scope project` (default)          | `--scope user` (explicit opt-in)        |
-| :------------ | :----------------------------------- | :-------------------------------------- |
-| `claude`      | `<projectDir>/.mcp.json`             | `~/.claude.json`                        |
-| `antigravity` | `<projectDir>/.antigravity/mcp.json` | `~/.gemini/antigravity/mcp_config.json` |
-| `codex`       | `<projectDir>/.codex/config.toml`    | `~/.codex/config.toml`                  |
+| Client        | `--scope project` (default)          | `--scope user` (explicit opt-in)   |
+| :------------ | :----------------------------------- | :--------------------------------- |
+| `claude`      | `<projectDir>/.mcp.json`             | `~/.claude.json`                   |
+| `antigravity` | `<projectDir>/.antigravity/mcp.json` | `~/.gemini/config/mcp_config.json` |
+| `codex`       | `<projectDir>/.codex/config.toml`    | `~/.codex/config.toml`             |
 
 - Preserves all unrelated top-level keys, comments, and MCP servers verbatim.
 - Writes an atomic `<configPath>.bak` backup before updating an existing file and commits changes via same-directory temp file + rename.

@@ -585,7 +585,7 @@ describe("paths, CEP deploy edge cases, and AE pairing", () => {
       path.join(home, ".claude.json"),
     );
     expect(resolveMcpConfigPath("antigravity", "user", proj, home)).toBe(
-      path.join(home, ".gemini", "antigravity", "mcp_config.json"),
+      path.join(home, ".gemini", "config", "mcp_config.json"),
     );
     expect(resolveMcpConfigPath("codex", "user", proj, home)).toBe(
       path.join(home, ".codex", "config.toml"),
@@ -698,7 +698,7 @@ describe("paths, CEP deploy edge cases, and AE pairing", () => {
     expect(res.scope).toBe("user");
     await expect(fs.stat(path.join(fakeHomeDir, ".claude.json"))).resolves.toBeDefined();
     await expect(
-      fs.stat(path.join(fakeHomeDir, ".gemini", "antigravity", "mcp_config.json")),
+      fs.stat(path.join(fakeHomeDir, ".gemini", "config", "mcp_config.json")),
     ).resolves.toBeDefined();
     await expect(fs.stat(path.join(fakeHomeDir, ".codex", "config.toml"))).resolves.toBeDefined();
     await expect(
