@@ -8,19 +8,23 @@ import { deflateSync, inflateSync } from "node:zlib";
 import {
   PREMIERE_METHODS,
   PremiereApplyEffectOrTransitionResultSchema,
+  PremiereBatchExecuteResultSchema,
   PremiereCaptureFrameResultSchema,
   PremiereCheckpointSequenceResultSchema,
   PremiereCreateCaptionTrackResultSchema,
   PremiereCreateSequenceResultSchema,
   PremiereEditClipsResultSchema,
   PremiereExportSequenceResultSchema,
+  PremiereGetLiveContextResultSchema,
   PremiereGetProjectStateResultSchema,
   PremiereGetTimelineStateResultSchema,
   PremiereHealthCheckResultSchema,
   PremiereImportMediaResultSchema,
+  PremiereInspectClipEffectsResultSchema,
   PremiereManageMarkersResultSchema,
   PremiereManageTracksResultSchema,
   PremierePlaceClipsResultSchema,
+  PremierePlaceMogrtResultSchema,
   PremiereRazorTimelineResultSchema,
   PremiereSetClipMotionResultSchema,
   PulseError,
@@ -226,6 +230,13 @@ interface MockPremiereEnv {
   captionTrackCalls: Array<{ itemNodeId: string; startSec: number; argCount: number }>;
   motionWrites: Array<{ prop: string; value: unknown; timeSec?: number }>;
   newSequenceCalls: Array<{ name: string; presetPath: string }>;
+  importMgtCalls: Array<{
+    mogrtPath: string;
+    ticks: string;
+    videoTrackOffset: number;
+    audioTrackOffset: number;
+  }>;
+  mgtWrites: Array<{ prop: string; value: unknown }>;
 }
 
 function createMockPremiereVm(
@@ -235,6 +246,35 @@ function createMockPremiereVm(
     undoStackIndex?: number;
     existingFiles?: string[];
     domTrackAddSupported?: boolean;
+    noActiveSequence?: boolean;
+    clip0Selected?: boolean;
+    extraVideoClips?: Array<{
+      name: string;
+      nodeId: string;
+      mediaPath: string;
+      startSec: number;
+      endSec: number;
+      selected?: boolean;
+    }>;
+    extraAudioClips?: Array<{
+      name: string;
+      nodeId: string;
+      mediaPath: string;
+      startSec: number;
+      endSec: number;
+      selected?: boolean;
+    }>;
+    extraClip0Components?: Array<{
+      displayName: string;
+      matchName?: string;
+      properties: Array<{
+        displayName: string;
+        matchName?: string;
+        value?: unknown;
+        isTimeVarying?: boolean;
+        throwsOnGet?: boolean;
+      }>;
+    }>;
   },
 ): MockPremiereEnv {
   const timebase = options?.timebase ?? "8467200000"; // 30 fps exact
@@ -252,17 +292,40 @@ function createMockPremiereVm(
   const captionTrackCalls: Array<{ itemNodeId: string; startSec: number; argCount: number }> = [];
   const motionWrites: Array<{ prop: string; value: unknown; timeSec?: number }> = [];
   const newSequenceCalls: Array<{ name: string; presetPath: string }> = [];
+  const importMgtCalls: Array<{
+    mogrtPath: string;
+    ticks: string;
+    videoTrackOffset: number;
+    audioTrackOffset: number;
+  }> = [];
+  const mgtWrites: Array<{ prop: string; value: unknown }> = [];
 
-  function makeProp(displayName: string, initialVal: unknown) {
+  function makeProp(
+    displayName: string,
+    initialVal: unknown,
+    propOpts?: {
+      matchName?: string;
+      isTimeVarying?: boolean;
+      throwsOnGet?: boolean;
+      writeLog?: Array<{ prop: string; value: unknown; timeSec?: number }>;
+    },
+  ) {
     let val = initialVal;
-    let timeVarying = false;
+    let timeVarying = propOpts?.isTimeVarying ?? false;
     const keys: Array<{ time: number; value: unknown }> = [];
+    const targetLog = propOpts?.writeLog ?? motionWrites;
     return {
       displayName,
-      getValue: () => val,
+      ...(propOpts?.matchName ? { matchName: propOpts.matchName } : {}),
+      getValue: () => {
+        if (propOpts?.throwsOnGet) {
+          throw new Error(`Premiere internal unreadable property: ${displayName}`);
+        }
+        return val;
+      },
       setValue: (next: unknown) => {
         val = next;
-        motionWrites.push({ prop: displayName, value: next });
+        targetLog.push({ prop: displayName, value: next });
       },
       isTimeVarying: () => timeVarying,
       setTimeVarying: (v: boolean) => {
@@ -272,7 +335,7 @@ function createMockPremiereVm(
         keys.push({ time, value: val });
       },
       setValueAtKey: (time: number, next: unknown) => {
-        motionWrites.push({ prop: displayName, value: next, timeSec: time });
+        targetLog.push({ prop: displayName, value: next, timeSec: time });
       },
       setInterpolationTypeAtKey: () => undefined,
     };
@@ -286,6 +349,18 @@ function createMockPremiereVm(
     endSec: number;
     inPointSec?: number;
     outPointSec?: number;
+    selected?: boolean;
+    extraComponents?: Array<{
+      displayName: string;
+      matchName?: string;
+      properties: Array<{
+        displayName: string;
+        matchName?: string;
+        value?: unknown;
+        isTimeVarying?: boolean;
+        throwsOnGet?: boolean;
+      }>;
+    }>;
   }) {
     let startObj = makeTime(opts.startSec);
     let endObj = makeTime(opts.endSec);
@@ -293,6 +368,7 @@ function createMockPremiereVm(
     const outObj = makeTime(
       opts.outPointSec ?? (opts.inPointSec ?? 1.5) + (opts.endSec - opts.startSec),
     );
+    const selected = Boolean(opts.selected);
 
     const motionProps = [
       makeProp("Position", [0.5, 0.5]),
@@ -303,7 +379,7 @@ function createMockPremiereVm(
       makeProp("Anchor Point", [0.5, 0.5]),
     ];
     const opacityProps = [makeProp("Opacity", 100)];
-    const volumeProps = [makeProp("Level", 0)];
+    const volumeProps = [makeProp("Level", 0.17782794)];
 
     const componentsList: Array<Record<string, unknown>> = [
       {
@@ -323,9 +399,27 @@ function createMockPremiereVm(
       },
     ];
 
+    if (opts.extraComponents) {
+      for (const comp of opts.extraComponents) {
+        const compProps = comp.properties.map((p) =>
+          makeProp(p.displayName, p.value ?? null, {
+            matchName: p.matchName,
+            isTimeVarying: p.isTimeVarying,
+            throwsOnGet: p.throwsOnGet,
+          }),
+        );
+        componentsList.push({
+          displayName: comp.displayName,
+          ...(comp.matchName ? { matchName: comp.matchName } : {}),
+          properties: Object.assign(compProps, { numItems: compProps.length }),
+        });
+      }
+    }
+
     const clipObj: Record<string, unknown> = {
       name: opts.name,
       disabled: false,
+      isSelected: () => selected,
       projectItem: {
         nodeId: opts.nodeId,
         name: opts.name,
@@ -377,9 +471,14 @@ function createMockPremiereVm(
       startSec: 2,
       endSec: 6,
       inPointSec: 1.5,
+      selected: options?.clip0Selected ?? false,
+      extraComponents: options?.extraClip0Components,
     }),
+    ...(options?.extraVideoClips ?? []).map((c) => makeDomClip(c)),
   ];
-  const a1Clips: Array<Record<string, unknown>> = [];
+  const a1Clips: Array<Record<string, unknown>> = (options?.extraAudioClips ?? []).map((c) =>
+    makeDomClip(c),
+  );
 
   function wrapCollection<T>(arr: T[]) {
     return new Proxy(arr, {
@@ -531,6 +630,48 @@ function createMockPremiereVm(
         });
         return true;
       },
+      importMGT: (
+        mogrtPath: string,
+        ticks: string,
+        videoTrackOffset: number,
+        audioTrackOffset: number,
+      ) => {
+        importMgtCalls.push({ mogrtPath, ticks, videoTrackOffset, audioTrackOffset });
+        while (vTracks.length <= videoTrackOffset) {
+          vTracks.push(makeTrack(`Video ${vTracks.length + 1}`, []));
+        }
+        const targetTrack = vTracks[videoTrackOffset]!;
+        const startSec = Number(ticks) / TICKS_PER_SECOND;
+        const mgtClip = makeDomClip({
+          name: mogrtPath.split(/[\\/]/).pop() ?? "Template.mogrt",
+          nodeId: `mogrt-${importMgtCalls.length}`,
+          mediaPath: mogrtPath,
+          startSec,
+          endSec: startSec + 5,
+          inPointSec: 0,
+        });
+        const mgtProps = [
+          makeProp(
+            "Title",
+            JSON.stringify({
+              textEditValue: "Default Title",
+              fontSizeEditValue: 72,
+              fontEditValue: "Inter-Bold",
+            }),
+            { writeLog: mgtWrites },
+          ),
+          makeProp("Subtitle", "Default Subtitle", { writeLog: mgtWrites }),
+          makeProp("Scale", 100, { writeLog: mgtWrites }),
+        ];
+        const mgtComponent = {
+          displayName: "Graphic Parameters",
+          matchName: "AE.ADBE Graphic Parameters",
+          properties: Object.assign(mgtProps, { numItems: mgtProps.length }),
+        };
+        mgtClip.getMGTComponent = () => mgtComponent;
+        (targetTrack.clips as unknown as Array<Record<string, unknown>>).push(mgtClip);
+        return mgtClip;
+      },
     };
     if (options?.domTrackAddSupported !== false) {
       seq.insertVideoTrackAt = () => {
@@ -577,7 +718,7 @@ function createMockPremiereVm(
     },
   };
 
-  let activeSeq: Record<string, unknown> = mainSeq;
+  let activeSeq: Record<string, unknown> | null = options?.noActiveSequence ? null : mainSeq;
 
   const projectObj = {
     name: "PulseDemo.prproj",
@@ -587,7 +728,7 @@ function createMockPremiereVm(
     get activeSequence() {
       return activeSeq;
     },
-    set activeSequence(s: Record<string, unknown>) {
+    set activeSequence(s: Record<string, unknown> | null) {
       activeSeq = s;
     },
     openSequence: (id: string) => {
@@ -758,7 +899,7 @@ function createMockPremiereVm(
         const s = sequencesArr[i];
         return s ? makeQeSequence(s) : null;
       },
-      getActiveSequence: () => makeQeSequence(activeSeq),
+      getActiveSequence: () => (activeSeq ? makeQeSequence(activeSeq) : null),
       undoStackIndex: () => undoStackIndex,
       undo: () => {
         undoCalls += 1;
@@ -863,6 +1004,8 @@ function createMockPremiereVm(
     captionTrackCalls,
     motionWrites,
     newSequenceCalls,
+    importMgtCalls,
+    mgtWrites,
   };
 }
 
@@ -1495,6 +1638,432 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
       { name: "Valid Preset Seq", presetPath: "C:\\presets\\1080p30.sqpreset" },
     ]);
   });
+
+  it("converts volumeDb to Premiere Pro normalized linear gain (0 dB -> ~0.1778, -6 dB -> ~0.0891, -96 dB -> 0, +20 dB -> 1)", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const env = createMockPremiereVm(bundle);
+
+    const cases = [
+      { db: 0, expected: 0.17782794 },
+      { db: -6, expected: 0.17782794 * Math.pow(10, -6 / 20) },
+      { db: -96, expected: 0 },
+      { db: 20, expected: 1 },
+    ];
+
+    for (const c of cases) {
+      env.motionWrites.length = 0;
+      const raw = JSON.parse(
+        env.dispatch(
+          JSON.stringify({
+            method: PREMIERE_METHODS.SET_CLIP_MOTION,
+            params: {
+              sequenceId: "seq-1",
+              items: [
+                {
+                  target: { mediaType: "video", trackIndex: 0, clipIndex: 0 },
+                  volumeDb: c.db,
+                },
+              ],
+            },
+          }),
+        ),
+      ) as { ok: boolean; data: unknown };
+      expect(raw.ok).toBe(true);
+      PremiereSetClipMotionResultSchema.parse(raw.data);
+      const write = env.motionWrites.find((w) => w.prop === "Level");
+      expect(write).toBeDefined();
+      expect(Number(write!.value)).toBeCloseTo(c.expected, 4);
+    }
+
+    // Also verify volumeDb keyframes use normalized linear gain
+    env.motionWrites.length = 0;
+    const kfRaw = JSON.parse(
+      env.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.SET_CLIP_MOTION,
+          params: {
+            sequenceId: "seq-1",
+            items: [
+              {
+                target: { mediaType: "video", trackIndex: 0, clipIndex: 0 },
+                keyframes: [
+                  { property: "volumeDb", timeOffsetSec: 0, value: 0, interpolation: "linear" },
+                  { property: "volumeDb", timeOffsetSec: 1, value: -6, interpolation: "linear" },
+                ],
+              },
+            ],
+          },
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+    expect(kfRaw.ok).toBe(true);
+    PremiereSetClipMotionResultSchema.parse(kfRaw.data);
+    expect(env.motionWrites).toHaveLength(2);
+    expect(Number(env.motionWrites[0]!.value)).toBeCloseTo(0.17782794, 4);
+    expect(Number(env.motionWrites[1]!.value)).toBeCloseTo(0.0891, 4);
+  });
+
+  it("handles premiere.get_live_context returning only selected clips, playhead timecode, and empty state when no active sequence", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const env = createMockPremiereVm(bundle, {
+      undoStackIndex: 9,
+      clip0Selected: true,
+      extraVideoClips: [
+        {
+          name: "UnselectedBroll.mp4",
+          nodeId: "item-2",
+          mediaPath: "C:\\media\\UnselectedBroll.mp4",
+          startSec: 6,
+          endSec: 9,
+          selected: false,
+        },
+      ],
+      extraAudioClips: [
+        {
+          name: "Voiceover.wav",
+          nodeId: "item-3",
+          mediaPath: "C:\\media\\Voiceover.wav",
+          startSec: 0,
+          endSec: 8,
+          selected: true,
+        },
+        {
+          name: "RoomTone.wav",
+          nodeId: "item-4",
+          mediaPath: "C:\\media\\RoomTone.wav",
+          startSec: 8,
+          endSec: 12,
+          selected: false,
+        },
+      ],
+    });
+
+    const raw = JSON.parse(
+      env.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.GET_LIVE_CONTEXT,
+          params: {},
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+
+    expect(raw.ok).toBe(true);
+    const ctx = PremiereGetLiveContextResultSchema.parse(raw.data);
+    expect(ctx.hasActiveSequence).toBe(true);
+    expect(ctx.sequence?.sequenceId).toBe("seq-1");
+    expect(ctx.playheadSec).toBeCloseTo(2.5, 4);
+    expect(ctx.timecode).toBe("00:00:02:15");
+    expect(ctx.undoStackIndex).toBe(9);
+    expect(ctx.selectedVideoClips).toHaveLength(1);
+    expect(ctx.selectedVideoClips[0]?.name).toBe("ClipA.mp4");
+    expect(ctx.selectedVideoClips[0]?.clipIndex).toBe(0);
+    expect(ctx.selectedAudioClips).toHaveLength(1);
+    expect(ctx.selectedAudioClips[0]?.name).toBe("Voiceover.wav");
+    expect(ctx.selectedAudioClips[0]?.clipIndex).toBe(0);
+
+    // No active sequence degrades cleanly
+    const noSeqEnv = createMockPremiereVm(bundle, { noActiveSequence: true });
+    const noSeqRaw = JSON.parse(
+      noSeqEnv.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.GET_LIVE_CONTEXT,
+          params: {},
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+    expect(noSeqRaw.ok).toBe(true);
+    const noSeqCtx = PremiereGetLiveContextResultSchema.parse(noSeqRaw.data);
+    expect(noSeqCtx.hasActiveSequence).toBe(false);
+    expect(noSeqCtx.sequence).toBeNull();
+    expect(noSeqCtx.selectedVideoClips).toEqual([]);
+    expect(noSeqCtx.selectedAudioClips).toEqual([]);
+  });
+
+  it("handles premiere.inspect_clip_effects returning component properties and degrading cleanly on unreadable properties", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const env = createMockPremiereVm(bundle, {
+      extraClip0Components: [
+        {
+          displayName: "Sharpen",
+          matchName: "AE.ADBE Sharpen",
+          properties: [
+            {
+              displayName: "Amount",
+              matchName: "AE.ADBE Sharpen-0001",
+              value: 25,
+              isTimeVarying: true,
+            },
+            { displayName: "Internal Broken", throwsOnGet: true },
+          ],
+        },
+      ],
+    });
+
+    const raw = JSON.parse(
+      env.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.INSPECT_CLIP_EFFECTS,
+          params: {
+            target: { mediaType: "video", trackIndex: 0, clipIndex: 0 },
+            includePropertyValues: true,
+          },
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+
+    expect(raw.ok).toBe(true);
+    const inspected = PremiereInspectClipEffectsResultSchema.parse(raw.data);
+    expect(inspected.clipName).toBe("ClipA.mp4");
+    const sharpen = inspected.components.find((c) => c.displayName === "Sharpen");
+    expect(sharpen).toBeDefined();
+    expect(sharpen?.matchName).toBe("AE.ADBE Sharpen");
+    const amount = sharpen?.properties.find((p) => p.displayName === "Amount");
+    expect(amount).toMatchObject({ displayName: "Amount", value: 25, isTimeVarying: true });
+    const broken = sharpen?.properties.find((p) => p.displayName === "Internal Broken");
+    expect(broken).toMatchObject({ displayName: "Internal Broken", value: null });
+    expect(inspected.warnings.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("handles premiere.place_mogrt verifying disk file, calling importMGT, and preserving Essential Graphics JSON text format", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const env = createMockPremiereVm(bundle, {
+      existingFiles: ["C:\\mogrts\\LowerThird.mogrt"],
+    });
+
+    // Missing file rejected cleanly before importMGT
+    const missingRaw = JSON.parse(
+      env.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.PLACE_MOGRT,
+          params: {
+            mogrtPath: "C:\\mogrts\\Missing.mogrt",
+            timeSec: 1.5,
+          },
+        }),
+      ),
+    ) as { ok: boolean; error?: { code: string } };
+    expect(missingRaw.ok).toBe(false);
+    expect(missingRaw.error?.code).toBe("ERR_INVALID_PARAMS");
+    expect(env.importMgtCalls).toHaveLength(0);
+
+    // Existing file calls importMGT and updates JSON text + plain text + numeric control
+    const okRaw = JSON.parse(
+      env.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.PLACE_MOGRT,
+          params: {
+            mogrtPath: "C:\\mogrts\\LowerThird.mogrt",
+            timeSec: 3,
+            videoTrackOffset: 1,
+            audioTrackOffset: 0,
+            textParams: {
+              Title: "Breaking News",
+              Subtitle: "Live Coverage",
+            },
+            params: {
+              Scale: 115,
+              MissingControl: "ignored",
+            },
+          },
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+
+    expect(okRaw.ok).toBe(true);
+    const placed = PremierePlaceMogrtResultSchema.parse(okRaw.data);
+    expect(env.importMgtCalls).toHaveLength(1);
+    expect(env.importMgtCalls[0]).toEqual({
+      mogrtPath: "C:\\mogrts\\LowerThird.mogrt",
+      ticks: String(3 * TICKS_PER_SECOND),
+      videoTrackOffset: 1,
+      audioTrackOffset: 0,
+    });
+    expect(placed.videoTrackIndex).toBe(1);
+    expect(placed.availableControls).toEqual(["Title", "Subtitle", "Scale"]);
+    expect(placed.updatedParams).toEqual(["Title", "Subtitle", "Scale"]);
+    expect(placed.warnings.some((w) => w.includes("MissingControl"))).toBe(true);
+
+    // Essential Graphics JSON text control MUST preserve existing styling keys (fontSizeEditValue, fontEditValue)
+    const titleWrite = env.mgtWrites.find((w) => w.prop === "Title");
+    expect(titleWrite).toBeDefined();
+    const parsedTitleJson = JSON.parse(String(titleWrite!.value)) as Record<string, unknown>;
+    expect(parsedTitleJson).toEqual({
+      textEditValue: "Breaking News",
+      fontSizeEditValue: 72,
+      fontEditValue: "Inter-Bold",
+    });
+
+    // Plain-string and numeric controls written directly
+    expect(env.mgtWrites).toContainEqual({ prop: "Subtitle", value: "Live Coverage" });
+    expect(env.mgtWrites).toContainEqual({ prop: "Scale", value: 115 });
+  });
+
+  it("handles premiere.batch_execute with autoCheckpoint, stopOnError halting, stopOnError=false continuation, and nested/unknown rejection", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const env = createMockPremiereVm(bundle);
+
+    // Strip ES5 methods to ensure all new M3 handlers are strict ES3!
+    vm.runInContext(
+      [
+        "delete Array.prototype.indexOf;",
+        "delete Array.prototype.forEach;",
+        "delete Array.prototype.map;",
+        "delete Array.prototype.filter;",
+        "delete Array.isArray;",
+        "delete Object.keys;",
+      ].join("\n"),
+      env.vmCtx,
+    );
+
+    // 1. Happy path with autoCheckpoint: true
+    const okRaw = JSON.parse(
+      env.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.BATCH_EXECUTE,
+          params: {
+            sequenceId: "seq-1",
+            autoCheckpoint: true,
+            checkpointLabel: "pre-batch",
+            steps: [
+              {
+                id: "s1",
+                method: PREMIERE_METHODS.MANAGE_MARKERS,
+                params: { action: "add", timeSec: 2, name: "Batch Beat" },
+              },
+              {
+                id: "s2",
+                method: PREMIERE_METHODS.SET_CLIP_MOTION,
+                params: {
+                  items: [
+                    {
+                      target: { mediaType: "video", trackIndex: 0, clipIndex: 0 },
+                      volumeDb: -6,
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+    expect(okRaw.ok).toBe(true);
+    const batchOk = PremiereBatchExecuteResultSchema.parse(okRaw.data);
+    expect(batchOk.ok).toBe(true);
+    expect(batchOk.checkpointSequenceId).toBe("seq-2");
+    expect(batchOk.totalSteps).toBe(2);
+    expect(batchOk.completedSteps).toBe(2);
+    expect(batchOk.failedStepIndex).toBeNull();
+    expect(batchOk.receipts).toHaveLength(2);
+    expect(batchOk.receipts[0]).toMatchObject({ index: 0, id: "s1", ok: true });
+    expect(batchOk.receipts[1]).toMatchObject({ index: 1, id: "s2", ok: true });
+
+    // 2. Mid-batch failure with stopOnError: true (default) halts remaining steps and sets failedStepIndex
+    const failStopRaw = JSON.parse(
+      env.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.BATCH_EXECUTE,
+          params: {
+            sequenceId: "seq-1",
+            stopOnError: true,
+            steps: [
+              {
+                method: PREMIERE_METHODS.MANAGE_MARKERS,
+                params: { action: "add", timeSec: 4, name: "Before Fail" },
+              },
+              {
+                method: PREMIERE_METHODS.EDIT_CLIPS,
+                params: {
+                  action: "move",
+                  target: { mediaType: "video", trackIndex: 0, clipIndex: 99 },
+                  startSec: 1,
+                },
+              },
+              {
+                method: PREMIERE_METHODS.MANAGE_MARKERS,
+                params: { action: "add", timeSec: 5, name: "Must Not Run" },
+              },
+            ],
+          },
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+    expect(failStopRaw.ok).toBe(true);
+    const failStop = PremiereBatchExecuteResultSchema.parse(failStopRaw.data);
+    expect(failStop.ok).toBe(false);
+    expect(failStop.totalSteps).toBe(3);
+    expect(failStop.completedSteps).toBe(1);
+    expect(failStop.failedStepIndex).toBe(1);
+    expect(failStop.receipts).toHaveLength(2);
+    expect(failStop.receipts[0]?.ok).toBe(true);
+    expect(failStop.receipts[1]?.ok).toBe(false);
+    expect(failStop.receipts[1]?.errorCode).toBe("ERR_HOST_EXECUTION");
+
+    // 3. Mid-batch failure with stopOnError: false continues remaining steps
+    const failContRaw = JSON.parse(
+      env.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.BATCH_EXECUTE,
+          params: {
+            sequenceId: "seq-1",
+            stopOnError: false,
+            steps: [
+              {
+                method: PREMIERE_METHODS.MANAGE_MARKERS,
+                params: { action: "add", timeSec: 6, name: "Step 0" },
+              },
+              {
+                method: PREMIERE_METHODS.EDIT_CLIPS,
+                params: {
+                  action: "move",
+                  target: { mediaType: "video", trackIndex: 0, clipIndex: 99 },
+                  startSec: 1,
+                },
+              },
+              {
+                method: PREMIERE_METHODS.MANAGE_MARKERS,
+                params: { action: "add", timeSec: 7, name: "Step 2 Continues" },
+              },
+            ],
+          },
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+    expect(failContRaw.ok).toBe(true);
+    const failCont = PremiereBatchExecuteResultSchema.parse(failContRaw.data);
+    expect(failCont.ok).toBe(false);
+    expect(failCont.completedSteps).toBe(2);
+    expect(failCont.failedStepIndex).toBe(1);
+    expect(failCont.receipts).toHaveLength(3);
+    expect(failCont.receipts[2]?.ok).toBe(true);
+
+    // 4. Rejects nested batch_execute and unknown sub-step method upfront
+    const nestedRaw = JSON.parse(
+      env.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.BATCH_EXECUTE,
+          params: {
+            steps: [{ method: PREMIERE_METHODS.BATCH_EXECUTE, params: { steps: [] } }],
+          },
+        }),
+      ),
+    ) as { ok: boolean; error?: { code: string } };
+    expect(nestedRaw.ok).toBe(false);
+    expect(nestedRaw.error?.code).toBe("ERR_INVALID_PARAMS");
+
+    const unknownRaw = JSON.parse(
+      env.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.BATCH_EXECUTE,
+          params: {
+            steps: [{ method: "premiere.does_not_exist", params: {} }],
+          },
+        }),
+      ),
+    ) as { ok: boolean; error?: { code: string } };
+    expect(unknownRaw.ok).toBe(false);
+    expect(unknownRaw.error?.code).toBe("ERR_INVALID_PARAMS");
+  });
 });
 
 describe("PremiereCepHostAdapter", () => {
@@ -1531,9 +2100,86 @@ describe("PremiereCepHostAdapter", () => {
     expect(
       resolvePremiereMethodTier(PREMIERE_METHODS.CHECKPOINT_SEQUENCE, { action: "undo" }),
     ).toBe("destructive");
+    expect(resolvePremiereMethodTier(PREMIERE_METHODS.LIST_INSTALLED_ASSETS)).toBe("read");
+    expect(resolvePremiereMethodTier(PREMIERE_METHODS.GET_LIVE_CONTEXT)).toBe("read");
+    expect(resolvePremiereMethodTier(PREMIERE_METHODS.INSPECT_CLIP_EFFECTS)).toBe("read");
+    expect(resolvePremiereMethodTier(PREMIERE_METHODS.PLACE_MOGRT)).toBe("mutate");
+
+    // Batch tier elevation (Review Focus #4b)
+    expect(
+      resolvePremiereMethodTier(PREMIERE_METHODS.BATCH_EXECUTE, {
+        steps: [
+          { method: PREMIERE_METHODS.MANAGE_MARKERS, params: { action: "add", timeSec: 1 } },
+          { method: PREMIERE_METHODS.RAZOR_TIMELINE, params: { timeSec: 2 } },
+        ],
+      }),
+    ).toBe("mutate");
+    expect(
+      resolvePremiereMethodTier(PREMIERE_METHODS.BATCH_EXECUTE, {
+        steps: [
+          { method: PREMIERE_METHODS.MANAGE_MARKERS, params: { action: "list" } },
+          {
+            method: PREMIERE_METHODS.CHECKPOINT_SEQUENCE,
+            params: { action: "undo", steps: 1, expectedUndoStackIndex: 4 },
+          },
+        ],
+      }),
+    ).toBe("destructive");
+    expect(
+      resolvePremiereMethodTier(PREMIERE_METHODS.BATCH_EXECUTE, {
+        steps: [
+          {
+            method: PREMIERE_METHODS.EDIT_CLIPS,
+            params: {
+              action: "remove",
+              target: { mediaType: "video", trackIndex: 0, clipIndex: 0 },
+            },
+          },
+        ],
+      }),
+    ).toBe("destructive");
+    expect(
+      resolvePremiereMethodTier(PREMIERE_METHODS.BATCH_EXECUTE, {
+        steps: [
+          {
+            method: PREMIERE_METHODS.MANAGE_TRACKS,
+            params: { action: "delete", mediaType: "video", trackIndex: 1 },
+          },
+        ],
+      }),
+    ).toBe("destructive");
 
     const evalScript = vi.fn();
     const adapter = new PremiereCepHostAdapter({ evalScript });
+
+    await expect(
+      adapter.execute(
+        PREMIERE_METHODS.BATCH_EXECUTE,
+        {
+          steps: [
+            { method: PREMIERE_METHODS.MANAGE_MARKERS, params: { action: "add", timeSec: 1 } },
+            {
+              method: PREMIERE_METHODS.EDIT_CLIPS,
+              params: {
+                action: "remove",
+                target: { mediaType: "video", trackIndex: 0, clipIndex: 0 },
+              },
+            },
+          ],
+        },
+        mutateCtx,
+      ),
+    ).rejects.toMatchObject({ code: "ERR_PERMISSION_DENIED" });
+
+    await expect(
+      adapter.execute(
+        PREMIERE_METHODS.BATCH_EXECUTE,
+        {
+          steps: [{ method: PREMIERE_METHODS.BATCH_EXECUTE, params: { steps: [] } }],
+        },
+        destructiveCtx,
+      ),
+    ).rejects.toMatchObject({ code: "ERR_INVALID_PARAMS" });
 
     await expect(
       adapter.execute(

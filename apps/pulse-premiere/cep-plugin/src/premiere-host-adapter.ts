@@ -8,6 +8,8 @@ import {
   PREMIERE_METHODS,
   PremiereApplyEffectOrTransitionParamsSchema,
   PremiereApplyEffectOrTransitionResultSchema,
+  PremiereBatchExecuteParamsSchema,
+  PremiereBatchExecuteResultSchema,
   PremiereCaptureFrameParamsSchema,
   PremiereCaptureFrameResultSchema,
   PremiereCheckpointSequenceParamsSchema,
@@ -20,6 +22,8 @@ import {
   PremiereEditClipsResultSchema,
   PremiereExportSequenceParamsSchema,
   PremiereExportSequenceResultSchema,
+  PremiereGetLiveContextParamsSchema,
+  PremiereGetLiveContextResultSchema,
   PremiereGetProjectStateParamsSchema,
   PremiereGetProjectStateResultSchema,
   PremiereGetTimelineStateParamsSchema,
@@ -28,6 +32,8 @@ import {
   PremiereHealthCheckResultSchema,
   PremiereImportMediaParamsSchema,
   PremiereImportMediaResultSchema,
+  PremiereInspectClipEffectsParamsSchema,
+  PremiereInspectClipEffectsResultSchema,
   PremiereListInstalledAssetsParamsSchema,
   PremiereListInstalledAssetsResultSchema,
   PremiereManageMarkersParamsSchema,
@@ -36,6 +42,8 @@ import {
   PremiereManageTracksResultSchema,
   PremierePlaceClipsParamsSchema,
   PremierePlaceClipsResultSchema,
+  PremierePlaceMogrtParamsSchema,
+  PremierePlaceMogrtResultSchema,
   PremiereRazorTimelineParamsSchema,
   PremiereRazorTimelineResultSchema,
   PremiereSetClipMotionParamsSchema,
@@ -308,6 +316,23 @@ const METHOD_CONTRACTS: Record<string, MethodContract> = {
     resultSchema: PremiereListInstalledAssetsResultSchema,
     allowUndefinedParams: true,
   },
+  [PREMIERE_METHODS.INSPECT_CLIP_EFFECTS]: {
+    paramsSchema: PremiereInspectClipEffectsParamsSchema,
+    resultSchema: PremiereInspectClipEffectsResultSchema,
+  },
+  [PREMIERE_METHODS.GET_LIVE_CONTEXT]: {
+    paramsSchema: PremiereGetLiveContextParamsSchema,
+    resultSchema: PremiereGetLiveContextResultSchema,
+    allowUndefinedParams: true,
+  },
+  [PREMIERE_METHODS.PLACE_MOGRT]: {
+    paramsSchema: PremierePlaceMogrtParamsSchema,
+    resultSchema: PremierePlaceMogrtResultSchema,
+  },
+  [PREMIERE_METHODS.BATCH_EXECUTE]: {
+    paramsSchema: PremiereBatchExecuteParamsSchema,
+    resultSchema: PremiereBatchExecuteResultSchema,
+  },
 };
 
 function readActionField(params: unknown): string | undefined {
@@ -330,6 +355,8 @@ export function resolvePremiereMethodTier(method: string, params?: unknown): Per
     case PREMIERE_METHODS.GET_TIMELINE_STATE:
     case PREMIERE_METHODS.CAPTURE_FRAME:
     case PREMIERE_METHODS.LIST_INSTALLED_ASSETS:
+    case PREMIERE_METHODS.INSPECT_CLIP_EFFECTS:
+    case PREMIERE_METHODS.GET_LIVE_CONTEXT:
       return "read";
     case PREMIERE_METHODS.MANAGE_MARKERS:
       return action === "list" ? "read" : "mutate";
@@ -339,6 +366,33 @@ export function resolvePremiereMethodTier(method: string, params?: unknown): Per
       return action === "remove" ? "destructive" : "mutate";
     case PREMIERE_METHODS.CHECKPOINT_SEQUENCE:
       return action === "undo" ? "destructive" : "mutate";
+    case PREMIERE_METHODS.PLACE_MOGRT:
+      return "mutate";
+    case PREMIERE_METHODS.BATCH_EXECUTE: {
+      if (typeof params === "object" && params !== null && "steps" in params) {
+        const steps = (params as { steps?: unknown }).steps;
+        if (Array.isArray(steps)) {
+          for (const step of steps) {
+            if (typeof step !== "object" || step === null) {
+              continue;
+            }
+            const stepMethod = (step as { method?: unknown }).method;
+            const stepParams = (step as { params?: unknown }).params;
+            if (typeof stepMethod !== "string") {
+              continue;
+            }
+            // Fail closed on nested batch_execute (also rejected by Zod + host) without recursing
+            if (stepMethod === PREMIERE_METHODS.BATCH_EXECUTE) {
+              return "destructive";
+            }
+            if (resolvePremiereMethodTier(stepMethod, stepParams) === "destructive") {
+              return "destructive";
+            }
+          }
+        }
+      }
+      return "mutate";
+    }
     default:
       return "mutate";
   }

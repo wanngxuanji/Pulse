@@ -50,6 +50,11 @@ const EXPECTED_TOOL_NAMES = [
   "premiere_create_caption_track",
   "premiere_capture_frame",
   "premiere_export_sequence",
+  "premiere_list_installed_assets",
+  "premiere_get_live_context",
+  "premiere_inspect_clip_effects",
+  "premiere_place_mogrt",
+  "premiere_batch_execute",
   "media_probe",
   "media_detect_silences",
   "media_detect_beats",
@@ -262,13 +267,13 @@ function getTextBlock(content: ToolResultContent): string {
 }
 
 describe("@pulse/premiere-mcp tools", () => {
-  it("registers all 23 exact tools with schemas and accurate MCP annotations", async () => {
+  it("registers all 28 exact tools with schemas and accurate MCP annotations", async () => {
     const { client } = await createHarness();
     const { tools } = await client.listTools();
 
     const names = tools.map((t) => t.name).sort();
     expect(names).toEqual([...EXPECTED_TOOL_NAMES].sort());
-    expect(tools).toHaveLength(23);
+    expect(tools).toHaveLength(28);
 
     const byName = new Map(tools.map((t) => [t.name, t]));
 
@@ -309,6 +314,9 @@ describe("@pulse/premiere-mcp tools", () => {
       "premiere_get_project_state",
       "premiere_get_timeline_state",
       "premiere_capture_frame",
+      "premiere_list_installed_assets",
+      "premiere_get_live_context",
+      "premiere_inspect_clip_effects",
       "media_probe",
       "media_detect_silences",
       "media_detect_beats",
@@ -325,6 +333,7 @@ describe("@pulse/premiere-mcp tools", () => {
       "premiere_checkpoint_sequence",
       "premiere_manage_tracks",
       "premiere_edit_clips",
+      "premiere_batch_execute",
     ]) {
       expect(byName.get(name)?.annotations?.readOnlyHint, `${name} readOnlyHint`).toBe(false);
       expect(byName.get(name)?.annotations?.destructiveHint, `${name} destructiveHint`).toBe(true);
@@ -341,6 +350,7 @@ describe("@pulse/premiere-mcp tools", () => {
       "premiere_manage_markers",
       "premiere_create_caption_track",
       "premiere_export_sequence",
+      "premiere_place_mogrt",
       "media_search_sfx",
     ]) {
       expect(byName.get(name)?.annotations?.readOnlyHint, `${name} readOnlyHint`).toBe(false);
@@ -505,6 +515,202 @@ describe("@pulse/premiere-mcp tools", () => {
       { action: "add", timeSec: 1.5, name: "Beat 1", comments: "Cue" },
       { tier: "mutate", timeoutMs: 75_000 },
     );
+  });
+
+  it("executes M3 Premiere co-editor tools with accurate tiers (including batch destructive elevation)", async () => {
+    const { client, invokeMock } = await createHarness(async (method) => {
+      switch (method) {
+        case PREMIERE_METHODS.LIST_INSTALLED_ASSETS:
+          return {
+            assets: [
+              {
+                kind: "video_effect",
+                name: "Gaussian Blur",
+                matchName: "Gaussian Blur",
+                source: "qe",
+                readOnly: false,
+              },
+            ],
+            totalCount: 1,
+            warnings: [],
+          };
+        case PREMIERE_METHODS.GET_LIVE_CONTEXT:
+          return {
+            hasActiveSequence: true,
+            sequence: {
+              sequenceId: "seq-1",
+              name: "Main Edit",
+              width: 1920,
+              height: 1080,
+              frameRate: 30,
+              timebaseTicks: "8467200000",
+              durationSec: 10,
+              videoTrackCount: 1,
+              audioTrackCount: 1,
+            },
+            playheadSec: 2.5,
+            playheadTicks: "635040000000",
+            timecode: "00:00:02:15",
+            selectedVideoClips: [],
+            selectedAudioClips: [],
+            undoStackIndex: 4,
+          };
+        case PREMIERE_METHODS.INSPECT_CLIP_EFFECTS:
+          return {
+            sequenceId: "seq-1",
+            clipName: "ClipA.mp4",
+            mediaType: "video",
+            trackIndex: 0,
+            clipIndex: 0,
+            components: [
+              {
+                index: 0,
+                displayName: "Sharpen",
+                matchName: "AE.ADBE Sharpen",
+                properties: [{ displayName: "Amount", value: 25, isTimeVarying: false }],
+              },
+            ],
+            warnings: [],
+          };
+        case PREMIERE_METHODS.PLACE_MOGRT:
+          return {
+            sequenceId: "seq-1",
+            mogrtPath: "C:\\mogrts\\Title.mogrt",
+            videoTrackIndex: 1,
+            clipIndex: 0,
+            startSec: 2,
+            endSec: 7,
+            startTicks: "508032000000",
+            endTicks: "1778112000000",
+            updatedParams: ["Title"],
+            availableControls: ["Title"],
+            warnings: [],
+          };
+        case PREMIERE_METHODS.BATCH_EXECUTE:
+          return {
+            sequenceId: "seq-1",
+            ok: true,
+            checkpointSequenceId: null,
+            totalSteps: 1,
+            completedSteps: 1,
+            failedStepIndex: null,
+            receipts: [{ index: 0, method: PREMIERE_METHODS.MANAGE_MARKERS, ok: true }],
+            warnings: [],
+          };
+        default:
+          return {};
+      }
+    });
+
+    const listRes = await client.callTool({
+      name: "premiere_list_installed_assets",
+      arguments: { kinds: ["video_effect"] },
+    });
+    expect(listRes.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      PREMIERE_METHODS.LIST_INSTALLED_ASSETS,
+      { kinds: ["video_effect"], includeMogrtControls: true },
+      { tier: "read", timeoutMs: 30_000 },
+    );
+
+    const liveRes = await client.callTool({
+      name: "premiere_get_live_context",
+      arguments: {},
+    });
+    expect(liveRes.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      PREMIERE_METHODS.GET_LIVE_CONTEXT,
+      { includeEffects: true },
+      { tier: "read", timeoutMs: 30_000 },
+    );
+
+    const inspectRes = await client.callTool({
+      name: "premiere_inspect_clip_effects",
+      arguments: { target: { mediaType: "video", trackIndex: 0, clipIndex: 0 } },
+    });
+    expect(inspectRes.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      PREMIERE_METHODS.INSPECT_CLIP_EFFECTS,
+      { target: { mediaType: "video", trackIndex: 0, clipIndex: 0 }, includePropertyValues: true },
+      { tier: "read", timeoutMs: 30_000 },
+    );
+
+    const mogrtRes = await client.callTool({
+      name: "premiere_place_mogrt",
+      arguments: {
+        mogrtPath: "C:\\mogrts\\Title.mogrt",
+        timeSec: 2,
+        videoTrackOffset: 1,
+        textParams: { Title: "Hello" },
+      },
+    });
+    expect(mogrtRes.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      PREMIERE_METHODS.PLACE_MOGRT,
+      {
+        mogrtPath: "C:\\mogrts\\Title.mogrt",
+        timeSec: 2,
+        videoTrackOffset: 1,
+        audioTrackOffset: 0,
+        textParams: { Title: "Hello" },
+      },
+      { tier: "mutate", timeoutMs: 75_000 },
+    );
+
+    // Benign batch -> mutate
+    const benignBatch = await client.callTool({
+      name: "premiere_batch_execute",
+      arguments: {
+        steps: [
+          {
+            method: PREMIERE_METHODS.MANAGE_MARKERS,
+            params: { action: "add", timeSec: 1, name: "Cut" },
+          },
+        ],
+      },
+    });
+    expect(benignBatch.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      PREMIERE_METHODS.BATCH_EXECUTE,
+      expect.objectContaining({ autoCheckpoint: false, stopOnError: true }),
+      { tier: "mutate", timeoutMs: 75_000 },
+    );
+
+    // Destructive batch (edit_clips remove) -> destructive
+    const destructiveBatch = await client.callTool({
+      name: "premiere_batch_execute",
+      arguments: {
+        steps: [
+          {
+            method: PREMIERE_METHODS.EDIT_CLIPS,
+            params: {
+              action: "remove",
+              target: { mediaType: "video", trackIndex: 0, clipIndex: 0 },
+            },
+          },
+        ],
+      },
+    });
+    expect(destructiveBatch.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      PREMIERE_METHODS.BATCH_EXECUTE,
+      expect.objectContaining({ autoCheckpoint: false, stopOnError: true }),
+      { tier: "destructive", timeoutMs: 75_000 },
+    );
+
+    // Nested batch_execute rejected before invoking host
+    const callsBeforeNested = invokeMock.mock.calls.length;
+    const nestedBatch = await client.callTool({
+      name: "premiere_batch_execute",
+      arguments: {
+        steps: [{ method: PREMIERE_METHODS.BATCH_EXECUTE, params: {} }],
+      },
+    });
+    expect(nestedBatch.isError).toBe(true);
+    expect(getTextBlock(nestedBatch.content as ToolResultContent)).toContain(
+      "cannot nest 'premiere.batch_execute'",
+    );
+    expect(invokeMock).toHaveBeenCalledTimes(callsBeforeNested);
   });
 
   it("emits native MCP image block and concise JSON metadata for premiere_capture_frame", async () => {

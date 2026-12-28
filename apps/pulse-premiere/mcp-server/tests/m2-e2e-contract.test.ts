@@ -361,6 +361,132 @@ function createSimulatedPremiereHost(): SimulatedPremiereHost {
         });
       }
 
+      case PREMIERE_METHODS.LIST_INSTALLED_ASSETS:
+        return JSON.stringify({
+          ok: true,
+          data: {
+            videoEffects: ["Gaussian Blur", "Sharpen"],
+            audioEffects: ["Parametric Equalizer"],
+            videoTransitions: ["Cross Dissolve"],
+            audioTransitions: ["Constant Power"],
+            warnings: [],
+          },
+        });
+
+      case PREMIERE_METHODS.GET_LIVE_CONTEXT:
+        return JSON.stringify({
+          ok: true,
+          data: {
+            hasActiveSequence: true,
+            sequence: {
+              sequenceId: "seq-main-001",
+              name: "Main Edit",
+              width: 1920,
+              height: 1080,
+              frameRate: 30,
+              timebaseTicks: "8467200000",
+              durationSec: 10,
+              videoTrackCount: 2,
+              audioTrackCount: 2,
+            },
+            playheadSec: 2.0,
+            playheadTicks: "508032000000",
+            timecode: "00:00:02:00",
+            selectedVideoClips: [
+              {
+                mediaType: "video",
+                trackIndex: 0,
+                clipIndex: 0,
+                name: "ClipA.mp4",
+                nodeId: "item-1",
+                mediaPath: "C:\\Media\\ClipA.mp4",
+                startSec: 0,
+                endSec: 4,
+                startTicks: "0",
+                endTicks: "1016064000000",
+                disabled: false,
+                effects: ["Motion", "Sharpen"],
+              },
+            ],
+            selectedAudioClips: [],
+            undoStackIndex,
+          },
+        });
+
+      case PREMIERE_METHODS.INSPECT_CLIP_EFFECTS:
+        return JSON.stringify({
+          ok: true,
+          data: {
+            sequenceId: "seq-main-001",
+            clipName: "ClipA.mp4",
+            mediaType: "video",
+            trackIndex: 0,
+            clipIndex: 0,
+            components: [
+              {
+                index: 0,
+                displayName: "Sharpen",
+                matchName: "AE.ADBE Sharpen",
+                properties: [{ displayName: "Amount", value: 25, isTimeVarying: false }],
+              },
+            ],
+            warnings: [],
+          },
+        });
+
+      case PREMIERE_METHODS.PLACE_MOGRT:
+        undoStackIndex += 1;
+        return JSON.stringify({
+          ok: true,
+          data: {
+            sequenceId: "seq-main-001",
+            mogrtPath: String(params.mogrtPath ?? ""),
+            videoTrackIndex:
+              typeof params.videoTrackOffset === "number" ? params.videoTrackOffset : 0,
+            clipIndex: 0,
+            startSec: typeof params.timeSec === "number" ? params.timeSec : 0,
+            endSec: (typeof params.timeSec === "number" ? params.timeSec : 0) + 5,
+            startTicks: String(
+              Math.round(
+                (typeof params.timeSec === "number" ? params.timeSec : 0) * 254_016_000_000,
+              ),
+            ),
+            endTicks: String(
+              Math.round(
+                ((typeof params.timeSec === "number" ? params.timeSec : 0) + 5) * 254_016_000_000,
+              ),
+            ),
+            updatedParams: ["Title"],
+            availableControls: ["Title", "Subtitle"],
+            warnings: [],
+          },
+        });
+
+      case PREMIERE_METHODS.BATCH_EXECUTE: {
+        const steps = Array.isArray(params.steps)
+          ? (params.steps as Array<{ id?: string; method: string }>)
+          : [];
+        undoStackIndex += 1;
+        return JSON.stringify({
+          ok: true,
+          data: {
+            sequenceId: "seq-main-001",
+            ok: true,
+            checkpointSequenceId: params.autoCheckpoint ? "seq-backup-batch" : null,
+            totalSteps: steps.length,
+            completedSteps: steps.length,
+            failedStepIndex: null,
+            receipts: steps.map((s, idx) => ({
+              index: idx,
+              ...(s.id ? { id: s.id } : {}),
+              method: s.method,
+              ok: true,
+            })),
+            warnings: [],
+          },
+        });
+      }
+
       default:
         return JSON.stringify({
           ok: false,
@@ -399,6 +525,11 @@ async function createE2eHarness(): Promise<E2eHarness> {
     hostJsxPath: mockHostJsxPath,
     hostHash: "c".repeat(64),
     tempDir: frameTempDir,
+    localAssetScanOptions: {
+      includeMogrt: false,
+      includeLuts: false,
+      includePresets: false,
+    },
   });
 
   const hostStore = new MemorySecretStore();
@@ -687,5 +818,100 @@ describe("M2 full encrypted end-to-end contract suite", () => {
       expect(ActionLogEntrySchema.safeParse(log).success).toBe(true);
       expect(log.clientId).toBe(CLIENT_ID);
     }
+  });
+
+  it("executes all 5 M3 co-editor tools over encrypted WS and enforces destructive elevation on premiere_batch_execute", async () => {
+    const harness = await createE2eHarness();
+    await harness.pairClient(CLIENT_ID);
+
+    const assetsRes = await harness.mcpClient.callTool({
+      name: "premiere_list_installed_assets",
+      arguments: { kinds: ["video_effect"] },
+    });
+    expect(assetsRes.isError).toBeFalsy();
+    const assetsPayload = JSON.parse(getTextBlock(assetsRes.content as ToolResultContent)) as {
+      totalCount: number;
+    };
+    expect(assetsPayload.totalCount).toBe(2);
+
+    const liveRes = await harness.mcpClient.callTool({
+      name: "premiere_get_live_context",
+      arguments: {},
+    });
+    expect(liveRes.isError).toBeFalsy();
+    const livePayload = JSON.parse(getTextBlock(liveRes.content as ToolResultContent)) as {
+      hasActiveSequence: boolean;
+      selectedVideoClips: Array<{ name: string }>;
+    };
+    expect(livePayload.hasActiveSequence).toBe(true);
+    expect(livePayload.selectedVideoClips[0]?.name).toBe("ClipA.mp4");
+
+    const inspectRes = await harness.mcpClient.callTool({
+      name: "premiere_inspect_clip_effects",
+      arguments: { target: { mediaType: "video", trackIndex: 0, clipIndex: 0 } },
+    });
+    expect(inspectRes.isError).toBeFalsy();
+    const inspectPayload = JSON.parse(getTextBlock(inspectRes.content as ToolResultContent)) as {
+      components: Array<{ displayName: string }>;
+    };
+    expect(inspectPayload.components[0]?.displayName).toBe("Sharpen");
+
+    const mogrtRes = await harness.mcpClient.callTool({
+      name: "premiere_place_mogrt",
+      arguments: {
+        mogrtPath: "C:\\mogrts\\LowerThird.mogrt",
+        timeSec: 2,
+        videoTrackOffset: 1,
+        textParams: { Title: "Co-Editor" },
+      },
+    });
+    expect(mogrtRes.isError).toBeFalsy();
+    const mogrtPayload = JSON.parse(getTextBlock(mogrtRes.content as ToolResultContent)) as {
+      updatedParams: string[];
+    };
+    expect(mogrtPayload.updatedParams).toEqual(["Title"]);
+
+    // Benign batch runs in mutate tier
+    const benignBatchRes = await harness.mcpClient.callTool({
+      name: "premiere_batch_execute",
+      arguments: {
+        autoCheckpoint: true,
+        steps: [
+          {
+            id: "m1",
+            method: PREMIERE_METHODS.MANAGE_MARKERS,
+            params: { action: "add", timeSec: 1, name: "Hook" },
+          },
+        ],
+      },
+    });
+    expect(benignBatchRes.isError).toBeFalsy();
+    const benignBatchPayload = JSON.parse(
+      getTextBlock(benignBatchRes.content as ToolResultContent),
+    ) as { ok: boolean; checkpointSequenceId: string };
+    expect(benignBatchPayload.ok).toBe(true);
+    expect(benignBatchPayload.checkpointSequenceId).toBe("seq-backup-batch");
+
+    // Confirm Mode: batch containing destructive step MUST trigger destructive approval
+    harness.runtime.setConfirmMutations(true);
+    harness.runtime.setAllowDestructive(true);
+    const pendingPromise = waitForPendingApproval(harness.runtime);
+    const destructiveBatchPromise = harness.mcpClient.callTool({
+      name: "premiere_batch_execute",
+      arguments: {
+        steps: [
+          {
+            method: PREMIERE_METHODS.MANAGE_TRACKS,
+            params: { action: "delete", mediaType: "video", trackIndex: 1 },
+          },
+        ],
+      },
+    });
+    const pending = await pendingPromise;
+    expect(pending.method).toBe(PREMIERE_METHODS.BATCH_EXECUTE);
+    expect(pending.tier).toBe("destructive");
+    harness.runtime.resolveApproval(pending.requestId, "approve");
+    const destructiveBatchRes = await destructiveBatchPromise;
+    expect(destructiveBatchRes.isError).toBeFalsy();
   });
 });

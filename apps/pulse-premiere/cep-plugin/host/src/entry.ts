@@ -1,12 +1,20 @@
 /* eslint-disable no-var */
+import { handleBatchExecute } from "./batch";
 import { handleCheckpointSequence } from "./checkpoint";
 import {
   handleApplyEffectOrTransition,
   handleCreateCaptionTrack,
+  handleInspectClipEffects,
   handleListInstalledEffects,
   handleManageMarkers,
+  handlePlaceMogrt,
 } from "./effects";
-import { handleGetProjectState, handleGetTimelineState, handleHealthCheck } from "./introspect";
+import {
+  handleGetLiveContext,
+  handleGetProjectState,
+  handleGetTimelineState,
+  handleHealthCheck,
+} from "./introspect";
 import { parseJson, stringifyJson } from "./json-es3";
 import { makeHostError, type HostError } from "./ticks";
 import {
@@ -109,6 +117,18 @@ function dispatch(jsonPayload: string): string {
         break;
       case "premiere.list_installed_assets":
         data = handleListInstalledEffects();
+        break;
+      case "premiere.inspect_clip_effects":
+        data = handleInspectClipEffects(params);
+        break;
+      case "premiere.get_live_context":
+        data = handleGetLiveContext(params);
+        break;
+      case "premiere.place_mogrt":
+        data = handlePlaceMogrt(params);
+        break;
+      case "premiere.batch_execute":
+        data = handleBatchExecute(params);
         break;
       default:
         throw makeHostError("ERR_INVALID_PARAMS", "Unknown Premiere Pro method: " + method);

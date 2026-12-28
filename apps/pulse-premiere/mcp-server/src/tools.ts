@@ -7,6 +7,8 @@ import {
   PREMIERE_METHODS,
   PremiereApplyEffectOrTransitionParamsSchema,
   PremiereApplyEffectOrTransitionResultSchema,
+  PremiereBatchExecuteParamsSchema,
+  PremiereBatchExecuteResultSchema,
   PremiereCaptureFrameParamsSchema,
   PremiereCaptureFrameResultSchema,
   PremiereCheckpointSequenceParamsSchema,
@@ -19,6 +21,8 @@ import {
   PremiereEditClipsResultSchema,
   PremiereExportSequenceParamsSchema,
   PremiereExportSequenceResultSchema,
+  PremiereGetLiveContextParamsSchema,
+  PremiereGetLiveContextResultSchema,
   PremiereGetProjectStateParamsSchema,
   PremiereGetProjectStateResultSchema,
   PremiereGetTimelineStateParamsSchema,
@@ -27,12 +31,18 @@ import {
   PremiereHealthCheckResultSchema,
   PremiereImportMediaParamsSchema,
   PremiereImportMediaResultSchema,
+  PremiereInspectClipEffectsParamsSchema,
+  PremiereInspectClipEffectsResultSchema,
+  PremiereListInstalledAssetsParamsSchema,
+  PremiereListInstalledAssetsResultSchema,
   PremiereManageMarkersParamsSchema,
   PremiereManageMarkersResultSchema,
   PremiereManageTracksParamsSchema,
   PremiereManageTracksResultSchema,
   PremierePlaceClipsParamsSchema,
   PremierePlaceClipsResultSchema,
+  PremierePlaceMogrtParamsSchema,
+  PremierePlaceMogrtResultSchema,
   PremiereRazorTimelineParamsSchema,
   PremiereRazorTimelineResultSchema,
   PremiereSetClipMotionParamsSchema,
@@ -231,6 +241,9 @@ export function resolvePremiereToolTier(method: PremiereMethod, params?: unknown
     case PREMIERE_METHODS.GET_PROJECT_STATE:
     case PREMIERE_METHODS.GET_TIMELINE_STATE:
     case PREMIERE_METHODS.CAPTURE_FRAME:
+    case PREMIERE_METHODS.LIST_INSTALLED_ASSETS:
+    case PREMIERE_METHODS.INSPECT_CLIP_EFFECTS:
+    case PREMIERE_METHODS.GET_LIVE_CONTEXT:
       return "read";
     case PREMIERE_METHODS.MANAGE_MARKERS:
       return action === "list" ? "read" : "mutate";
@@ -240,6 +253,34 @@ export function resolvePremiereToolTier(method: PremiereMethod, params?: unknown
       return action === "remove" ? "destructive" : "mutate";
     case PREMIERE_METHODS.CHECKPOINT_SEQUENCE:
       return action === "undo" ? "destructive" : "mutate";
+    case PREMIERE_METHODS.PLACE_MOGRT:
+      return "mutate";
+    case PREMIERE_METHODS.BATCH_EXECUTE: {
+      if (typeof params === "object" && params !== null && "steps" in params) {
+        const steps = (params as { steps?: unknown }).steps;
+        if (Array.isArray(steps)) {
+          for (const step of steps) {
+            if (typeof step !== "object" || step === null) {
+              continue;
+            }
+            const stepMethod = (step as { method?: unknown }).method;
+            const stepParams = (step as { params?: unknown }).params;
+            if (typeof stepMethod !== "string") {
+              continue;
+            }
+            if (stepMethod === PREMIERE_METHODS.BATCH_EXECUTE) {
+              return "destructive";
+            }
+            if (
+              resolvePremiereToolTier(stepMethod as PremiereMethod, stepParams) === "destructive"
+            ) {
+              return "destructive";
+            }
+          }
+        }
+      }
+      return "mutate";
+    }
     default:
       return "mutate";
   }
@@ -359,14 +400,14 @@ function registerPremiereJsonTool<TResult>(
 }
 
 /**
- * Registers all 23 Premiere Pro MCP tools (16 Premiere Pro bridge tools + 7 local media/SFX tools).
+ * Registers all 28 Premiere Pro MCP tools (21 Premiere Pro bridge tools + 7 local media/SFX tools).
  */
 export function registerPremiereTools(
   server: McpServer,
   invoker: PremiereRpcInvoker,
   mediaServices: PremiereMediaServices,
 ): void {
-  // ── 16 Premiere Pro Bridge Tools ────────────────────────────────────────────
+  // ── 21 Premiere Pro Bridge Tools ────────────────────────────────────────────
 
   registerPremiereJsonTool(server, invoker, {
     name: "premiere_health_check",
@@ -574,6 +615,56 @@ export function registerPremiereTools(
     annotations: MUTATE_ANNOTATIONS,
     inputSchema: PremiereExportSequenceParamsSchema,
     resultSchema: PremiereExportSequenceResultSchema,
+  });
+
+  registerPremiereJsonTool(server, invoker, {
+    name: "premiere_list_installed_assets",
+    description:
+      "Discover installed Premiere Pro video/audio effects, transitions (via QE), and local .mogrt templates, LUTs, and .prfpset presets.",
+    method: PREMIERE_METHODS.LIST_INSTALLED_ASSETS,
+    annotations: READ_ANNOTATIONS,
+    inputSchema: PremiereListInstalledAssetsParamsSchema,
+    resultSchema: PremiereListInstalledAssetsResultSchema,
+  });
+
+  registerPremiereJsonTool(server, invoker, {
+    name: "premiere_get_live_context",
+    description:
+      "Read the live Premiere Pro co-editor context: active sequence summary, playhead time/timecode, currently selected video/audio clips, and undoStackIndex.",
+    method: PREMIERE_METHODS.GET_LIVE_CONTEXT,
+    annotations: READ_ANNOTATIONS,
+    inputSchema: PremiereGetLiveContextParamsSchema,
+    resultSchema: PremiereGetLiveContextResultSchema,
+  });
+
+  registerPremiereJsonTool(server, invoker, {
+    name: "premiere_inspect_clip_effects",
+    description:
+      "Inspect all applied components/effects and readable parameter values on a target clip in a Premiere Pro sequence.",
+    method: PREMIERE_METHODS.INSPECT_CLIP_EFFECTS,
+    annotations: READ_ANNOTATIONS,
+    inputSchema: PremiereInspectClipEffectsParamsSchema,
+    resultSchema: PremiereInspectClipEffectsResultSchema,
+  });
+
+  registerPremiereJsonTool(server, invoker, {
+    name: "premiere_place_mogrt",
+    description:
+      "Import a local .mogrt Motion Graphics Template onto a Premiere Pro sequence and update its Essential Graphics text and control parameters.",
+    method: PREMIERE_METHODS.PLACE_MOGRT,
+    annotations: MUTATE_ANNOTATIONS,
+    inputSchema: PremierePlaceMogrtParamsSchema,
+    resultSchema: PremierePlaceMogrtResultSchema,
+  });
+
+  registerPremiereJsonTool(server, invoker, {
+    name: "premiere_batch_execute",
+    description:
+      "Execute up to 50 ordered Premiere Pro timeline/effect steps in one ExtendScript round-trip with optional autoCheckpoint and stopOnError receipts (elevates to destructive tier if any step is destructive).",
+    method: PREMIERE_METHODS.BATCH_EXECUTE,
+    annotations: DESTRUCTIVE_ANNOTATIONS,
+    inputSchema: PremiereBatchExecuteParamsSchema,
+    resultSchema: PremiereBatchExecuteResultSchema,
   });
 
   // ── 7 Local Media & SFX Engine Tools (no Premiere connection required) ─────
