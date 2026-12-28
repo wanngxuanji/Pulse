@@ -277,6 +277,12 @@ const PARAGRAPH_JUSTIFICATION = {
   FULL_JUSTIFY_LASTLINE_FULL: 7419,
 };
 const LIGHT_TYPE = { PARALLEL: 4412, SPOT: 4413, POINT: 4414, AMBIENT: 4415 };
+const FONT_CAPS_OPTION = {
+  FONT_NORMAL_CAPS: 7612,
+  FONT_ALL_CAPS: 7613,
+  FONT_ALL_SMALL_CAPS: 7614,
+  FONT_SMALL_CAPS: 7615,
+};
 
 function makeMockProp(
   name: string,
@@ -434,6 +440,7 @@ function createRichAeVm(bundle: string) {
   const undoEvents: string[] = [];
   const textDocSetterLog: Array<{ prop: string; value: unknown }> = [];
   const appliedPresets: string[] = [];
+  const sourceRectAtTimeCalls: Array<{ layerName: string; time: number; extents: boolean }> = [];
   const existingFiles = new Set<string>(["C:\\Assets\\clip.mp4", "C:\\Presets\\glow.ffx"]);
   let nextCompId = 1;
 
@@ -455,8 +462,7 @@ function createRichAeVm(bundle: string) {
       horizontalScale: 1.5,
       verticalScale: 1.5,
       baselineShift: 12,
-      allCaps: true,
-      smallCaps: false,
+      fontCapsOption: FONT_CAPS_OPTION.FONT_ALL_CAPS,
       fauxBold: true,
       fauxItalic: true,
     };
@@ -469,9 +475,30 @@ function createRichAeVm(bundle: string) {
         set: (v: unknown) => {
           textDocSetterLog.push({ prop: key, value: v });
           state[key] = v;
+          // Real After Effects automatically re-enables applyStroke when strokeWidth or strokeColor is written
+          if (key === "strokeWidth" || key === "strokeColor") {
+            state.applyStroke = true;
+          }
         },
       });
     }
+    // Real After Effects throws if allCaps or smallCaps are assigned directly (read-only attributes)
+    Object.defineProperty(doc, "allCaps", {
+      enumerable: true,
+      configurable: true,
+      get: () => state.fontCapsOption === FONT_CAPS_OPTION.FONT_ALL_CAPS,
+      set: () => {
+        throw new Error("Unable to set read-only property 'allCaps'");
+      },
+    });
+    Object.defineProperty(doc, "smallCaps", {
+      enumerable: true,
+      configurable: true,
+      get: () => state.fontCapsOption === FONT_CAPS_OPTION.FONT_SMALL_CAPS,
+      set: () => {
+        throw new Error("Unable to set read-only property 'smallCaps'");
+      },
+    });
     return doc;
   }
 
@@ -539,10 +566,40 @@ function createRichAeVm(bundle: string) {
       [comp.width / 2, comp.height / 2],
       PROPERTY_VALUE_TYPE.TwoD_SPATIAL,
     );
+    const posX = makeMockProp(
+      "X Position",
+      "ADBE Position_0",
+      comp.width / 2,
+      PROPERTY_VALUE_TYPE.OneD,
+    );
+    const posY = makeMockProp(
+      "Y Position",
+      "ADBE Position_1",
+      comp.height / 2,
+      PROPERTY_VALUE_TYPE.OneD,
+    );
+    let posValStorage: unknown = [comp.width / 2, comp.height / 2];
+    Object.defineProperty(position, "value", {
+      enumerable: true,
+      configurable: true,
+      get: () => {
+        if (position.dimensionsSeparated) {
+          throw new Error("Cannot read .value on Position when dimensionsSeparated is true");
+        }
+        return posValStorage;
+      },
+      set: (v: unknown) => {
+        posValStorage = v;
+        if (Array.isArray(v) && v.length >= 2) {
+          posX.value = v[0];
+          posY.value = v[1];
+        }
+      },
+    });
     const scale = makeMockProp("Scale", "ADBE Scale", [100, 100], PROPERTY_VALUE_TYPE.TwoD);
     const rotation = makeMockProp("Rotation", "ADBE Rotate Z", 0, PROPERTY_VALUE_TYPE.OneD);
     const opacity = makeMockProp("Opacity", "ADBE Opacity", 100, PROPERTY_VALUE_TYPE.OneD);
-    transform.children.push(anchor, position, scale, rotation, opacity);
+    transform.children.push(anchor, position, scale, rotation, opacity, posX, posY);
     transform.children.forEach((c, idx) => (c.propertyIndex = idx + 1));
 
     const effectsParade = makeMockGroup("Effects", "ADBE Effect Parade", (mn) =>
@@ -762,7 +819,8 @@ function createRichAeVm(bundle: string) {
         }
         return null;
       },
-      sourceRectAtTime() {
+      sourceRectAtTime(t: number, extents: boolean) {
+        sourceRectAtTimeCalls.push({ layerName: String(this.name), time: t, extents });
         return { left: 10, top: -40, width: 320, height: 64 };
       },
       setTrackMatte(matteLayer: MockLayerObj | null, matteType: number) {
@@ -1019,6 +1077,7 @@ function createRichAeVm(bundle: string) {
     MaskMode: MASK_MODE,
     ParagraphJustification: PARAGRAPH_JUSTIFICATION,
     LightType: LIGHT_TYPE,
+    FontCapsOption: FONT_CAPS_OPTION,
     File: function File(this: { fsName: string; name: string; exists: boolean }, p: string) {
       this.fsName = p;
       this.name = path.basename(p);
@@ -1048,6 +1107,7 @@ function createRichAeVm(bundle: string) {
     undoEvents,
     textDocSetterLog,
     appliedPresets,
+    sourceRectAtTimeCalls,
   };
 }
 
@@ -1277,10 +1337,11 @@ describe("AE 2025 Pro Motion ES3 host handlers", () => {
     ).value as Record<string, unknown>;
     expect(textDoc.text).toBe("Hello Pulse");
     expect(textDoc.applyStroke).toBe(false);
-    expect(textDoc.strokeWidth).toBe(0);
     expect(textDoc.baselineShift).toBe(0);
     expect(textDoc.fontSize).toBe(64);
     expect(textDoc.tracking).toBe(20);
+    expect(textDoc.allCaps).toBe(false);
+    expect(textDoc.smallCaps).toBe(false);
 
     // Camera, light, precomp, footage, and vector shape
     expect(
@@ -1646,6 +1707,96 @@ describe("AE 2025 Pro Motion ES3 host handlers", () => {
     );
     expect(batched).toMatchObject({ ok: true, completedSteps: 3 });
   });
+
+  it("Round 1 Review Regressions: read-only allCaps/smallCaps, stroke disable order, separated Position/parented/camera reviewMotion, and clipToBoundsMask sample time", () => {
+    const env = createRichAeVm(bundle);
+
+    // Regression #1: applyTextStyleToDocument with applyStroke: false + strokeWidth does NOT re-enable stroke,
+    // and allCaps/smallCaps use fontCapsOption without throwing on read-only getters
+    env.call(AE_METHODS.ADD_LAYER, { kind: "text", name: "CapsText", text: "CAPS" });
+    const styleRes = env.call<{ appliedProperties: string[] }>(AE_METHODS.STYLE_TEXT, {
+      layerIndex: 1,
+      applyStroke: false,
+      strokeWidth: 4,
+      strokeColor: [1, 0, 0],
+      allCaps: true,
+    });
+    expect(styleRes.ok).toBe(true);
+    const capsDoc = (
+      (env.mainComp.layer(1)!.property("ADBE Text Properties") as MockGroup).property(
+        "ADBE Text Document",
+      ) as MockProp
+    ).value as Record<string, unknown>;
+    expect(capsDoc.applyStroke).toBe(false);
+    expect(capsDoc.allCaps).toBe(true);
+
+    // Regression #4: clipToBoundsMask samples sourceRectAtTime at startTime + duration (settled reveal time)
+    env.mainComp.time = 0;
+    env.sourceRectAtTimeCalls.length = 0;
+    const animRes = env.call<{ clipMaskAdded: boolean }>(AE_METHODS.TEXT_ANIMATE, {
+      layerIndex: 1,
+      preset: "scale_pop",
+      startTime: 0.2,
+      duration: 0.5,
+      clipToBoundsMask: true,
+    });
+    expect(animRes.ok).toBe(true);
+    expect(env.sourceRectAtTimeCalls).toHaveLength(1);
+    expect(env.sourceRectAtTimeCalls[0]!.time).toBeCloseTo(0.7, 6);
+
+    // Regression #3: reviewMotion handles separated Position dimensions (throwing posProp.value)
+    // and skips off_screen_bounds on parented layers, cameras, and lights
+    const batchEnv = createRichAeVm(bundle);
+    const reviewBatch = batchEnv.call<{
+      ok: boolean;
+      reviewFindings: Array<{ code: string; layerName?: string }>;
+    }>(AE_METHODS.BATCH_EXECUTE, {
+      reviewMotion: true,
+      steps: [
+        {
+          id: "anchor",
+          method: AE_METHODS.ADD_LAYER,
+          params: { kind: "null", name: "AnchorNull" },
+        },
+        {
+          id: "child",
+          method: AE_METHODS.ADD_LAYER,
+          params: { kind: "solid", name: "ParentedChild", position: [-200, -200] },
+        },
+        {
+          method: AE_METHODS.MODIFY_LAYER,
+          params: { layerName: "ParentedChild", parentIndex: 2 },
+        },
+        {
+          id: "cam",
+          method: AE_METHODS.ADD_LAYER,
+          params: { kind: "camera", name: "OffscreenCam", position: [-900, -900] },
+        },
+        {
+          id: "light",
+          method: AE_METHODS.ADD_LAYER,
+          params: { kind: "light", name: "OffscreenLight", position: [-800, -800] },
+        },
+        {
+          id: "sep",
+          method: AE_METHODS.ADD_LAYER,
+          params: { kind: "solid", name: "SeparatedLayer", position: [-400, 300] },
+        },
+        {
+          method: AE_METHODS.MODIFY_LAYER,
+          params: { layerName: "SeparatedLayer", separateDimensions: true },
+        },
+      ],
+    });
+    expect(reviewBatch.ok).toBe(true);
+    if (reviewBatch.ok) {
+      expect(reviewBatch.data.ok).toBe(true);
+      const offscreenNames = reviewBatch.data.reviewFindings
+        .filter((f) => f.code === "off_screen_bounds")
+        .map((f) => f.layerName);
+      expect(offscreenNames).toEqual(["SeparatedLayer"]);
+    }
+  });
 });
 
 describe("Pure-JS PNG Contact Sheet & AeCepHostAdapter M3", () => {
@@ -1741,6 +1892,36 @@ describe("Pure-JS PNG Contact Sheet & AeCepHostAdapter M3", () => {
       }),
     ).toBe("destructive");
 
+    // Regression #2: $stepId indirection in action/delete fails closed to "destructive"
+    expect(
+      resolveAeMethodTier(AE_METHODS.BATCH_EXECUTE, {
+        steps: [
+          { id: "step0", method: AE_METHODS.ADD_LAYER, params: { kind: "solid", name: "delete" } },
+          {
+            method: AE_METHODS.MODIFY_LAYER,
+            params: { action: "$step0.layer.name", layerIndex: 1 },
+          },
+        ],
+      }),
+    ).toBe("destructive");
+    expect(
+      resolveAeMethodTier(AE_METHODS.BATCH_EXECUTE, {
+        steps: [
+          { id: "step0", method: AE_METHODS.ADD_LAYER, params: { kind: "solid", name: "remove" } },
+          {
+            method: AE_METHODS.APPLY_EFFECT,
+            params: { action: "$step0.layer.name", effectIndex: 1 },
+          },
+        ],
+      }),
+    ).toBe("destructive");
+    expect(
+      resolveAeMethodTier(AE_METHODS.MODIFY_LAYER, { delete: "$step0.flag", layerIndex: 1 }),
+    ).toBe("destructive");
+    expect(resolveAeMethodTier(AE_METHODS.MODIFY_LAYER, { delete: false, layerIndex: 1 })).toBe(
+      "mutate",
+    );
+
     const mutateCtx: ExecutionContext = { requestId: "r-1", clientId: "c-1", tier: "mutate" };
     const evalSpy = vi.fn(async () => "{}");
     const guardAdapter = new AeCepHostAdapter({ evalScript: evalSpy });
@@ -1749,6 +1930,27 @@ describe("Pure-JS PNG Contact Sheet & AeCepHostAdapter M3", () => {
         AE_METHODS.BATCH_EXECUTE,
         {
           steps: [{ method: AE_METHODS.MODIFY_LAYER, params: { action: "delete", layerIndex: 1 } }],
+        },
+        mutateCtx,
+      ),
+    ).rejects.toSatisfy(
+      (err: unknown) => err instanceof PulseError && err.code === "ERR_PERMISSION_DENIED",
+    );
+    await expect(
+      guardAdapter.execute(
+        AE_METHODS.BATCH_EXECUTE,
+        {
+          steps: [
+            {
+              id: "step0",
+              method: AE_METHODS.ADD_LAYER,
+              params: { kind: "solid", name: "delete" },
+            },
+            {
+              method: AE_METHODS.MODIFY_LAYER,
+              params: { action: "$step0.layer.name", layerIndex: 1 },
+            },
+          ],
         },
         mutateCtx,
       ),

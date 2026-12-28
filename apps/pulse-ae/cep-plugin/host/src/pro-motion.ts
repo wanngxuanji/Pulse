@@ -91,6 +91,22 @@ function mapBasedOnEnum(value: string): number {
   return 3;
 }
 
+function setFontCapsOptionSafe(doc: AeTextDocument, mode: "normal" | "all" | "small"): void {
+  try {
+    if (typeof FontCapsOption !== "undefined" && FontCapsOption) {
+      if (mode === "all") {
+        doc.fontCapsOption = FontCapsOption.FONT_ALL_CAPS;
+      } else if (mode === "small") {
+        doc.fontCapsOption = FontCapsOption.FONT_SMALL_CAPS;
+      } else {
+        doc.fontCapsOption = FontCapsOption.FONT_NORMAL_CAPS;
+      }
+    }
+  } catch (err) {
+    void err;
+  }
+}
+
 /**
  * Resets sticky After Effects Character/Paragraph panel defaults on a newly created
  * TextDocument so prior user styles never leak into generated text layers.
@@ -98,8 +114,6 @@ function mapBasedOnEnum(value: string): number {
 export function resetNeutralTextDocument(doc: AeTextDocument, textValue: string): void {
   doc.text = textValue;
   doc.applyFill = true;
-  doc.applyStroke = false;
-  doc.strokeWidth = 0;
   doc.tracking = 0;
   doc.horizontalScale = 1;
   doc.verticalScale = 1;
@@ -107,12 +121,13 @@ export function resetNeutralTextDocument(doc: AeTextDocument, textValue: string)
   doc.autoLeading = true;
   doc.fauxBold = false;
   doc.fauxItalic = false;
-  doc.allCaps = false;
-  doc.smallCaps = false;
+  setFontCapsOptionSafe(doc, "normal");
   var leftJust = mapJustification("left");
   if (leftJust !== null) {
     doc.justification = leftJust;
   }
+  // Never write strokeWidth/strokeColor when disabling stroke: writing them re-enables applyStroke in AE
+  doc.applyStroke = false;
 }
 
 /**
@@ -153,20 +168,23 @@ export function applyTextStyleToDocument(
   var hasStrokeColor = isArray(style.strokeColor);
   var hasStrokeWidth =
     typeof style.strokeWidth === "number" && isFinite(style.strokeWidth) && style.strokeWidth >= 0;
-  if (typeof style.applyStroke === "boolean") {
-    doc.applyStroke = style.applyStroke;
+  if (style.applyStroke === false) {
+    // Skip strokeColor/strokeWidth when disabling stroke so AE never auto-re-enables applyStroke
+    doc.applyStroke = false;
     applied.push("applyStroke");
-  } else if (hasStrokeColor || hasStrokeWidth) {
-    doc.applyStroke = true;
-    applied.push("applyStroke");
-  }
-  if (hasStrokeColor) {
-    doc.strokeColor = style.strokeColor as number[];
-    applied.push("strokeColor");
-  }
-  if (hasStrokeWidth) {
-    doc.strokeWidth = style.strokeWidth as number;
-    applied.push("strokeWidth");
+  } else {
+    if (style.applyStroke === true || hasStrokeColor || hasStrokeWidth) {
+      doc.applyStroke = true;
+      applied.push("applyStroke");
+    }
+    if (hasStrokeColor) {
+      doc.strokeColor = style.strokeColor as number[];
+      applied.push("strokeColor");
+    }
+    if (hasStrokeWidth) {
+      doc.strokeWidth = style.strokeWidth as number;
+      applied.push("strokeWidth");
+    }
   }
   if (typeof style.strokeOverFill === "boolean") {
     doc.strokeOverFill = style.strokeOverFill;
@@ -198,13 +216,20 @@ export function applyTextStyleToDocument(
     doc.justification = just;
     applied.push("justification");
   }
-  if (typeof style.allCaps === "boolean") {
-    doc.allCaps = style.allCaps;
-    applied.push("allCaps");
-  }
-  if (typeof style.smallCaps === "boolean") {
-    doc.smallCaps = style.smallCaps;
-    applied.push("smallCaps");
+  if (typeof style.allCaps === "boolean" || typeof style.smallCaps === "boolean") {
+    if (style.allCaps === true) {
+      setFontCapsOptionSafe(doc, "all");
+    } else if (style.smallCaps === true) {
+      setFontCapsOptionSafe(doc, "small");
+    } else {
+      setFontCapsOptionSafe(doc, "normal");
+    }
+    if (typeof style.allCaps === "boolean") {
+      applied.push("allCaps");
+    }
+    if (typeof style.smallCaps === "boolean") {
+      applied.push("smallCaps");
+    }
   }
   if (typeof style.fauxBold === "boolean") {
     doc.fauxBold = style.fauxBold;
@@ -859,9 +884,10 @@ export function handleTextAnimate(
     if (params.clipToBoundsMask === true) {
       var masksParade = layer.property("ADBE Mask Parade") as AePropertyGroup | null;
       if (masksParade) {
+        var sampleTime = startTime + duration;
         var rect: AeRectBounds =
           typeof layer.sourceRectAtTime === "function"
-            ? layer.sourceRectAtTime(comp.time, false)
+            ? layer.sourceRectAtTime(sampleTime, false)
             : { left: 0, top: 0, width: comp.width, height: comp.height };
         var pad = 4;
         var clipAtom = masksParade.addProperty("ADBE Mask Atom") as AePropertyGroup;

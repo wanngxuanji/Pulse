@@ -1,5 +1,6 @@
 /* eslint-disable no-var */
 import {
+  detectLayerType,
   handleGetCompDetail,
   handleGetLayerProperties,
   handleGetProjectState,
@@ -210,56 +211,92 @@ function inspectGroupForMotionIssues(
     }
     if (child.propertyType === PropertyType.PROPERTY) {
       var prop = child as AeProperty;
-      if (typeof prop.expressionError === "string" && prop.expressionError.length > 0) {
-        findings.push({
-          code: "expression_error",
-          severity: "error",
-          layerIndex: layer.index,
-          layerName: String(layer.name || ""),
-          message:
-            "Expression error on '" +
-            String(prop.name || prop.matchName) +
-            "': " +
-            prop.expressionError,
-        });
-      }
-
-      if (
-        checkLinear &&
-        typeof prop.numKeys === "number" &&
-        prop.numKeys >= 2 &&
-        !prop.expressionEnabled &&
-        typeof prop.keyInInterpolationType === "function" &&
-        typeof prop.keyOutInterpolationType === "function" &&
-        typeof KeyframeInterpolationType !== "undefined"
-      ) {
-        var allLinear = true;
-        for (var k = 1; k <= prop.numKeys; k += 1) {
-          if (
-            prop.keyInInterpolationType(k) !== KeyframeInterpolationType.LINEAR ||
-            prop.keyOutInterpolationType(k) !== KeyframeInterpolationType.LINEAR
-          ) {
-            allLinear = false;
-            break;
-          }
-        }
-        if (allLinear) {
+      try {
+        if (typeof prop.expressionError === "string" && prop.expressionError.length > 0) {
           findings.push({
-            code: "linear_only_keyframes",
-            severity: "warning",
+            code: "expression_error",
+            severity: "error",
             layerIndex: layer.index,
             layerName: String(layer.name || ""),
             message:
-              "Property '" +
+              "Expression error on '" +
               String(prop.name || prop.matchName) +
-              "' uses linear-only keyframes without easing",
+              "': " +
+              prop.expressionError,
           });
         }
+
+        if (
+          checkLinear &&
+          typeof prop.numKeys === "number" &&
+          prop.numKeys >= 2 &&
+          !prop.expressionEnabled &&
+          typeof prop.keyInInterpolationType === "function" &&
+          typeof prop.keyOutInterpolationType === "function" &&
+          typeof KeyframeInterpolationType !== "undefined"
+        ) {
+          var allLinear = true;
+          for (var k = 1; k <= prop.numKeys; k += 1) {
+            if (
+              prop.keyInInterpolationType(k) !== KeyframeInterpolationType.LINEAR ||
+              prop.keyOutInterpolationType(k) !== KeyframeInterpolationType.LINEAR
+            ) {
+              allLinear = false;
+              break;
+            }
+          }
+          if (allLinear) {
+            findings.push({
+              code: "linear_only_keyframes",
+              severity: "warning",
+              layerIndex: layer.index,
+              layerName: String(layer.name || ""),
+              message:
+                "Property '" +
+                String(prop.name || prop.matchName) +
+                "' uses linear-only keyframes without easing",
+            });
+          }
+        }
+      } catch (propErr) {
+        void propErr;
       }
     } else {
       inspectGroupForMotionIssues(child as AePropertyGroup, layer, findings, false);
     }
   }
+}
+
+function readLayerPositionXY(transform: AePropertyGroup): [number, number] | null {
+  try {
+    var posProp = transform.property("ADBE Position") as AeProperty | null;
+    if (!posProp) {
+      return null;
+    }
+    if (posProp.dimensionsSeparated === true) {
+      var posXProp = transform.property("ADBE Position_0") as AeProperty | null;
+      var posYProp = transform.property("ADBE Position_1") as AeProperty | null;
+      if (posXProp && posYProp) {
+        var sx = posXProp.value;
+        var sy = posYProp.value;
+        if (typeof sx === "number" && typeof sy === "number" && isFinite(sx) && isFinite(sy)) {
+          return [sx, sy];
+        }
+      }
+      return null;
+    }
+    var val = posProp.value;
+    if (isArray(val) && val.length >= 2) {
+      var px = val[0];
+      var py = val[1];
+      if (typeof px === "number" && typeof py === "number" && isFinite(px) && isFinite(py)) {
+        return [px, py];
+      }
+    }
+  } catch (err) {
+    void err;
+  }
+  return null;
 }
 
 function runDeterministicMotionReview(compSelector: CompSelector): Array<Record<string, unknown>> {
@@ -297,16 +334,15 @@ function runDeterministicMotionReview(compSelector: CompSelector): Array<Record<
       startFirstLayer[startKey] = layer;
     }
 
+    var layerType = detectLayerType(layer);
     var transform = layer.property("ADBE Transform Group") as AePropertyGroup | null;
     if (transform) {
-      var posProp = transform.property("ADBE Position") as AeProperty | null;
-      if (posProp && isArray(posProp.value) && posProp.value.length >= 2) {
-        var px = posProp.value[0];
-        var py = posProp.value[1];
+      // Skip comp-space bounds checks for parented layers (local coordinates) and cameras/lights (3D world space)
+      if (!layer.parent && layerType !== "camera" && layerType !== "light") {
+        var posXY = readLayerPositionXY(transform);
         if (
-          typeof px === "number" &&
-          typeof py === "number" &&
-          (px < 0 || px > comp.width || py < 0 || py > comp.height)
+          posXY &&
+          (posXY[0] < 0 || posXY[0] > comp.width || posXY[1] < 0 || posXY[1] > comp.height)
         ) {
           findings.push({
             code: "off_screen_bounds",
@@ -315,9 +351,9 @@ function runDeterministicMotionReview(compSelector: CompSelector): Array<Record<
             layerName: String(layer.name || ""),
             message:
               "Layer position [" +
-              String(px) +
+              String(posXY[0]) +
               ", " +
-              String(py) +
+              String(posXY[1]) +
               "] is outside comp bounds (" +
               String(comp.width) +
               "x" +

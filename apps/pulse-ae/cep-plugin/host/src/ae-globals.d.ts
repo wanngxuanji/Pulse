@@ -34,6 +34,7 @@ interface AeTextDocument {
   baselineShift?: number;
   allCaps?: boolean;
   smallCaps?: boolean;
+  fontCapsOption?: number;
   fauxBold?: boolean;
   fauxItalic?: boolean;
 }
@@ -329,6 +330,12 @@ declare const LightType: {
   SPOT: number;
   POINT: number;
   AMBIENT: number;
+};
+declare const FontCapsOption: {
+  FONT_NORMAL_CAPS: number;
+  FONT_ALL_CAPS: number;
+  FONT_ALL_SMALL_CAPS: number;
+  FONT_SMALL_CAPS: number;
 };
 
 declare let __pulseAeDispatchImpl: ((jsonPayload: string) => string) | undefined;

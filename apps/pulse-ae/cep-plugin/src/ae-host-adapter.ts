@@ -288,41 +288,43 @@ const METHOD_CONTRACTS: Record<string, MethodContract> = {
   },
 };
 
-function readStringField(params: unknown, field: string): string | undefined {
-  if (typeof params === "object" && params !== null && field in params) {
-    const val = (params as Record<string, unknown>)[field];
-    return typeof val === "string" ? val : undefined;
+function readOwnField(params: unknown, field: string): unknown {
+  if (
+    typeof params === "object" &&
+    params !== null &&
+    Object.prototype.hasOwnProperty.call(params, field)
+  ) {
+    return (params as Record<string, unknown>)[field];
   }
   return undefined;
 }
 
-function readBooleanField(params: unknown, field: string): boolean | undefined {
-  if (typeof params === "object" && params !== null && field in params) {
-    const val = (params as Record<string, unknown>)[field];
-    return typeof val === "boolean" ? val : undefined;
-  }
-  return undefined;
-}
+const SAFE_MODIFY_LAYER_ACTIONS = new Set<unknown>(["update", "reorder", "duplicate"]);
+const SAFE_APPLY_EFFECT_ACTIONS = new Set<unknown>(["add", "set", "enable", "disable"]);
 
 /**
  * Returns the canonical server-side permission tier for an After Effects RPC method.
- * Elevates destructive actions (`modify_layer` delete, `apply_effect` remove, and
- * `batch_execute` containing destructive or nested-batch steps) to `"destructive"`.
+ * Fails closed to `"destructive"` for destructive actions, non-allowlisted / dynamic
+ * `$stepId`-referenced actions on `modify_layer` or `apply_effect`, and any
+ * `batch_execute` containing destructive or nested-batch steps.
  * Unknown methods default conservatively to `"mutate"`.
  */
 export function resolveAeMethodTier(method: string, params?: unknown): PermissionTier {
   if (method === AE_METHODS.MODIFY_LAYER) {
-    if (
-      readStringField(params, "action") === "delete" ||
-      readBooleanField(params, "delete") === true
-    ) {
+    const rawAction = readOwnField(params, "action");
+    const rawDelete = readOwnField(params, "delete");
+    if (rawDelete !== undefined && rawDelete !== false) {
+      return "destructive";
+    }
+    if (rawAction !== undefined && !SAFE_MODIFY_LAYER_ACTIONS.has(rawAction)) {
       return "destructive";
     }
     return "mutate";
   }
 
   if (method === AE_METHODS.APPLY_EFFECT) {
-    if (readStringField(params, "action") === "remove") {
+    const rawAction = readOwnField(params, "action");
+    if (rawAction !== undefined && !SAFE_APPLY_EFFECT_ACTIONS.has(rawAction)) {
       return "destructive";
     }
     return "mutate";
