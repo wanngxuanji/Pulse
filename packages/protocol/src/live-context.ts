@@ -1,0 +1,42 @@
+import { z } from "zod";
+import { PulseAppIdSchema } from "./rpc.js";
+
+export const LiveContextSummarySchema = z
+  .object({
+    app: PulseAppIdSchema,
+    hasActiveTarget: z.boolean(),
+    targetName: z.string().nullable(),
+    timecode: z.string().nullable(),
+    playheadSec: z.number().finite().nonnegative().nullable(),
+    selectionCount: z.number().int().nonnegative(),
+    selectionLabels: z.array(z.string()).max(10),
+    updatedAt: z.number().int().nonnegative(),
+  })
+  .strict();
+export type LiveContextSummary = z.infer<typeof LiveContextSummarySchema>;
+
+export const CaptureClipQaSummarySchema = z
+  .object({
+    hasBlackFrames: z.boolean(),
+    blackFrameCount: z.number().int().nonnegative(),
+    isClipping: z.boolean().nullable(),
+    integratedLufs: z.number().finite().nullable(),
+    truePeakDbtp: z.number().finite().nullable(),
+  })
+  .strict();
+export type CaptureClipQaSummary = z.infer<typeof CaptureClipQaSummarySchema>;
+
+export const CaptureClipFilmstripSchema = z
+  .object({
+    mimeType: z.literal("image/png"),
+    base64: z.string().min(1),
+    width: z.number().int().positive(),
+    height: z.number().int().positive(),
+    times: z.array(z.number().finite()).min(1).max(9),
+    byteLength: z.number().int().positive(),
+  })
+  .strict();
+export type CaptureClipFilmstrip = z.infer<typeof CaptureClipFilmstripSchema>;
+
+export const CaptureClipModeSchema = z.enum(["mp4", "filmstrip_fallback"]);
+export type CaptureClipMode = z.infer<typeof CaptureClipModeSchema>;

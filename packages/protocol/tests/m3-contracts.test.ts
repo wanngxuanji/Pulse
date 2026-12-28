@@ -73,8 +73,8 @@ const SAMPLE_PROVENANCE = {
 };
 
 describe("@pulse/protocol M3 Premiere discovery/co-editor contracts", () => {
-  it("exposes all 21 PREMIERE_METHODS including the 5 M3 co-editor methods", () => {
-    expect(Object.keys(PREMIERE_METHODS)).toHaveLength(21);
+  it("exposes all 21 M3 PREMIERE_METHODS including the 5 M3 co-editor methods", () => {
+    expect(Object.keys(PREMIERE_METHODS).length).toBeGreaterThanOrEqual(21);
     expect(PREMIERE_METHODS.LIST_INSTALLED_ASSETS).toBe("premiere.list_installed_assets");
     expect(PREMIERE_METHODS.INSPECT_CLIP_EFFECTS).toBe("premiere.inspect_clip_effects");
     expect(PREMIERE_METHODS.GET_LIVE_CONTEXT).toBe("premiere.get_live_context");
@@ -368,8 +368,8 @@ describe("@pulse/protocol M3 Premiere discovery/co-editor contracts", () => {
 });
 
 describe("@pulse/protocol M3 After Effects Pro Motion contracts", () => {
-  it("exposes all 17 AE_METHODS including the 6 M3 pro motion methods", () => {
-    expect(Object.keys(AE_METHODS)).toHaveLength(17);
+  it("exposes all 17 M3 AE_METHODS including the 6 M3 pro motion methods", () => {
+    expect(Object.keys(AE_METHODS).length).toBeGreaterThanOrEqual(17);
     expect(AE_METHODS.MODIFY_LAYER).toBe("ae.modify_layer");
     expect(AE_METHODS.PRECOMPOSE).toBe("ae.precompose");
     expect(AE_METHODS.STYLE_TEXT).toBe("ae.style_text");

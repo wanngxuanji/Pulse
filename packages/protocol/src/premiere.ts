@@ -1,4 +1,9 @@
 import { z } from "zod";
+import {
+  CaptureClipFilmstripSchema,
+  CaptureClipModeSchema,
+  CaptureClipQaSummarySchema,
+} from "./live-context.js";
 
 const TICKS_RE = /^\d+$/;
 const UNSUPPORTED_SUBTITLE_EXT_RE = /\.(ass|ssa)$/i;
@@ -29,6 +34,7 @@ export const PREMIERE_METHODS = {
   GET_LIVE_CONTEXT: "premiere.get_live_context",
   PLACE_MOGRT: "premiere.place_mogrt",
   BATCH_EXECUTE: "premiere.batch_execute",
+  CAPTURE_CLIP: "premiere.capture_clip",
 } as const;
 
 export type PremiereMethod = (typeof PREMIERE_METHODS)[keyof typeof PREMIERE_METHODS];
@@ -192,6 +198,8 @@ export const PremiereCheckpointCreateParamsSchema = z
     action: z.literal("create"),
     sequenceId: z.string().min(1).optional(),
     label: z.string().min(1).max(120).optional(),
+    backupBinName: z.string().trim().min(1).max(64).optional(),
+    maxBackups: z.number().int().min(1).max(50).optional(),
   })
   .strict();
 export type PremiereCheckpointCreateParams = z.infer<typeof PremiereCheckpointCreateParamsSchema>;
@@ -224,6 +232,8 @@ export const PremiereCheckpointSequenceResultSchema = z.discriminatedUnion("acti
       audioTrackCount: z.number().int().nonnegative(),
       clipCount: z.number().int().nonnegative(),
       undoStackIndex: z.number().int().nonnegative().nullable().optional(),
+      backupBinPath: z.string().min(1).optional(),
+      prunedCount: z.number().int().nonnegative().optional(),
     })
     .strict(),
   z
@@ -974,3 +984,61 @@ export const PremiereBatchExecuteResultSchema = z
   })
   .strict();
 export type PremiereBatchExecuteResult = z.infer<typeof PremiereBatchExecuteResultSchema>;
+
+export const PremiereCaptureClipParamsSchema = z
+  .object({
+    sequenceId: z.string().min(1).optional(),
+    startSec: z.number().finite().nonnegative().optional(),
+    endSec: z.number().finite().positive().optional(),
+    durationSec: z.number().finite().positive().max(30).default(5),
+    presetPath: z
+      .string()
+      .trim()
+      .min(1)
+      .refine((p) => ABSOLUTE_PATH_RE.test(p) && EPR_EXT_RE.test(p), {
+        message: "presetPath must be an absolute path ending with .epr",
+      })
+      .optional(),
+    includeFilmstrip: z.boolean().default(true),
+    filmstripCount: z.number().int().min(2).max(9).default(6),
+    allowFilmstripFallback: z.boolean().default(true),
+    outputPath: z.string().trim().min(1).optional(),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    if (val.startSec !== undefined && val.endSec !== undefined) {
+      if (val.endSec <= val.startSec) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["endSec"],
+          message: "endSec must be greater than startSec",
+        });
+      } else if (val.endSec - val.startSec > 30) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["endSec"],
+          message: "Captured clip duration (endSec - startSec) cannot exceed 30 seconds",
+        });
+      }
+    }
+  });
+export type PremiereCaptureClipParams = z.infer<typeof PremiereCaptureClipParamsSchema>;
+
+export const PremiereCaptureClipResultSchema = z
+  .object({
+    sequenceName: z.string().min(1),
+    mode: CaptureClipModeSchema,
+    startSec: z.number().finite().nonnegative(),
+    endSec: z.number().finite().nonnegative(),
+    durationSec: z.number().finite().nonnegative(),
+    width: z.number().int().positive(),
+    height: z.number().int().positive(),
+    clipPath: z.string().min(1).nullable(),
+    mimeType: z.enum(["video/mp4", "image/png"]),
+    byteLength: z.number().int().positive(),
+    filmstrip: CaptureClipFilmstripSchema.optional(),
+    qa: CaptureClipQaSummarySchema.optional(),
+    warnings: z.array(z.string()).default([]),
+  })
+  .strict();
+export type PremiereCaptureClipResult = z.infer<typeof PremiereCaptureClipResultSchema>;
