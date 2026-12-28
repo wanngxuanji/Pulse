@@ -49,6 +49,7 @@ const EXPECTED_TOOL_NAMES = [
   "premiere_manage_markers",
   "premiere_create_caption_track",
   "premiere_capture_frame",
+  "premiere_capture_clip",
   "premiere_export_sequence",
   "premiere_list_installed_assets",
   "premiere_get_live_context",
@@ -269,13 +270,13 @@ function getTextBlock(content: ToolResultContent): string {
 }
 
 describe("@pulse/premiere-mcp tools", () => {
-  it("registers all 30 exact tools with schemas and accurate MCP annotations", async () => {
+  it("registers all 31 exact tools with schemas and accurate MCP annotations", async () => {
     const { client } = await createHarness();
     const { tools } = await client.listTools();
 
     const names = tools.map((t) => t.name).sort();
     expect(names).toEqual([...EXPECTED_TOOL_NAMES].sort());
-    expect(tools).toHaveLength(30);
+    expect(tools).toHaveLength(31);
 
     const byName = new Map(tools.map((t) => [t.name, t]));
 
@@ -292,8 +293,10 @@ describe("@pulse/premiere-mcp tools", () => {
     ).sort();
     expect(checkpointProps).toEqual([
       "action",
+      "backupBinName",
       "expectedUndoStackIndex",
       "label",
+      "maxBackups",
       "sequenceId",
       "steps",
     ]);
@@ -316,6 +319,7 @@ describe("@pulse/premiere-mcp tools", () => {
       "premiere_get_project_state",
       "premiere_get_timeline_state",
       "premiere_capture_frame",
+      "premiere_capture_clip",
       "premiere_list_installed_assets",
       "premiere_get_live_context",
       "premiere_inspect_clip_effects",
@@ -761,6 +765,126 @@ describe("@pulse/premiere-mcp tools", () => {
       width: 1920,
       height: 1080,
       byteLength: 17,
+    });
+  });
+
+  it("emits JSON metadata (with clipPath, without base64 bloat) plus native MCP image block for premiere_capture_clip", async () => {
+    const fakeFilmstripBase64 = Buffer.from("fake-filmstrip-png").toString("base64");
+    const captureClipPayload = {
+      sequenceName: "Main Edit",
+      mode: "mp4" as const,
+      startSec: 2,
+      endSec: 7,
+      durationSec: 5,
+      width: 1920,
+      height: 1080,
+      clipPath: "C:\\Temp\\pulse-premiere-previews\\preview.mp4",
+      mimeType: "video/mp4" as const,
+      byteLength: 524_288,
+      filmstrip: {
+        mimeType: "image/png" as const,
+        base64: fakeFilmstripBase64,
+        width: 960,
+        height: 540,
+        times: [2, 3, 4, 5, 6, 7],
+        byteLength: 18,
+      },
+      qa: {
+        hasBlackFrames: false,
+        blackFrameCount: 0,
+        isClipping: false,
+        integratedLufs: -15.4,
+        truePeakDbtp: -1.6,
+      },
+      warnings: [],
+    };
+
+    const { client, invokeMock } = await createHarness(async () => captureClipPayload);
+    const result = await client.callTool({
+      name: "premiere_capture_clip",
+      arguments: { sequenceId: "seq-1", startSec: 2, endSec: 7 },
+    });
+
+    expect(result.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenCalledWith(
+      PREMIERE_METHODS.CAPTURE_CLIP,
+      {
+        sequenceId: "seq-1",
+        startSec: 2,
+        endSec: 7,
+        durationSec: 5,
+        includeFilmstrip: true,
+        filmstripCount: 6,
+        allowFilmstripFallback: true,
+      },
+      { tier: "read", timeoutMs: 95_000 },
+    );
+
+    const content = result.content as ToolResultContent;
+    const imageBlock = content.find(
+      (c): c is { type: "image"; data: string; mimeType: string } => c.type === "image",
+    );
+    expect(imageBlock).toEqual({
+      type: "image",
+      mimeType: "image/png",
+      data: fakeFilmstripBase64,
+    });
+
+    const rawText = getTextBlock(content);
+    expect(rawText).not.toContain(fakeFilmstripBase64);
+    const meta = JSON.parse(rawText) as Record<string, unknown>;
+    expect(meta).toMatchObject({
+      sequenceName: "Main Edit",
+      mode: "mp4",
+      clipPath: "C:\\Temp\\pulse-premiere-previews\\preview.mp4",
+      byteLength: 524_288,
+      qa: {
+        hasBlackFrames: false,
+        integratedLufs: -15.4,
+      },
+      filmstrip: {
+        mimeType: "image/png",
+        width: 960,
+        height: 540,
+        times: [2, 3, 4, 5, 6, 7],
+        byteLength: 18,
+      },
+    });
+
+    // Duration > 30s rejected before invoking host
+    const callsBeforeInvalid = invokeMock.mock.calls.length;
+    const invalidRes = await client.callTool({
+      name: "premiere_capture_clip",
+      arguments: { startSec: 0, endSec: 45 },
+    });
+    expect(invalidRes.isError).toBe(true);
+    expect(getTextBlock(invalidRes.content as ToolResultContent)).toContain("30 seconds");
+    expect(invokeMock).toHaveBeenCalledTimes(callsBeforeInvalid);
+
+    // Without filmstrip (includeFilmstrip: false), emits only JSON metadata and no image block
+    const noStripHarness = await createHarness(async () => ({
+      sequenceName: "Main Edit",
+      mode: "mp4" as const,
+      startSec: 0,
+      endSec: 4,
+      durationSec: 4,
+      width: 1920,
+      height: 1080,
+      clipPath: "C:\\Temp\\preview-nostrip.mp4",
+      mimeType: "video/mp4" as const,
+      byteLength: 1024,
+      warnings: [],
+    }));
+    const noStripRes = await noStripHarness.client.callTool({
+      name: "premiere_capture_clip",
+      arguments: { startSec: 0, endSec: 4, includeFilmstrip: false },
+    });
+    expect(noStripRes.isError).toBeFalsy();
+    const noStripContent = noStripRes.content as ToolResultContent;
+    expect(noStripContent.some((c) => c.type === "image")).toBe(false);
+    expect(JSON.parse(getTextBlock(noStripContent))).toMatchObject({
+      clipPath: "C:\\Temp\\preview-nostrip.mp4",
+      mode: "mp4",
     });
   });
 

@@ -48,6 +48,9 @@ interface PremiereProjectItem {
   children?: PremiereProjectItemCollection;
   getMediaPath?(): string;
   createBin?(name: string): PremiereProjectItem;
+  moveBin?(destinationBin: PremiereProjectItem): boolean | number | void;
+  deleteBin?(): boolean | void;
+  isSequence?(): boolean;
   setInPoint?(time: string | number, mediaType?: number): boolean | void;
   setOutPoint?(time: string | number, mediaType?: number): boolean | void;
 }
@@ -131,11 +134,21 @@ interface PremiereSequence {
   frameSizeHorizontal: number;
   frameSizeVertical: number;
   end: string | number;
+  projectItem?: PremiereProjectItem | null;
   videoTracks: PremiereTrackCollection;
   audioTracks: PremiereTrackCollection;
   markers?: PremiereMarkerCollection;
   getPlayerPosition(): PremiereTime;
   setPlayerPosition?(ticks: string): void;
+  getInPoint?(): string | number;
+  getOutPoint?(): string | number;
+  setInPoint?(timeInSeconds: number | string): boolean | void;
+  setOutPoint?(timeInSeconds: number | string): boolean | void;
+  exportAsMediaDirect?(
+    outputPath: string,
+    presetPath: string,
+    workAreaType: number,
+  ): boolean | number | string | void;
   clone(): boolean | void;
   insertVideoTrackAt?(index: number): boolean | void;
   insertAudioTrackAt?(index: number): boolean | void;
@@ -164,6 +177,8 @@ interface PremiereProject {
   sequences: PremiereSequenceCollection;
   activeSequence: PremiereSequence | null;
   openSequence(sequenceId: string): boolean;
+  deleteSequence?(sequence: PremiereSequence): boolean | void;
+  deleteItem?(item: PremiereProjectItem): boolean | void;
   importFiles(
     filePaths: string[],
     suppressUI?: boolean,

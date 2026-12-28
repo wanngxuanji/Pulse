@@ -26,7 +26,7 @@ import {
   handleRazorTimeline,
   handleSetClipMotion,
 } from "./timeline";
-import { handleCaptureFrame, handleExportSequence } from "./vision";
+import { handleCaptureClip, handleCaptureFrame, handleExportSequence } from "./vision";
 
 function isKnownErrorCode(code: string): boolean {
   return (
@@ -111,6 +111,9 @@ function dispatch(jsonPayload: string): string {
         break;
       case "premiere.capture_frame":
         data = handleCaptureFrame(params);
+        break;
+      case "premiere.capture_clip":
+        data = handleCaptureClip(params);
         break;
       case "premiere.export_sequence":
         data = handleExportSequence(params);

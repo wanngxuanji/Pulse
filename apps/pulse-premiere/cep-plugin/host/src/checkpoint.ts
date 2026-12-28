@@ -7,6 +7,9 @@ import {
 } from "./introspect";
 import { ensureQe, makeHostError } from "./ticks";
 
+var CHECKPOINT_PREFIX = "[checkpoint]";
+var UTC_STAMP_RE = /\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}Z$/;
+
 function pad2(n: number): string {
   return n < 10 ? "0" + String(n) : String(n);
 }
@@ -27,6 +30,251 @@ function formatUtcStamp(): string {
     pad2(d.getUTCSeconds()) +
     "Z"
   );
+}
+
+function findChildBinByName(
+  parent: PremiereProjectItem | null | undefined,
+  binName: string,
+): PremiereProjectItem | null {
+  if (!parent || !parent.children || typeof parent.children.numItems !== "number") {
+    return null;
+  }
+  for (var i = 0; i < parent.children.numItems; i += 1) {
+    var child = parent.children[i];
+    if (child && child.type === 2 && String(child.name || "") === binName) {
+      return child;
+    }
+  }
+  return null;
+}
+
+function ensureBackupBin(
+  project: PremiereProject,
+  backupBinName: string,
+): PremiereProjectItem | null {
+  var root = project.rootItem;
+  if (!root) {
+    return null;
+  }
+  var existing = findChildBinByName(root, backupBinName);
+  if (existing) {
+    return existing;
+  }
+  if (typeof root.createBin === "function") {
+    try {
+      var created = root.createBin(backupBinName);
+      if (created) {
+        return created;
+      }
+    } catch (createErr) {
+      void createErr;
+    }
+    return findChildBinByName(root, backupBinName);
+  }
+  return null;
+}
+
+function findProjectItemByName(
+  container: PremiereProjectItem | null | undefined,
+  targetName: string,
+  skipBin: PremiereProjectItem | null,
+): PremiereProjectItem | null {
+  if (!container || !container.children || typeof container.children.numItems !== "number") {
+    return null;
+  }
+  for (var i = 0; i < container.children.numItems; i += 1) {
+    var child = container.children[i];
+    if (!child) {
+      continue;
+    }
+    if (skipBin && child === skipBin) {
+      continue;
+    }
+    if (child.type !== 2 && String(child.name || "") === targetName) {
+      return child;
+    }
+    if (child.type === 2) {
+      var nested = findProjectItemByName(child, targetName, skipBin);
+      if (nested) {
+        return nested;
+      }
+    }
+  }
+  return null;
+}
+
+function binContainsItem(bin: PremiereProjectItem, item: PremiereProjectItem): boolean {
+  if (!bin.children || typeof bin.children.numItems !== "number") {
+    return false;
+  }
+  var targetNodeId = String(item.nodeId || "");
+  for (var i = 0; i < bin.children.numItems; i += 1) {
+    var child = bin.children[i];
+    if (!child) {
+      continue;
+    }
+    if (child === item) {
+      return true;
+    }
+    if (targetNodeId.length > 0 && String(child.nodeId || "") === targetNodeId) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function extractCheckpointStamp(name: string): string {
+  var match = UTC_STAMP_RE.exec(name);
+  return match && match[0] ? match[0] : "";
+}
+
+function findMatchingSequenceForItem(
+  project: PremiereProject,
+  item: PremiereProjectItem,
+  origSeqId: string,
+  currentCheckpointSeqId: string,
+): PremiereSequence | null {
+  var count = project.sequences ? project.sequences.numSequences : 0;
+  var itemName = String(item.name || "");
+  var itemNodeId = String(item.nodeId || "");
+  for (var i = 0; i < count; i += 1) {
+    var seq = project.sequences[i];
+    if (!seq) {
+      continue;
+    }
+    var seqId = String(seq.sequenceID || "");
+    if (seqId === origSeqId || seqId === currentCheckpointSeqId) {
+      continue;
+    }
+    if (seq.projectItem) {
+      if (
+        seq.projectItem === item ||
+        (itemNodeId.length > 0 && String(seq.projectItem.nodeId || "") === itemNodeId)
+      ) {
+        return seq;
+      }
+    }
+    if (itemName.length > 0 && String(seq.name || "") === itemName) {
+      return seq;
+    }
+  }
+  return null;
+}
+
+function deleteCheckpointItem(
+  project: PremiereProject,
+  backupBin: PremiereProjectItem,
+  item: PremiereProjectItem,
+  origSeqId: string,
+  currentCheckpointSeqId: string,
+): boolean {
+  var removed = false;
+  var matchedSeq = findMatchingSequenceForItem(project, item, origSeqId, currentCheckpointSeqId);
+
+  if (matchedSeq && typeof project.deleteSequence === "function") {
+    try {
+      var delSeqRes = project.deleteSequence(matchedSeq);
+      if (delSeqRes !== false) {
+        removed = true;
+      }
+    } catch (delSeqErr) {
+      void delSeqErr;
+    }
+  }
+
+  if ((!removed || binContainsItem(backupBin, item)) && typeof project.deleteItem === "function") {
+    try {
+      var delItemRes = project.deleteItem(item);
+      if (delItemRes !== false) {
+        removed = true;
+      }
+    } catch (delItemErr) {
+      void delItemErr;
+    }
+  }
+
+  if ((!removed || binContainsItem(backupBin, item)) && typeof item.deleteBin === "function") {
+    try {
+      var delBinRes = item.deleteBin();
+      if (delBinRes !== false) {
+        removed = true;
+      }
+    } catch (delBinErr) {
+      void delBinErr;
+    }
+  }
+
+  return removed;
+}
+
+function pruneBackupBin(
+  project: PremiereProject,
+  backupBin: PremiereProjectItem,
+  maxBackups: number,
+  currentItem: PremiereProjectItem | null,
+  origSeqId: string,
+  currentCheckpointSeqId: string,
+): number {
+  if (!backupBin.children || typeof backupBin.children.numItems !== "number") {
+    return 0;
+  }
+
+  var entries: Array<{
+    item: PremiereProjectItem;
+    stamp: string;
+    order: number;
+    isCurrent: boolean;
+  }> = [];
+  var currentNodeId = currentItem ? String(currentItem.nodeId || "") : "";
+
+  for (var i = 0; i < backupBin.children.numItems; i += 1) {
+    var child = backupBin.children[i];
+    if (!child || child.type === 2) {
+      continue;
+    }
+    var childName = String(child.name || "");
+    if (childName.slice(0, CHECKPOINT_PREFIX.length) !== CHECKPOINT_PREFIX) {
+      continue;
+    }
+    var isCurrent =
+      currentItem !== null &&
+      (child === currentItem ||
+        (currentNodeId.length > 0 && String(child.nodeId || "") === currentNodeId));
+    entries.push({
+      item: child,
+      stamp: extractCheckpointStamp(childName),
+      order: i,
+      isCurrent: isCurrent,
+    });
+  }
+
+  if (entries.length <= maxBackups) {
+    return 0;
+  }
+
+  entries.sort(function (a, b) {
+    if (a.isCurrent !== b.isCurrent) {
+      return a.isCurrent ? 1 : -1;
+    }
+    if (a.stamp.length > 0 && b.stamp.length > 0 && a.stamp !== b.stamp) {
+      return a.stamp < b.stamp ? -1 : 1;
+    }
+    return a.order - b.order;
+  });
+
+  var toPruneCount = entries.length - maxBackups;
+  var prunedCount = 0;
+  for (var p = 0; p < toPruneCount; p += 1) {
+    var entry = entries[p];
+    if (!entry || entry.isCurrent) {
+      continue;
+    }
+    if (deleteCheckpointItem(project, backupBin, entry.item, origSeqId, currentCheckpointSeqId)) {
+      prunedCount += 1;
+    }
+  }
+
+  return prunedCount;
 }
 
 export function cloneSequenceAndFind(sourceSeq: PremiereSequence): PremiereSequence {
@@ -76,29 +324,81 @@ export function handleCheckpointSequence(params: Record<string, unknown>): Recor
     var expectedAudioTracks = origSeq.audioTracks ? origSeq.audioTracks.numTracks : 0;
     var expectedClips = countSequenceClips(origSeq);
 
-    var cloned = cloneSequenceAndFind(origSeq);
-    var label =
-      typeof params.label === "string" && params.label.length > 0 ? params.label : "snapshot";
-    var checkpointName = "[checkpoint] " + origName + " - " + label + " - " + formatUtcStamp();
-    cloned.name = checkpointName;
+    var backupBinName =
+      typeof params.backupBinName === "string" && params.backupBinName.length > 0
+        ? params.backupBinName
+        : "_Pulse_Backups";
+    var maxBackups =
+      typeof params.maxBackups === "number" && isFinite(params.maxBackups) && params.maxBackups >= 1
+        ? Math.floor(params.maxBackups)
+        : 10;
 
-    var actualVideoTracks = cloned.videoTracks ? cloned.videoTracks.numTracks : 0;
-    var actualAudioTracks = cloned.audioTracks ? cloned.audioTracks.numTracks : 0;
-    var actualClips = countSequenceClips(cloned);
+    var cloned: PremiereSequence;
+    var checkpointName = "";
+    var actualVideoTracks = 0;
+    var actualAudioTracks = 0;
+    var actualClips = 0;
+    var prunedCount = 0;
+    var backupBinPath = "/" + backupBinName;
 
-    if (
-      actualVideoTracks !== expectedVideoTracks ||
-      actualAudioTracks !== expectedAudioTracks ||
-      actualClips !== expectedClips
-    ) {
-      throw makeHostError(
-        "ERR_HOST_EXECUTION",
-        "Checkpoint verification failed: cloned sequence track/clip counts do not match source",
-      );
-    }
+    try {
+      cloned = cloneSequenceAndFind(origSeq);
+      var label =
+        typeof params.label === "string" && params.label.length > 0 ? params.label : "snapshot";
+      checkpointName =
+        CHECKPOINT_PREFIX + " " + origName + " - " + label + " - " + formatUtcStamp();
+      cloned.name = checkpointName;
 
-    if (typeof project.openSequence === "function" && origId.length > 0) {
-      project.openSequence(origId);
+      actualVideoTracks = cloned.videoTracks ? cloned.videoTracks.numTracks : 0;
+      actualAudioTracks = cloned.audioTracks ? cloned.audioTracks.numTracks : 0;
+      actualClips = countSequenceClips(cloned);
+
+      if (
+        actualVideoTracks !== expectedVideoTracks ||
+        actualAudioTracks !== expectedAudioTracks ||
+        actualClips !== expectedClips
+      ) {
+        throw makeHostError(
+          "ERR_HOST_EXECUTION",
+          "Checkpoint verification failed: cloned sequence track/clip counts do not match source",
+        );
+      }
+
+      var clonedSeqId = String(cloned.sequenceID || "");
+      var backupBin = ensureBackupBin(project, backupBinName);
+      if (backupBin) {
+        var clonedItem: PremiereProjectItem | null = cloned.projectItem ? cloned.projectItem : null;
+        if (!clonedItem) {
+          clonedItem = findProjectItemByName(project.rootItem, checkpointName, backupBin);
+        }
+        if (
+          clonedItem &&
+          !binContainsItem(backupBin, clonedItem) &&
+          typeof clonedItem.moveBin === "function"
+        ) {
+          try {
+            clonedItem.moveBin(backupBin);
+          } catch (moveErr) {
+            void moveErr;
+          }
+        }
+        prunedCount = pruneBackupBin(
+          project,
+          backupBin,
+          maxBackups,
+          clonedItem,
+          origId,
+          clonedSeqId,
+        );
+      }
+    } finally {
+      if (typeof project.openSequence === "function" && origId.length > 0) {
+        try {
+          project.openSequence(origId);
+        } catch (openErr) {
+          void openErr;
+        }
+      }
     }
 
     return {
@@ -110,6 +410,8 @@ export function handleCheckpointSequence(params: Record<string, unknown>): Recor
       audioTrackCount: actualAudioTracks,
       clipCount: actualClips,
       undoStackIndex: readUndoStackIndex(),
+      backupBinPath: backupBinPath,
+      prunedCount: prunedCount,
     };
   }
 

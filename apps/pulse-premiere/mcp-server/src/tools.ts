@@ -9,6 +9,8 @@ import {
   PremiereApplyEffectOrTransitionResultSchema,
   PremiereBatchExecuteParamsSchema,
   PremiereBatchExecuteResultSchema,
+  PremiereCaptureClipParamsSchema,
+  PremiereCaptureClipResultSchema,
   PremiereCaptureFrameParamsSchema,
   PremiereCaptureFrameResultSchema,
   PremiereCheckpointSequenceParamsSchema,
@@ -110,6 +112,7 @@ export interface PremiereMediaServices {
 
 const READ_TIMEOUT_MS = 30_000;
 const CAPTURE_FRAME_TIMEOUT_MS = 45_000;
+const CAPTURE_CLIP_TIMEOUT_MS = 95_000;
 const MUTATION_TIMEOUT_MS = 75_000;
 
 const READ_ANNOTATIONS = {
@@ -134,6 +137,8 @@ const PremiereCheckpointSequenceAdvertisedSchema = z
     action: z.enum(["create", "undo"]),
     sequenceId: z.string().min(1).optional(),
     label: z.string().min(1).max(120).optional(),
+    backupBinName: z.string().trim().min(1).max(64).optional(),
+    maxBackups: z.number().int().min(1).max(50).optional(),
     steps: z.number().int().min(1).max(50).optional(),
     expectedUndoStackIndex: z.number().int().nonnegative().optional(),
   })
@@ -262,6 +267,7 @@ export function resolvePremiereToolTier(method: PremiereMethod, params?: unknown
     case PREMIERE_METHODS.GET_PROJECT_STATE:
     case PREMIERE_METHODS.GET_TIMELINE_STATE:
     case PREMIERE_METHODS.CAPTURE_FRAME:
+    case PREMIERE_METHODS.CAPTURE_CLIP:
     case PREMIERE_METHODS.LIST_INSTALLED_ASSETS:
     case PREMIERE_METHODS.INSPECT_CLIP_EFFECTS:
     case PREMIERE_METHODS.GET_LIVE_CONTEXT:
@@ -425,14 +431,14 @@ function registerPremiereJsonTool<TResult>(
 }
 
 /**
- * Registers all 30 Premiere Pro MCP tools (22 Premiere Pro bridge tools + 8 local media/SFX tools).
+ * Registers all 31 Premiere Pro MCP tools (23 Premiere Pro bridge tools + 8 local media/SFX tools).
  */
 export function registerPremiereTools(
   server: McpServer,
   invoker: PremiereRpcInvoker,
   mediaServices: PremiereMediaServices,
 ): void {
-  // ── 22 Premiere Pro Bridge Tools ────────────────────────────────────────────
+  // ── 23 Premiere Pro Bridge Tools ────────────────────────────────────────────
 
   registerPremiereJsonTool(server, invoker, {
     name: "premiere_health_check",
@@ -467,7 +473,7 @@ export function registerPremiereTools(
   registerPremiereJsonTool(server, invoker, {
     name: "premiere_checkpoint_sequence",
     description:
-      "Create a '[checkpoint]' cloned sequence snapshot via seq.clone() (action='create') or execute a guarded undo (action='undo', destructive tier).",
+      "Create a silent '[checkpoint]' cloned sequence snapshot filed into '_Pulse_Backups' (auto-pruned to maxBackups, keeping focus on the active sequence) or execute a guarded undo (action='undo', destructive tier).",
     method: PREMIERE_METHODS.CHECKPOINT_SEQUENCE,
     annotations: DESTRUCTIVE_ANNOTATIONS,
     inputSchema: PremiereCheckpointSequenceParamsSchema,
@@ -626,6 +632,81 @@ export function registerPremiereTools(
             },
           ],
         };
+      } catch (err) {
+        return formatToolError(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    "premiere_capture_clip",
+    {
+      description:
+        "Capture a short (<=30s) Premiere Pro sequence preview clip as an H.264 MP4 (video + audio at clipPath) with optional automated QA and an opaque PNG filmstrip contact sheet (degrading cleanly to filmstrip_fallback when no export preset is available).",
+      inputSchema: unwrapEffectsSchema(PremiereCaptureClipParamsSchema),
+      annotations: READ_ANNOTATIONS,
+    },
+    async (args: unknown) => {
+      try {
+        const parsedParams = PremiereCaptureClipParamsSchema.safeParse(args ?? {});
+        if (!parsedParams.success) {
+          throw new PulseError(
+            "ERR_INVALID_PARAMS",
+            parsedParams.error.issues.map((i) => i.message).join("; ") || "Invalid tool arguments",
+          );
+        }
+        const raw = await invoker.invoke(PREMIERE_METHODS.CAPTURE_CLIP, parsedParams.data, {
+          tier: "read",
+          timeoutMs: CAPTURE_CLIP_TIMEOUT_MS,
+        });
+        const result = validateResult(
+          PREMIERE_METHODS.CAPTURE_CLIP,
+          PremiereCaptureClipResultSchema,
+          raw,
+        );
+
+        const metadata: Record<string, unknown> = {
+          sequenceName: result.sequenceName,
+          mode: result.mode,
+          startSec: result.startSec,
+          endSec: result.endSec,
+          durationSec: result.durationSec,
+          width: result.width,
+          height: result.height,
+          clipPath: result.clipPath,
+          mimeType: result.mimeType,
+          byteLength: result.byteLength,
+          ...(result.qa ? { qa: result.qa } : {}),
+          ...(result.filmstrip
+            ? {
+                filmstrip: {
+                  mimeType: result.filmstrip.mimeType,
+                  width: result.filmstrip.width,
+                  height: result.filmstrip.height,
+                  times: result.filmstrip.times,
+                  byteLength: result.filmstrip.byteLength,
+                },
+              }
+            : {}),
+          warnings: result.warnings,
+        };
+
+        const content: CallToolResult["content"] = [
+          {
+            type: "text",
+            text: JSON.stringify(metadata, null, 2),
+          },
+        ];
+
+        if (result.filmstrip) {
+          content.push({
+            type: "image",
+            mimeType: result.filmstrip.mimeType,
+            data: result.filmstrip.base64,
+          });
+        }
+
+        return { content };
       } catch (err) {
         return formatToolError(err);
       }
