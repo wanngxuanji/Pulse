@@ -478,6 +478,50 @@ describe("LUT and .prfpset scanners", () => {
       },
     ]);
   });
+
+  it("handles malformed .prfpset out-of-range numeric XML entities without crashing and decodes entities in a single pass", async () => {
+    const dir = await makeTempDir();
+    const prfpsetPath = path.join(dir, "Malformed Entities.prfpset");
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<PremiereData Version="3">
+  <FilterPresetItem ObjectID="1">
+    <Name>Safe&#x110000;Hex&#9999999;Dec</Name>
+  </FilterPresetItem>
+  <FilterPresetItem ObjectID="2">
+    <Name>Literal &#38;quot; and &#x41;&#66;</Name>
+  </FilterPresetItem>
+  <FilterPresetItem ObjectID="3">
+    <Name>&#x110000;</Name>
+  </FilterPresetItem>
+</PremiereData>`;
+    await fs.writeFile(prfpsetPath, xml, "utf8");
+
+    const result = await scanLocalPremiereAssets({
+      mogrtDirs: [],
+      lutDirs: [],
+      presetFiles: [prfpsetPath],
+    });
+
+    expect(result.warnings).toEqual([]);
+    expect(result.assets).toEqual([
+      {
+        kind: "preset",
+        name: "SafeHexDec",
+        category: "Presets (.prfpset · read-only)",
+        path: prfpsetPath,
+        source: "filesystem",
+        readOnly: true,
+      },
+      {
+        kind: "preset",
+        name: "Literal &quot; and AB",
+        category: "Presets (.prfpset · read-only)",
+        path: prfpsetPath,
+        source: "filesystem",
+        readOnly: true,
+      },
+    ]);
+  });
 });
 
 describe("ES3 host handleListInstalledEffects & PremiereCepHostAdapter integration", () => {
