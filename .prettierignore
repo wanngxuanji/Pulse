@@ -1,6 +1,7 @@
 .agents/
 docs/reference-skills/
 .superpowers/
+.ref-repos/
 dist/
 build/
 out/
