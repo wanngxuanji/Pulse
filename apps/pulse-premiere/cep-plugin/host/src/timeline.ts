@@ -175,6 +175,13 @@ export function handleCreateSequence(params: Record<string, unknown>): Record<st
     if (presetPath.length === 0) {
       throw makeHostError("ERR_INVALID_PARAMS", "presetPath is required when mode is 'preset'");
     }
+    var presetFile = new File(presetPath);
+    if (!presetFile.exists) {
+      throw makeHostError(
+        "ERR_INVALID_PARAMS",
+        "Sequence preset file does not exist: " + presetPath,
+      );
+    }
     created = project.newSequence(name, presetPath);
     if (!created) {
       throw makeHostError("ERR_HOST_EXECUTION", "project.newSequence returned null");
@@ -730,6 +737,15 @@ function normalizeMotionValue(
   return value;
 }
 
+function arrayContains(arr: string[], target: string): boolean {
+  for (var i = 0; i < arr.length; i += 1) {
+    if (arr[i] === target) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function mapInterpolationCode(mode: unknown): number {
   if (mode === "hold") {
     return 4;
@@ -833,7 +849,7 @@ export function handleSetClipMotion(params: Record<string, unknown>): Record<str
           );
         }
         keyframesSet += 1;
-        if (updatedProps.indexOf(kfPropKey) === -1) {
+        if (!arrayContains(updatedProps, kfPropKey)) {
           updatedProps.push(kfPropKey);
         }
       }

@@ -465,6 +465,7 @@ export class PremiereCepHostAdapter implements HostAdapter {
   private readonly captureTimeoutMs: number;
   private evalScriptBusy = false;
   private resolvedHostMeta?: { jsxPath: string; hash: string };
+  private hostMetaPromise?: Promise<{ jsxPath: string; hash: string }>;
 
   constructor(options: PremiereCepHostAdapterOptions) {
     this.evalScript = options.evalScript;
@@ -561,28 +562,39 @@ export class PremiereCepHostAdapter implements HostAdapter {
     if (this.resolvedHostMeta) {
       return this.resolvedHostMeta;
     }
-
-    const jsxPath = this.configuredHostJsxPath ?? (await resolveDefaultHostJsxPath());
-    let hash = this.configuredHostHash;
-    if (!hash) {
-      try {
-        const content = await fs.readFile(jsxPath, "utf8");
-        const match = /__PULSE_PREMIERE_HOST_HASH\s*=\s*"([a-f0-9]{64})"/.exec(content);
-        hash = match?.[1] ?? createHash("sha256").update(content, "utf8").digest("hex");
-      } catch (err) {
-        throw new PulseError(
-          "ERR_HOST_EXECUTION",
-          `Premiere host bundle not found at ${jsxPath}`,
-          undefined,
-          { cause: err },
-        );
-      }
+    if (this.hostMetaPromise) {
+      return this.hostMetaPromise;
     }
 
-    assertNoNulBytes(jsxPath);
-    assertNoNulBytes(hash);
-    this.resolvedHostMeta = { jsxPath, hash };
-    return this.resolvedHostMeta;
+    this.hostMetaPromise = (async () => {
+      const jsxPath = this.configuredHostJsxPath ?? (await resolveDefaultHostJsxPath());
+      let hash = this.configuredHostHash;
+      if (!hash) {
+        try {
+          const content = await fs.readFile(jsxPath, "utf8");
+          const match = /__PULSE_PREMIERE_HOST_HASH\s*=\s*"([a-f0-9]{64})"/.exec(content);
+          hash = match?.[1] ?? createHash("sha256").update(content, "utf8").digest("hex");
+        } catch (err) {
+          throw new PulseError(
+            "ERR_HOST_EXECUTION",
+            `Premiere host bundle not found at ${jsxPath}`,
+            undefined,
+            { cause: err },
+          );
+        }
+      }
+
+      assertNoNulBytes(jsxPath);
+      assertNoNulBytes(hash);
+      this.resolvedHostMeta = { jsxPath, hash };
+      return this.resolvedHostMeta;
+    })();
+
+    try {
+      return await this.hostMetaPromise;
+    } finally {
+      this.hostMetaPromise = undefined;
+    }
   }
 
   private async executeCaptureFrame(
@@ -673,6 +685,17 @@ export class PremiereCepHostAdapter implements HostAdapter {
     }
 
     const { jsxPath, hash } = await this.getHostBootstrapMeta();
+    if (signal?.aborted) {
+      throw new PulseError("ERR_TIMEOUT", "Host execution aborted");
+    }
+    // Re-check synchronously after async bootstrap load to eliminate TOCTOU race
+    if (this.evalScriptBusy) {
+      throw new PulseError(
+        "ERR_HOST_EXECUTION",
+        "Premiere Pro ExtendScript host is busy awaiting a previous evalScript callback",
+      );
+    }
+
     const payloadJson = JSON.stringify({ method, params });
     assertNoNulBytes(payloadJson);
 

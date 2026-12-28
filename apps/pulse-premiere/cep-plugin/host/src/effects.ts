@@ -126,19 +126,15 @@ function lookupQeTransition(
   return null;
 }
 
-function ensureLutPathSeparator(lutPath: string): string {
-  // Normalize directory prefix separator and keep full path cleanly formatted
-  return String(lutPath || "");
-}
-
 function applyLumetriProperties(
   comp: PremiereComponent,
   lumetriLutPath: string,
   extraParams: Record<string, unknown> | null,
-): void {
+): Record<string, boolean> {
+  var appliedKeys: Record<string, boolean> = {};
   var props = comp.properties;
   if (!props || typeof props.numItems !== "number") {
-    return;
+    return appliedKeys;
   }
   var basicIndex = -1;
   for (var i = 0; i < props.numItems; i += 1) {
@@ -151,26 +147,40 @@ function applyLumetriProperties(
   if (basicIndex >= 0) {
     var lutProp = props[basicIndex + 1];
     if (lutProp) {
-      var lastSlash = Math.max(lumetriLutPath.lastIndexOf("/"), lumetriLutPath.lastIndexOf("\\"));
-      var dirWithSep = lastSlash >= 0 ? lumetriLutPath.slice(0, lastSlash + 1) : "";
-      var fileName = lastSlash >= 0 ? lumetriLutPath.slice(lastSlash + 1) : lumetriLutPath;
-      lutProp.setValue(ensureLutPathSeparator(dirWithSep + fileName), true);
+      lutProp.setValue(String(lumetriLutPath), true);
     }
     if (extraParams) {
-      if (typeof extraParams.exposure === "number" && props[basicIndex + 2]) {
-        props[basicIndex + 2]!.setValue(extraParams.exposure, true);
-      }
-      if (typeof extraParams.saturation === "number" && props[basicIndex + 4]) {
-        props[basicIndex + 4]!.setValue(extraParams.saturation, true);
+      for (var key in extraParams) {
+        if (!Object.prototype.hasOwnProperty.call(extraParams, key)) {
+          continue;
+        }
+        var folded = foldString(key);
+        if (
+          folded === "exposure" &&
+          typeof extraParams[key] === "number" &&
+          props[basicIndex + 2]
+        ) {
+          props[basicIndex + 2]!.setValue(extraParams[key], true);
+          appliedKeys[folded] = true;
+        } else if (
+          folded === "saturation" &&
+          typeof extraParams[key] === "number" &&
+          props[basicIndex + 4]
+        ) {
+          props[basicIndex + 4]!.setValue(extraParams[key], true);
+          appliedKeys[folded] = true;
+        }
       }
     }
   }
+  return appliedKeys;
 }
 
 function applyEffectComponentParams(
   comp: PremiereComponent,
   effectParams: Record<string, unknown>,
   warnings: string[],
+  skipFoldedKeys?: Record<string, boolean>,
 ): void {
   var props = comp.properties;
   if (!props || typeof props.numItems !== "number") {
@@ -181,6 +191,9 @@ function applyEffectComponentParams(
       continue;
     }
     var targetFolded = foldString(key);
+    if (skipFoldedKeys && skipFoldedKeys[targetFolded]) {
+      continue;
+    }
     var applied = false;
     for (var i = 0; i < props.numItems; i += 1) {
       var prop = props[i];
@@ -271,11 +284,12 @@ export function handleApplyEffectOrTransition(
           params.params && typeof params.params === "object"
             ? (params.params as Record<string, unknown>)
             : null;
+        var appliedByLumetri: Record<string, boolean> = {};
         if (typeof params.lumetriLutPath === "string" && params.lumetriLutPath.length > 0) {
-          applyLumetriProperties(addedComp, params.lumetriLutPath, extraParams);
+          appliedByLumetri = applyLumetriProperties(addedComp, params.lumetriLutPath, extraParams);
         }
         if (extraParams) {
-          applyEffectComponentParams(addedComp, extraParams, warnings);
+          applyEffectComponentParams(addedComp, extraParams, warnings, appliedByLumetri);
         }
       }
     }

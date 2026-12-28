@@ -225,6 +225,7 @@ interface MockPremiereEnv {
   encoderCalls: Array<{ outputPath: string; presetPath: string; range: number }>;
   captionTrackCalls: Array<{ itemNodeId: string; startSec: number; argCount: number }>;
   motionWrites: Array<{ prop: string; value: unknown; timeSec?: number }>;
+  newSequenceCalls: Array<{ name: string; presetPath: string }>;
 }
 
 function createMockPremiereVm(
@@ -250,6 +251,7 @@ function createMockPremiereVm(
   const encoderCalls: Array<{ outputPath: string; presetPath: string; range: number }> = [];
   const captionTrackCalls: Array<{ itemNodeId: string; startSec: number; argCount: number }> = [];
   const motionWrites: Array<{ prop: string; value: unknown; timeSec?: number }> = [];
+  const newSequenceCalls: Array<{ name: string; presetPath: string }> = [];
 
   function makeProp(displayName: string, initialVal: unknown) {
     let val = initialVal;
@@ -612,7 +614,8 @@ function createMockPremiereVm(
       }
       return true;
     },
-    newSequence: (name: string, _presetPath: string) => {
+    newSequence: (name: string, presetPath: string) => {
+      newSequenceCalls.push({ name, presetPath });
       seqCounter += 1;
       const created = makeSequence(
         `seq-${seqCounter}`,
@@ -859,6 +862,7 @@ function createMockPremiereVm(
     encoderCalls,
     captionTrackCalls,
     motionWrites,
+    newSequenceCalls,
   };
 }
 
@@ -1322,7 +1326,8 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(delEmpty.ok).toBe(true);
     expect(PremiereManageTracksResultSchema.parse(delEmpty.data).currentTrackCount).toBe(1);
 
-    // Lumetri Color + LUT path + exposure/saturation
+    // Lumetri Color + LUT path + exposure/saturation (must not double-apply or warn)
+    env.motionWrites.length = 0;
     const lumetriRaw = JSON.parse(
       env.dispatch(
         JSON.stringify({
@@ -1335,14 +1340,20 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
             clipIndex: 0,
             name: "Lumetri Color",
             lumetriLutPath: "C:\\luts\\Rec709.cube",
-            params: { exposure: 0.5 },
+            params: { exposure: 0.5, saturation: 110 },
           },
         }),
       ),
     ) as { ok: boolean; data: unknown };
     expect(lumetriRaw.ok).toBe(true);
-    expect(PremiereApplyEffectOrTransitionResultSchema.parse(lumetriRaw.data).verified).toBe(true);
-    expect(env.motionWrites).toContainEqual({ prop: "Input LUT", value: "C:\\luts\\Rec709.cube" });
+    const lumetriRes = PremiereApplyEffectOrTransitionResultSchema.parse(lumetriRaw.data);
+    expect(lumetriRes.verified).toBe(true);
+    expect(lumetriRes.warnings).toEqual([]);
+    expect(env.motionWrites).toEqual([
+      { prop: "Input LUT", value: "C:\\luts\\Rec709.cube" },
+      { prop: "Exposure", value: 0.5 },
+      { prop: "Saturation", value: 110 },
+    ]);
 
     // Transition apply & remove
     const trApplyRaw = JSON.parse(
@@ -1392,6 +1403,97 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(markerWithLineSep).toContain("\\u2029");
     expect(markerWithLineSep).not.toContain("\u2028");
     expect(markerWithLineSep).not.toContain("\u2029");
+  });
+
+  it("executes set_clip_motion with keyframes and checkpoint_sequence under strict ES3 VM (Array.prototype.indexOf deleted)", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const env = createMockPremiereVm(bundle);
+
+    // Strip ES5-only runtime methods inside the VM context to simulate Adobe ExtendScript ES3
+    vm.runInContext(
+      [
+        "delete Array.prototype.indexOf;",
+        "delete Array.prototype.forEach;",
+        "delete Array.prototype.map;",
+        "delete Array.prototype.filter;",
+        "delete Array.prototype.reduce;",
+        "delete Array.isArray;",
+        "delete Object.keys;",
+        "delete Date.now;",
+        "delete Date.prototype.toISOString;",
+      ].join("\n"),
+      env.vmCtx,
+    );
+
+    const motionRaw = JSON.parse(
+      env.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.SET_CLIP_MOTION,
+          params: {
+            sequenceId: "seq-1",
+            items: [
+              {
+                target: { mediaType: "video", trackIndex: 0, clipIndex: 0 },
+                opacity: 90,
+                keyframes: [
+                  { property: "opacity", timeOffsetSec: 0, value: 90, interpolation: "linear" },
+                  { property: "opacity", timeOffsetSec: 1, value: 100, interpolation: "bezier" },
+                  { property: "scale", timeOffsetSec: 0.5, value: 115, interpolation: "hold" },
+                ],
+              },
+            ],
+          },
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+
+    expect(motionRaw.ok).toBe(true);
+    const motion = PremiereSetClipMotionResultSchema.parse(motionRaw.data);
+    expect(motion.updated[0]?.keyframesSet).toBe(3);
+    expect(motion.updated[0]?.updatedProperties).toEqual(["opacity", "scale"]);
+  });
+
+  it("guards create_sequence preset mode against missing .sqpreset files before calling newSequence()", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const env = createMockPremiereVm(bundle, {
+      existingFiles: ["C:\\presets\\1080p30.sqpreset"],
+    });
+
+    const missingRaw = JSON.parse(
+      env.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.CREATE_SEQUENCE,
+          params: {
+            name: "Should Fail",
+            mode: "preset",
+            presetPath: "C:\\presets\\missing.sqpreset",
+          },
+        }),
+      ),
+    ) as { ok: boolean; error?: { code: string; message: string } };
+
+    expect(missingRaw.ok).toBe(false);
+    expect(missingRaw.error?.code).toBe("ERR_INVALID_PARAMS");
+    expect(env.newSequenceCalls).toHaveLength(0);
+
+    const existingRaw = JSON.parse(
+      env.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.CREATE_SEQUENCE,
+          params: {
+            name: "Valid Preset Seq",
+            mode: "preset",
+            presetPath: "C:\\presets\\1080p30.sqpreset",
+          },
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+
+    expect(existingRaw.ok).toBe(true);
+    PremiereCreateSequenceResultSchema.parse(existingRaw.data);
+    expect(env.newSequenceCalls).toEqual([
+      { name: "Valid Preset Seq", presetPath: "C:\\presets\\1080p30.sqpreset" },
+    ]);
   });
 });
 
@@ -1694,5 +1796,52 @@ describe("PremiereCepHostAdapter", () => {
 
     // Temp PNG must be unlinked in finally
     await expect(fs.stat(writtenPngPath)).rejects.toThrow();
+  });
+
+  it("prevents concurrent execute() TOCTOU races before host bootstrap metadata is cached", async () => {
+    let resolveEval!: (val: string) => void;
+    const evalScript = vi.fn(
+      () =>
+        new Promise<string>((resolve) => {
+          resolveEval = resolve;
+        }),
+    );
+
+    // Fresh adapter without pre-populated hostHash so getHostBootstrapMeta() performs async fs.readFile
+    const adapter = new PremiereCepHostAdapter({
+      evalScript,
+      hostJsxPath: hostBundlePath,
+    });
+
+    const p1 = adapter.execute(PREMIERE_METHODS.HEALTH_CHECK, {}, readCtx);
+    const p2 = adapter.execute(PREMIERE_METHODS.HEALTH_CHECK, {}, readCtx);
+    const settled = Promise.allSettled([p1, p2]);
+
+    // Wait briefly so both callers finish awaiting getHostBootstrapMeta() and the first enters evalScript
+    await new Promise((r) => setTimeout(r, 25));
+    expect(evalScript).toHaveBeenCalledTimes(1);
+
+    resolveEval(
+      JSON.stringify({
+        ok: true,
+        data: {
+          ok: true,
+          appVersion: "25.1.0",
+          qeEnabled: true,
+          hasActiveProject: true,
+          activeSequenceName: "Main",
+          activeSequenceId: "seq-1",
+        },
+      }),
+    );
+
+    const [r1, r2] = await settled;
+    const fulfilled = [r1, r2].filter((r) => r.status === "fulfilled");
+    const rejected = [r1, r2].filter((r) => r.status === "rejected") as PromiseRejectedResult[];
+
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0]?.reason).toMatchObject({ code: "ERR_HOST_EXECUTION" });
+    expect(evalScript).toHaveBeenCalledTimes(1);
   });
 });

@@ -71,6 +71,13 @@ function assertStrictEs3(source) {
     { name: "ES6 Promise", re: /\bPromise\b/ },
     { name: "Object.defineProperty", re: /\bObject\.defineProperty\b/ },
     { name: "native JSON.stringify/JSON.parse", re: /\bJSON\.(stringify|parse)\b/ },
+    { name: "ES5 Array.isArray", re: /\bArray\.isArray\b/ },
+    { name: "ES5 Object.keys", re: /\bObject\.keys\b/ },
+    { name: "ES5 Date.now", re: /\bDate\.now\b/ },
+    {
+      name: "ES5 prototype method (forEach/map/filter/reduce/some/every/trim/bind/toISOString)",
+      re: /\.(forEach|map|filter|reduce|some|every|trim|bind|toISOString)\s*\(/,
+    },
   ];
 
   for (const check of forbidden) {
