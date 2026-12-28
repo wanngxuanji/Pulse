@@ -2,19 +2,26 @@
 import {
   findProjectItemByMediaPath,
   getTrack,
+  isArray,
   readSequenceMarkers,
   requireProject,
   resolveClipTarget,
   resolveSequence,
   summarizeMarker,
+  summarizeTrackClip,
 } from "./introspect";
+import { parseJson, stringifyJson } from "./json-es3";
 import {
   createTimeFromSeconds,
   ensureQe,
   findQeSequence,
   findQeTrackItemByTicks,
   makeHostError,
+  parseTimebaseTicks,
+  readTimeSeconds,
   readTimeTicks,
+  secondsToTicksString,
+  tryEnableQe,
 } from "./ticks";
 
 function foldString(value: string): string {
@@ -542,4 +549,516 @@ export function handleCreateCaptionTrack(params: Record<string, unknown>): Recor
     projectItemNodeId: String(item.nodeId || ""),
     warnings: warnings,
   };
+}
+
+function sanitizeQeNameList(raw: unknown): string[] {
+  var out: string[] = [];
+  if (!raw || typeof raw !== "object") {
+    return out;
+  }
+  var listObj = raw as { length?: unknown; [index: number]: unknown };
+  var len = typeof listObj.length === "number" ? Math.floor(listObj.length) : 0;
+  var seen: Record<string, boolean> = {};
+  for (var i = 0; i < len; i += 1) {
+    var val = listObj[i];
+    if (typeof val !== "string") {
+      continue;
+    }
+    var cleaned = val.replace(/^\s+|\s+$/g, "");
+    if (cleaned.length === 0) {
+      continue;
+    }
+    if (!Object.prototype.hasOwnProperty.call(seen, cleaned)) {
+      seen[cleaned] = true;
+      out.push(cleaned);
+    }
+  }
+  return out;
+}
+
+export function handleListInstalledEffects(): Record<string, unknown> {
+  var videoEffects: string[] = [];
+  var audioEffects: string[] = [];
+  var videoTransitions: string[] = [];
+  var audioTransitions: string[] = [];
+  var warnings: string[] = [];
+
+  var q = tryEnableQe();
+  if (!q || !q.project) {
+    warnings.push("Premiere Pro QE DOM is not available for effect/transition enumeration");
+    return {
+      videoEffects: videoEffects,
+      audioEffects: audioEffects,
+      videoTransitions: videoTransitions,
+      audioTransitions: audioTransitions,
+      warnings: warnings,
+    };
+  }
+
+  var qeProj = q.project;
+
+  try {
+    if (typeof qeProj.getVideoEffectList === "function") {
+      videoEffects = sanitizeQeNameList(qeProj.getVideoEffectList());
+    }
+  } catch (veErr) {
+    warnings.push("Failed to enumerate QE video effects: " + String(veErr));
+  }
+
+  try {
+    if (typeof qeProj.getAudioEffectList === "function") {
+      audioEffects = sanitizeQeNameList(qeProj.getAudioEffectList());
+    }
+  } catch (aeErr) {
+    warnings.push("Failed to enumerate QE audio effects: " + String(aeErr));
+  }
+
+  try {
+    if (typeof qeProj.getVideoTransitionList === "function") {
+      videoTransitions = sanitizeQeNameList(qeProj.getVideoTransitionList());
+    }
+  } catch (vtErr) {
+    warnings.push("Failed to enumerate QE video transitions: " + String(vtErr));
+  }
+
+  try {
+    if (typeof qeProj.getAudioTransitionList === "function") {
+      audioTransitions = sanitizeQeNameList(qeProj.getAudioTransitionList());
+    }
+  } catch (atErr) {
+    warnings.push("Failed to enumerate QE audio transitions: " + String(atErr));
+  }
+
+  return {
+    videoEffects: videoEffects,
+    audioEffects: audioEffects,
+    videoTransitions: videoTransitions,
+    audioTransitions: audioTransitions,
+    warnings: warnings,
+  };
+}
+
+function sanitizeHostValue(value: unknown, depth: number): unknown {
+  if (depth > 4 || value === null || typeof value === "undefined") {
+    return null;
+  }
+  var t = typeof value;
+  if (t === "boolean" || t === "string") {
+    return value;
+  }
+  if (t === "number") {
+    return isFinite(value as number) ? value : null;
+  }
+  if (t === "function") {
+    return null;
+  }
+  if (isArray(value)) {
+    var arrOut: unknown[] = [];
+    for (var i = 0; i < value.length; i += 1) {
+      arrOut.push(sanitizeHostValue(value[i], depth + 1));
+    }
+    return arrOut;
+  }
+  if (t === "object") {
+    var rec = value as Record<string, unknown>;
+    var objOut: Record<string, unknown> = {};
+    var count = 0;
+    for (var key in rec) {
+      if (!Object.prototype.hasOwnProperty.call(rec, key)) {
+        continue;
+      }
+      if (count >= 64) {
+        break;
+      }
+      count += 1;
+      try {
+        var childVal = rec[key];
+        if (typeof childVal !== "function" && typeof childVal !== "undefined") {
+          objOut[key] = sanitizeHostValue(childVal, depth + 1);
+        }
+      } catch (propReadErr) {
+        void propReadErr;
+      }
+    }
+    return objOut;
+  }
+  return null;
+}
+
+export function handleInspectClipEffects(params: Record<string, unknown>): Record<string, unknown> {
+  var seq = resolveSequence(params.sequenceId);
+  var target = params.target as Record<string, unknown> | undefined;
+  if (!target || typeof target !== "object") {
+    throw makeHostError("ERR_INVALID_PARAMS", "target is required for inspect_clip_effects");
+  }
+
+  var resolved = resolveClipTarget(seq, target);
+  var clip = resolved.clip;
+  var includePropertyValues = params.includePropertyValues !== false;
+  var components: Array<Record<string, unknown>> = [];
+  var warnings: string[] = [];
+
+  if (clip.components && typeof clip.components.numItems === "number") {
+    for (var c = 0; c < clip.components.numItems; c += 1) {
+      var comp = clip.components[c];
+      if (!comp) {
+        continue;
+      }
+      var compDisplayName = "";
+      try {
+        compDisplayName = String(comp.displayName || "");
+      } catch (compNameErr) {
+        void compNameErr;
+        compDisplayName = "Component " + String(c);
+      }
+
+      var compEntry: Record<string, unknown> = {
+        index: c,
+        displayName: compDisplayName,
+        properties: [],
+      };
+      try {
+        if (typeof comp.matchName === "string" && comp.matchName.length > 0) {
+          compEntry.matchName = comp.matchName;
+        }
+      } catch (compMatchErr) {
+        void compMatchErr;
+      }
+
+      var propList: Array<Record<string, unknown>> = [];
+      if (comp.properties && typeof comp.properties.numItems === "number") {
+        for (var p = 0; p < comp.properties.numItems; p += 1) {
+          var prop = comp.properties[p];
+          if (!prop) {
+            continue;
+          }
+          var propDisplayName = "";
+          try {
+            propDisplayName = String(prop.displayName || "");
+          } catch (propNameErr) {
+            void propNameErr;
+            propDisplayName = "Property " + String(p);
+          }
+
+          var isTimeVarying = false;
+          if (typeof prop.isTimeVarying === "function") {
+            try {
+              isTimeVarying = Boolean(prop.isTimeVarying());
+            } catch (tvErr) {
+              void tvErr;
+            }
+          }
+
+          var propValue: unknown = null;
+          if (includePropertyValues && typeof prop.getValue === "function") {
+            try {
+              propValue = sanitizeHostValue(prop.getValue(), 0);
+            } catch (valErr) {
+              propValue = null;
+              warnings.push(
+                "Unreadable property '" +
+                  propDisplayName +
+                  "' on component '" +
+                  compDisplayName +
+                  "': " +
+                  String(valErr),
+              );
+            }
+          }
+
+          var propEntry: Record<string, unknown> = {
+            displayName: propDisplayName,
+            value: propValue,
+            isTimeVarying: isTimeVarying,
+          };
+
+          try {
+            if (typeof prop.matchName === "string" && prop.matchName.length > 0) {
+              propEntry.matchName = prop.matchName;
+            }
+          } catch (propMatchErr) {
+            void propMatchErr;
+          }
+
+          try {
+            if (typeof prop.isColor === "boolean") {
+              propEntry.isColor = prop.isColor;
+            } else if (typeof prop.isColor === "function") {
+              propEntry.isColor = Boolean(prop.isColor());
+            }
+          } catch (colorErr) {
+            void colorErr;
+          }
+
+          propList.push(propEntry);
+        }
+      }
+
+      compEntry.properties = propList;
+      components.push(compEntry);
+    }
+  }
+
+  return {
+    sequenceId: String(seq.sequenceID || ""),
+    clipName: String(clip.name || ""),
+    mediaType: resolved.mediaType,
+    trackIndex: resolved.trackIndex,
+    clipIndex: resolved.clipIndex,
+    components: components,
+    warnings: warnings,
+  };
+}
+
+function arrayContainsString(arr: string[], value: string): boolean {
+  for (var i = 0; i < arr.length; i += 1) {
+    if (arr[i] === value) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function findMgtProperty(
+  props: PremiereComponentParamCollection,
+  key: string,
+): PremiereComponentParam | null {
+  var foldedKey = foldString(key);
+  for (var i = 0; i < props.numItems; i += 1) {
+    var prop = props[i];
+    if (!prop) {
+      continue;
+    }
+    var disp = "";
+    try {
+      disp = String(prop.displayName || "");
+    } catch (dErr) {
+      void dErr;
+    }
+    if (disp === key || foldString(disp) === foldedKey) {
+      return prop;
+    }
+    var mName = "";
+    try {
+      mName = typeof prop.matchName === "string" ? prop.matchName : "";
+    } catch (mErr) {
+      void mErr;
+    }
+    if (mName.length > 0 && (mName === key || foldString(mName) === foldedKey)) {
+      return prop;
+    }
+  }
+  return null;
+}
+
+function isEssentialGraphicsTextJson(rawValue: unknown): boolean {
+  if (typeof rawValue !== "string") {
+    return false;
+  }
+  var trimmed = rawValue.replace(/^\s+|\s+$/g, "");
+  return trimmed.length > 0 && trimmed.charAt(0) === "{" && trimmed.indexOf('"textEditValue"') >= 0;
+}
+
+function writeMgtPropertyValue(
+  prop: PremiereComponentParam,
+  newValue: unknown,
+  asText: boolean,
+  warnings: string[],
+  controlLabel: string,
+): boolean {
+  var currentVal: unknown = null;
+  if (typeof prop.getValue === "function") {
+    try {
+      currentVal = prop.getValue();
+    } catch (getErr) {
+      void getErr;
+    }
+  }
+
+  var valueToSet: unknown = asText ? String(newValue) : newValue;
+  if ((asText || typeof newValue === "string") && isEssentialGraphicsTextJson(currentVal)) {
+    try {
+      var parsed = parseJson(String(currentVal));
+      if (parsed && typeof parsed === "object" && !isArray(parsed)) {
+        (parsed as Record<string, unknown>).textEditValue = String(newValue);
+        valueToSet = stringifyJson(parsed);
+      }
+    } catch (jsonErr) {
+      warnings.push(
+        "Failed to parse Essential Graphics JSON for '" +
+          controlLabel +
+          "', writing plain string: " +
+          String(jsonErr),
+      );
+      valueToSet = String(newValue);
+    }
+  }
+
+  try {
+    prop.setValue(valueToSet, true);
+    return true;
+  } catch (setErr) {
+    warnings.push("Failed to update MOGRT control '" + controlLabel + "': " + String(setErr));
+    return false;
+  }
+}
+
+export function handlePlaceMogrt(params: Record<string, unknown>): Record<string, unknown> {
+  var seq = resolveSequence(params.sequenceId);
+  var mogrtPath = typeof params.mogrtPath === "string" ? params.mogrtPath : "";
+  var lowerPath = mogrtPath.toLowerCase();
+  if (lowerPath.length < 6 || lowerPath.slice(lowerPath.length - 6) !== ".mogrt") {
+    throw makeHostError("ERR_INVALID_PARAMS", "mogrtPath must end with .mogrt");
+  }
+
+  var mogrtFile = new File(mogrtPath);
+  if (!mogrtFile.exists) {
+    throw makeHostError("ERR_INVALID_PARAMS", "MOGRT file does not exist: " + mogrtPath);
+  }
+
+  if (typeof seq.importMGT !== "function") {
+    throw makeHostError("ERR_HOST_EXECUTION", "Sequence does not support importMGT()");
+  }
+
+  var frameTicks = parseTimebaseTicks(seq.timebase);
+  var timeSec =
+    typeof params.timeSec === "number" && isFinite(params.timeSec) && params.timeSec >= 0
+      ? params.timeSec
+      : 0;
+  var ticksString = secondsToTicksString(timeSec, frameTicks);
+  var videoTrackOffset =
+    typeof params.videoTrackOffset === "number" && params.videoTrackOffset >= 0
+      ? Math.floor(params.videoTrackOffset)
+      : 0;
+  var audioTrackOffset =
+    typeof params.audioTrackOffset === "number" && params.audioTrackOffset >= 0
+      ? Math.floor(params.audioTrackOffset)
+      : 0;
+
+  var placedClip = seq.importMGT(mogrtPath, ticksString, videoTrackOffset, audioTrackOffset);
+  if (!placedClip) {
+    throw makeHostError("ERR_HOST_EXECUTION", "seq.importMGT returned null for: " + mogrtPath);
+  }
+
+  var placedStartTicks = readTimeTicks(placedClip.start);
+  var resolvedTrackIndex = videoTrackOffset;
+  var resolvedClipIndex = -1;
+
+  if (seq.videoTracks && typeof seq.videoTracks.numTracks === "number") {
+    // Check expected track first, then scan all video tracks
+    var checkTracks: number[] = [];
+    if (videoTrackOffset < seq.videoTracks.numTracks) {
+      checkTracks.push(videoTrackOffset);
+    }
+    for (var vt = 0; vt < seq.videoTracks.numTracks; vt += 1) {
+      if (vt !== videoTrackOffset) {
+        checkTracks.push(vt);
+      }
+    }
+    for (var ti = 0; ti < checkTracks.length && resolvedClipIndex < 0; ti += 1) {
+      var tIdx = checkTracks[ti]!;
+      var track = seq.videoTracks[tIdx];
+      if (!track || !track.clips || typeof track.clips.numItems !== "number") {
+        continue;
+      }
+      for (var ci = track.clips.numItems - 1; ci >= 0; ci -= 1) {
+        var cand = track.clips[ci];
+        if (cand === placedClip || (cand && readTimeTicks(cand.start) === placedStartTicks)) {
+          resolvedTrackIndex = tIdx;
+          resolvedClipIndex = ci;
+          break;
+        }
+      }
+    }
+  }
+
+  var warnings: string[] = [];
+  var availableControls: string[] = [];
+  var updatedParams: string[] = [];
+
+  var mgtComponent: PremiereComponent | null | undefined = null;
+  if (typeof placedClip.getMGTComponent === "function") {
+    try {
+      mgtComponent = placedClip.getMGTComponent();
+    } catch (mgtErr) {
+      warnings.push("getMGTComponent() failed: " + String(mgtErr));
+    }
+  }
+
+  if (
+    mgtComponent &&
+    mgtComponent.properties &&
+    typeof mgtComponent.properties.numItems === "number"
+  ) {
+    var mgtProps = mgtComponent.properties;
+    for (var p = 0; p < mgtProps.numItems; p += 1) {
+      var prop = mgtProps[p];
+      if (prop && typeof prop.displayName === "string" && prop.displayName.length > 0) {
+        availableControls.push(prop.displayName);
+      }
+    }
+
+    if (params.textParams && typeof params.textParams === "object") {
+      var textMap = params.textParams as Record<string, unknown>;
+      for (var textKey in textMap) {
+        if (!Object.prototype.hasOwnProperty.call(textMap, textKey)) {
+          continue;
+        }
+        var textProp = findMgtProperty(mgtProps, textKey);
+        if (!textProp) {
+          warnings.push("MOGRT text control not found: " + textKey);
+          continue;
+        }
+        var label = textProp.displayName || textKey;
+        if (writeMgtPropertyValue(textProp, textMap[textKey], true, warnings, label)) {
+          if (!arrayContainsString(updatedParams, label)) {
+            updatedParams.push(label);
+          }
+        }
+      }
+    }
+
+    if (params.params && typeof params.params === "object") {
+      var paramMap = params.params as Record<string, unknown>;
+      for (var paramKey in paramMap) {
+        if (!Object.prototype.hasOwnProperty.call(paramMap, paramKey)) {
+          continue;
+        }
+        var targetProp = findMgtProperty(mgtProps, paramKey);
+        if (!targetProp) {
+          warnings.push("MOGRT control not found: " + paramKey);
+          continue;
+        }
+        var pLabel = targetProp.displayName || paramKey;
+        if (writeMgtPropertyValue(targetProp, paramMap[paramKey], false, warnings, pLabel)) {
+          if (!arrayContainsString(updatedParams, pLabel)) {
+            updatedParams.push(pLabel);
+          }
+        }
+      }
+    }
+  } else if (
+    (params.textParams && typeof params.textParams === "object") ||
+    (params.params && typeof params.params === "object")
+  ) {
+    warnings.push("Placed MOGRT clip did not expose getMGTComponent() properties");
+  }
+
+  var result: Record<string, unknown> = {
+    sequenceId: String(seq.sequenceID || ""),
+    mogrtPath: mogrtPath,
+    videoTrackIndex: resolvedTrackIndex,
+    startSec: readTimeSeconds(placedClip.start),
+    endSec: readTimeSeconds(placedClip.end),
+    startTicks: placedStartTicks,
+    endTicks: readTimeTicks(placedClip.end),
+    updatedParams: updatedParams,
+    availableControls: availableControls,
+    clip: summarizeTrackClip(placedClip, resolvedClipIndex >= 0 ? resolvedClipIndex : 0, true),
+    warnings: warnings,
+  };
+  if (resolvedClipIndex >= 0) {
+    result.clipIndex = resolvedClipIndex;
+  }
+  return result;
 }

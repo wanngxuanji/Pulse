@@ -7,6 +7,8 @@ import {
   PREMIERE_METHODS,
   PremiereApplyEffectOrTransitionParamsSchema,
   PremiereApplyEffectOrTransitionResultSchema,
+  PremiereBatchExecuteParamsSchema,
+  PremiereBatchExecuteResultSchema,
   PremiereCaptureFrameParamsSchema,
   PremiereCaptureFrameResultSchema,
   PremiereCheckpointSequenceParamsSchema,
@@ -19,6 +21,8 @@ import {
   PremiereEditClipsResultSchema,
   PremiereExportSequenceParamsSchema,
   PremiereExportSequenceResultSchema,
+  PremiereGetLiveContextParamsSchema,
+  PremiereGetLiveContextResultSchema,
   PremiereGetProjectStateParamsSchema,
   PremiereGetProjectStateResultSchema,
   PremiereGetTimelineStateParamsSchema,
@@ -27,12 +31,18 @@ import {
   PremiereHealthCheckResultSchema,
   PremiereImportMediaParamsSchema,
   PremiereImportMediaResultSchema,
+  PremiereInspectClipEffectsParamsSchema,
+  PremiereInspectClipEffectsResultSchema,
+  PremiereListInstalledAssetsParamsSchema,
+  PremiereListInstalledAssetsResultSchema,
   PremiereManageMarkersParamsSchema,
   PremiereManageMarkersResultSchema,
   PremiereManageTracksParamsSchema,
   PremiereManageTracksResultSchema,
   PremierePlaceClipsParamsSchema,
   PremierePlaceClipsResultSchema,
+  PremierePlaceMogrtParamsSchema,
+  PremierePlaceMogrtResultSchema,
   PremiereRazorTimelineParamsSchema,
   PremiereRazorTimelineResultSchema,
   PremiereSetClipMotionParamsSchema,
@@ -47,6 +57,7 @@ import {
   type LoudnessReport,
   type MediaProbeResult,
   type PermissionTier,
+  type PremiereInspectClipEffectsResult,
   type PremiereMethod,
   type SceneAnalysis,
   type SfxItem,
@@ -56,6 +67,7 @@ import {
   type SilenceAnalysis,
   type TranscriptResult,
 } from "@pulse/protocol";
+import { extractPremiereProjectStyle, extractReferenceBreakdown } from "@pulse/skill-manager";
 import { z } from "zod";
 
 export interface PremiereRpcInvoker {
@@ -207,6 +219,25 @@ const MediaTranscribeParamsSchema = z
   })
   .strict();
 
+const PremiereExtractProjectStyleParamsSchema = z
+  .object({
+    sequenceId: z.string().min(1).optional(),
+    inspectClipEffects: z.boolean().default(false),
+    maxInspectedClips: z.number().int().min(1).max(25).default(10),
+  })
+  .strict();
+
+const MediaExtractReferenceBreakdownParamsSchema = z
+  .object({
+    mediaPath: z.string().trim().min(1),
+    sceneThreshold: z.number().finite().gt(0).lte(1).optional(),
+    minSceneDurationSec: z.number().finite().nonnegative().optional(),
+    bpmHint: z.number().finite().positive().optional(),
+    beatsPerBar: z.number().int().positive().optional(),
+    blackLeadLookaheadSec: z.number().finite().nonnegative().optional(),
+  })
+  .strict();
+
 function timeoutMsForTier(tier: PermissionTier): number {
   return tier === "read" ? READ_TIMEOUT_MS : MUTATION_TIMEOUT_MS;
 }
@@ -231,6 +262,9 @@ export function resolvePremiereToolTier(method: PremiereMethod, params?: unknown
     case PREMIERE_METHODS.GET_PROJECT_STATE:
     case PREMIERE_METHODS.GET_TIMELINE_STATE:
     case PREMIERE_METHODS.CAPTURE_FRAME:
+    case PREMIERE_METHODS.LIST_INSTALLED_ASSETS:
+    case PREMIERE_METHODS.INSPECT_CLIP_EFFECTS:
+    case PREMIERE_METHODS.GET_LIVE_CONTEXT:
       return "read";
     case PREMIERE_METHODS.MANAGE_MARKERS:
       return action === "list" ? "read" : "mutate";
@@ -240,6 +274,34 @@ export function resolvePremiereToolTier(method: PremiereMethod, params?: unknown
       return action === "remove" ? "destructive" : "mutate";
     case PREMIERE_METHODS.CHECKPOINT_SEQUENCE:
       return action === "undo" ? "destructive" : "mutate";
+    case PREMIERE_METHODS.PLACE_MOGRT:
+      return "mutate";
+    case PREMIERE_METHODS.BATCH_EXECUTE: {
+      if (typeof params === "object" && params !== null && "steps" in params) {
+        const steps = (params as { steps?: unknown }).steps;
+        if (Array.isArray(steps)) {
+          for (const step of steps) {
+            if (typeof step !== "object" || step === null) {
+              continue;
+            }
+            const stepMethod = (step as { method?: unknown }).method;
+            const stepParams = (step as { params?: unknown }).params;
+            if (typeof stepMethod !== "string") {
+              continue;
+            }
+            if (stepMethod === PREMIERE_METHODS.BATCH_EXECUTE) {
+              return "destructive";
+            }
+            if (
+              resolvePremiereToolTier(stepMethod as PremiereMethod, stepParams) === "destructive"
+            ) {
+              return "destructive";
+            }
+          }
+        }
+      }
+      return "mutate";
+    }
     default:
       return "mutate";
   }
@@ -294,7 +356,11 @@ export function formatToolError(err: unknown): CallToolResult {
   };
 }
 
-function validateResult<T>(label: string, schema: z.ZodType<T>, raw: unknown): T {
+function validateResult<T>(
+  label: string,
+  schema: z.ZodType<T, z.ZodTypeDef, unknown>,
+  raw: unknown,
+): T {
   const parsed = schema.safeParse(raw);
   if (!parsed.success) {
     throw new PulseError("ERR_HOST_EXECUTION", `Invalid response payload for '${label}'`);
@@ -317,7 +383,7 @@ interface PremiereJsonToolSpec<TResult> {
   annotations: typeof READ_ANNOTATIONS | typeof MUTATE_ANNOTATIONS | typeof DESTRUCTIVE_ANNOTATIONS;
   inputSchema: z.ZodTypeAny;
   advertisedSchema?: z.ZodTypeAny;
-  resultSchema: z.ZodType<TResult>;
+  resultSchema: z.ZodType<TResult, z.ZodTypeDef, unknown>;
 }
 
 function registerPremiereJsonTool<TResult>(
@@ -359,14 +425,14 @@ function registerPremiereJsonTool<TResult>(
 }
 
 /**
- * Registers all 23 Premiere Pro MCP tools (16 Premiere Pro bridge tools + 7 local media/SFX tools).
+ * Registers all 30 Premiere Pro MCP tools (22 Premiere Pro bridge tools + 8 local media/SFX tools).
  */
 export function registerPremiereTools(
   server: McpServer,
   invoker: PremiereRpcInvoker,
   mediaServices: PremiereMediaServices,
 ): void {
-  // ── 16 Premiere Pro Bridge Tools ────────────────────────────────────────────
+  // ── 22 Premiere Pro Bridge Tools ────────────────────────────────────────────
 
   registerPremiereJsonTool(server, invoker, {
     name: "premiere_health_check",
@@ -576,7 +642,159 @@ export function registerPremiereTools(
     resultSchema: PremiereExportSequenceResultSchema,
   });
 
-  // ── 7 Local Media & SFX Engine Tools (no Premiere connection required) ─────
+  registerPremiereJsonTool(server, invoker, {
+    name: "premiere_list_installed_assets",
+    description:
+      "Discover installed Premiere Pro video/audio effects, transitions (via QE), and local .mogrt templates, LUTs, and .prfpset presets.",
+    method: PREMIERE_METHODS.LIST_INSTALLED_ASSETS,
+    annotations: READ_ANNOTATIONS,
+    inputSchema: PremiereListInstalledAssetsParamsSchema,
+    resultSchema: PremiereListInstalledAssetsResultSchema,
+  });
+
+  registerPremiereJsonTool(server, invoker, {
+    name: "premiere_get_live_context",
+    description:
+      "Read the live Premiere Pro co-editor context: active sequence summary, playhead time/timecode, currently selected video/audio clips, and undoStackIndex.",
+    method: PREMIERE_METHODS.GET_LIVE_CONTEXT,
+    annotations: READ_ANNOTATIONS,
+    inputSchema: PremiereGetLiveContextParamsSchema,
+    resultSchema: PremiereGetLiveContextResultSchema,
+  });
+
+  registerPremiereJsonTool(server, invoker, {
+    name: "premiere_inspect_clip_effects",
+    description:
+      "Inspect all applied components/effects and readable parameter values on a target clip in a Premiere Pro sequence.",
+    method: PREMIERE_METHODS.INSPECT_CLIP_EFFECTS,
+    annotations: READ_ANNOTATIONS,
+    inputSchema: PremiereInspectClipEffectsParamsSchema,
+    resultSchema: PremiereInspectClipEffectsResultSchema,
+  });
+
+  registerPremiereJsonTool(server, invoker, {
+    name: "premiere_place_mogrt",
+    description:
+      "Import a local .mogrt Motion Graphics Template onto a Premiere Pro sequence and update its Essential Graphics text and control parameters.",
+    method: PREMIERE_METHODS.PLACE_MOGRT,
+    annotations: MUTATE_ANNOTATIONS,
+    inputSchema: PremierePlaceMogrtParamsSchema,
+    resultSchema: PremierePlaceMogrtResultSchema,
+  });
+
+  registerPremiereJsonTool(server, invoker, {
+    name: "premiere_batch_execute",
+    description:
+      "Execute up to 50 ordered Premiere Pro timeline/effect steps in one ExtendScript round-trip with optional autoCheckpoint and stopOnError receipts (elevates to destructive tier if any step is destructive).",
+    method: PREMIERE_METHODS.BATCH_EXECUTE,
+    annotations: DESTRUCTIVE_ANNOTATIONS,
+    inputSchema: PremiereBatchExecuteParamsSchema,
+    resultSchema: PremiereBatchExecuteResultSchema,
+  });
+
+  server.registerTool(
+    "premiere_extract_project_style",
+    {
+      description:
+        "Extract deterministic editing style telemetry (resolution, shot pacing, cuts/min, markers, track counts, effect frequencies) from the live Premiere Pro sequence.",
+      inputSchema: PremiereExtractProjectStyleParamsSchema,
+      annotations: READ_ANNOTATIONS,
+    },
+    async (args: unknown) => {
+      try {
+        const parsed = PremiereExtractProjectStyleParamsSchema.safeParse(args ?? {});
+        if (!parsed.success) {
+          throw new PulseError(
+            "ERR_INVALID_PARAMS",
+            parsed.error.issues.map((i) => i.message).join("; ") || "Invalid tool arguments",
+          );
+        }
+        const { sequenceId, inspectClipEffects, maxInspectedClips } = parsed.data;
+
+        const rawProject = await invoker.invoke(
+          PREMIERE_METHODS.GET_PROJECT_STATE,
+          { maxItems: 200, includeBins: true },
+          { tier: "read", timeoutMs: READ_TIMEOUT_MS },
+        );
+        const projectState = validateResult(
+          PREMIERE_METHODS.GET_PROJECT_STATE,
+          PremiereGetProjectStateResultSchema,
+          rawProject,
+        );
+
+        const rawTimeline = await invoker.invoke(
+          PREMIERE_METHODS.GET_TIMELINE_STATE,
+          {
+            ...(sequenceId !== undefined ? { sequenceId } : {}),
+            includeMarkers: true,
+            includeEffects: true,
+          },
+          { tier: "read", timeoutMs: READ_TIMEOUT_MS },
+        );
+        const timelineState = validateResult(
+          PREMIERE_METHODS.GET_TIMELINE_STATE,
+          PremiereGetTimelineStateResultSchema,
+          rawTimeline,
+        );
+
+        const clipEffects: PremiereInspectClipEffectsResult[] = [];
+        if (inspectClipEffects) {
+          const allTargets: Array<{
+            mediaType: "video" | "audio";
+            trackIndex: number;
+            clipIndex: number;
+          }> = [];
+          for (const track of [...timelineState.videoTracks, ...timelineState.audioTracks]) {
+            for (const clip of track.clips) {
+              if (allTargets.length >= maxInspectedClips) {
+                break;
+              }
+              allTargets.push({
+                mediaType: track.mediaType,
+                trackIndex: track.index,
+                clipIndex: clip.clipIndex,
+              });
+            }
+            if (allTargets.length >= maxInspectedClips) {
+              break;
+            }
+          }
+
+          for (const target of allTargets) {
+            const rawInspect = await invoker.invoke(
+              PREMIERE_METHODS.INSPECT_CLIP_EFFECTS,
+              {
+                sequenceId: timelineState.sequence.sequenceId,
+                target,
+                includePropertyValues: true,
+              },
+              { tier: "read", timeoutMs: READ_TIMEOUT_MS },
+            );
+            clipEffects.push(
+              validateResult(
+                PREMIERE_METHODS.INSPECT_CLIP_EFFECTS,
+                PremiereInspectClipEffectsResultSchema,
+                rawInspect,
+              ),
+            );
+          }
+        }
+
+        const telemetry = extractPremiereProjectStyle({
+          projectState,
+          timelineState,
+          clipEffects,
+        });
+        return {
+          content: [{ type: "text", text: JSON.stringify(telemetry, null, 2) }],
+        };
+      } catch (err) {
+        return formatToolError(err);
+      }
+    },
+  );
+
+  // ── 8 Local Media & SFX Engine Tools (no Premiere connection required) ─────
 
   server.registerTool(
     "media_probe",
@@ -835,6 +1053,46 @@ export function registerPremiereTools(
         const validated = validateResult("media_transcribe", TranscriptResultSchema, raw);
         return {
           content: [{ type: "text", text: JSON.stringify(validated, null, 2) }],
+        };
+      } catch (err) {
+        return formatToolError(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    "media_extract_reference_breakdown",
+    {
+      description:
+        "Run deterministic local telemetry extraction (probe, scene cuts, BPM beat grid, and LUFS loudness) on a reference video/audio file without requiring Premiere Pro.",
+      inputSchema: MediaExtractReferenceBreakdownParamsSchema,
+      annotations: READ_ANNOTATIONS,
+    },
+    async (args: unknown) => {
+      try {
+        const parsed = MediaExtractReferenceBreakdownParamsSchema.safeParse(args ?? {});
+        if (!parsed.success) {
+          throw new PulseError(
+            "ERR_INVALID_PARAMS",
+            parsed.error.issues.map((i) => i.message).join("; ") || "Invalid tool arguments",
+          );
+        }
+        const data = parsed.data;
+        const breakdown = await extractReferenceBreakdown({
+          mediaPath: data.mediaPath,
+          mediaServices,
+          ...(data.sceneThreshold !== undefined ? { sceneThreshold: data.sceneThreshold } : {}),
+          ...(data.minSceneDurationSec !== undefined
+            ? { minSceneDurationSec: data.minSceneDurationSec }
+            : {}),
+          ...(data.bpmHint !== undefined ? { bpmHint: data.bpmHint } : {}),
+          ...(data.beatsPerBar !== undefined ? { beatsPerBar: data.beatsPerBar } : {}),
+          ...(data.blackLeadLookaheadSec !== undefined
+            ? { blackLeadLookaheadSec: data.blackLeadLookaheadSec }
+            : {}),
+        });
+        return {
+          content: [{ type: "text", text: JSON.stringify(breakdown, null, 2) }],
         };
       } catch (err) {
         return formatToolError(err);

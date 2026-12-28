@@ -165,7 +165,7 @@ export interface CreatePremiereMcpServerOptions {
 }
 
 /**
- * Creates an `McpServer` configured with all 23 Premiere Pro & local media/SFX tools.
+ * Creates an `McpServer` configured with all 30 Premiere Pro & local media/SFX tools.
  */
 export function createPremiereMcpServer(opts: CreatePremiereMcpServerOptions): McpServer {
   const server = new McpServer({

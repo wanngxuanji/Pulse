@@ -10,6 +10,9 @@ import {
   type HostAdapter,
   type HostCapabilities,
   type PermissionTier,
+  type PremiereAssetKind,
+  type PremiereInstalledAsset,
+  type PremiereListInstalledAssetsResult,
 } from "@pulse/protocol";
 import {
   DEFAULT_PORTS,
@@ -21,6 +24,38 @@ import { resolvePremiereMethodTier } from "./premiere-host-adapter.js";
 
 const APP_ID = "premiere" as const;
 const DEFAULT_MAX_ACTION_LOGS = 500;
+
+const PREMIERE_ASSET_CATEGORIES: Record<PremiereAssetKind, string> = {
+  video_effect: "Video Effects",
+  audio_effect: "Audio Effects",
+  video_transition: "Video Transitions",
+  audio_transition: "Audio Transitions",
+  mogrt: "Graphics Templates (.mogrt)",
+  lut: "Lumetri LUTs",
+  preset: "Presets (.prfpset · read-only)",
+};
+
+function projectAssetsToEffectInfo(assets: PremiereInstalledAsset[]): AeEffectInfo[] {
+  const seenKeys = new Map<string, number>();
+  return assets.map((asset) => {
+    const baseKey = asset.path
+      ? `${asset.kind}:${asset.path}:${asset.name}`
+      : `${asset.kind}:${asset.matchName ?? asset.name}`;
+    const count = (seenKeys.get(baseKey) ?? 0) + 1;
+    seenKeys.set(baseKey, count);
+    const matchName = count === 1 ? baseKey : `${baseKey}#${count}`;
+    const isThirdParty =
+      asset.source === "filesystem" && !(asset.path && /[\\/]Program Files[\\/]/i.test(asset.path));
+
+    return {
+      displayName: asset.name,
+      matchName,
+      category: PREMIERE_ASSET_CATEGORIES[asset.kind],
+      version: "",
+      isThirdParty,
+    };
+  });
+}
 
 export interface PremierePanelRuntimeOptions {
   adapter: HostAdapter;
@@ -488,17 +523,44 @@ export class PremierePanelRuntime {
   }
 
   /**
-   * Premiere Pro does not expose a reliable cross-version installed effect catalog RPC
-   * (`qe.project.getVideoEffectList()` frequently returns empty), so rescan resolves to an
-   * honest empty list without failing.
+   * Enumerates Premiere Pro QE effects/transitions plus local `.mogrt` templates, Lumetri LUTs,
+   * and read-only `.prfpset` presets and projects them onto `AeEffectInfo[]` for the Plugins tab.
    */
   async rescanEffects(): Promise<AeEffectInfo[]> {
-    this.updateSnapshot({
-      effects: [],
-      isScanningEffects: false,
-      lastError: null,
-    });
-    return [];
+    const epoch = this.lifecycleEpoch;
+    this.updateSnapshot({ isScanningEffects: true });
+
+    try {
+      const result = await this.runOnHost(() =>
+        this.adapter.execute<Record<string, never>, PremiereListInstalledAssetsResult>(
+          PREMIERE_METHODS.LIST_INSTALLED_ASSETS,
+          {},
+          {
+            requestId: `rescan-${this.now()}`,
+            clientId: "panel-ui",
+            tier: "read",
+          },
+        ),
+      );
+      const rawAssets = Array.isArray(result?.assets) ? result.assets : [];
+      const effects = projectAssetsToEffectInfo(rawAssets);
+      if (epoch === this.lifecycleEpoch) {
+        this.updateSnapshot({
+          effects,
+          isScanningEffects: false,
+          lastError: null,
+        });
+      }
+      return effects;
+    } catch (err) {
+      if (epoch === this.lifecycleEpoch) {
+        this.updateSnapshot({
+          isScanningEffects: false,
+          lastError: formatErrorMessage(err),
+        });
+      }
+      throw err;
+    }
   }
 
   resolveApproval(requestId: string, decision: ApprovalDecision): void {

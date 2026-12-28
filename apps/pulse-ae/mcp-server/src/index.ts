@@ -1,9 +1,9 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { PulseError, type PermissionTier } from "@pulse/protocol";
 import type { PulseAgentClient } from "@pulse/security";
-import { registerAeTools, type AeRpcInvoker } from "./tools.js";
+import { formatToolError, registerAeTools, resolveAeToolTier, type AeRpcInvoker } from "./tools.js";
 
-export type { AeRpcInvoker };
+export { formatToolError, resolveAeToolTier, type AeRpcInvoker };
 
 export interface CreatePulseAgentInvokerOptions {
   client: PulseAgentClient;
@@ -84,7 +84,7 @@ export interface CreateAeMcpServerOptions {
   version?: string;
 }
 
-/** Creates an `McpServer` configured with all 11 dedicated After Effects and vision tools. */
+/** Creates an `McpServer` configured with all 18 dedicated After Effects and vision tools. */
 export function createAeMcpServer(opts: CreateAeMcpServerOptions): McpServer {
   const server = new McpServer({
     name: opts.name ?? "pulse-ae-mcp",

@@ -719,6 +719,13 @@ function resolveMotionProperty(
   return null;
 }
 
+export function dbToPremiereLinearVolume(db: number): number {
+  if (!isFinite(db) || db <= -96) {
+    return 0;
+  }
+  return Math.max(0, Math.min(1, 0.17782794 * Math.pow(10, db / 20)));
+}
+
 function normalizeMotionValue(
   propKey: string,
   value: unknown,
@@ -733,6 +740,9 @@ function normalizeMotionValue(
     var x = Number(value[0]);
     var y = Number(value[1]);
     return [x / frameW, y / frameH];
+  }
+  if (propKey === "volumeDb") {
+    return dbToPremiereLinearVolume(Number(value));
   }
   return value;
 }

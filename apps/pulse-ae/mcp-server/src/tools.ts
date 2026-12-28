@@ -6,6 +6,8 @@ import {
   AeAddLayerResultSchema,
   AeApplyEffectParamsSchema,
   AeApplyEffectResultSchema,
+  AeBatchExecuteParamsSchema,
+  AeBatchExecuteResultSchema,
   AeCaptureFrameParamsSchema,
   AeCaptureFrameResultSchema,
   AeCompDetailResultSchema,
@@ -17,14 +19,26 @@ import {
   AeLayerPropertiesResultSchema,
   AeListEffectsParamsSchema,
   AeListEffectsResultSchema,
+  AeMaskAndMatteParamsSchema,
+  AeMaskAndMatteResultSchema,
+  AeModifyLayerParamsSchema,
+  AeModifyLayerResultSchema,
+  AePrecomposeParamsSchema,
+  AePrecomposeResultSchema,
   AeProjectStateSchema,
   AeSetPropertyParamsSchema,
   AeSetPropertyResultSchema,
+  AeStyleTextParamsSchema,
+  AeStyleTextResultSchema,
+  AeTextAnimateParamsSchema,
+  AeTextAnimateResultSchema,
   AeUndoLastResultSchema,
   PulseError,
+  type AeLayerPropertiesResult,
   type AeMethod,
   type PermissionTier,
 } from "@pulse/protocol";
+import { extractAeProjectStyle } from "@pulse/skill-manager";
 import { z } from "zod";
 
 export interface AeRpcInvoker {
@@ -47,6 +61,17 @@ const AeCaptureFrameMcpParamsSchema = AeCaptureFrameParamsSchema.omit({
   format: z.enum(["png"]).default("png"),
 });
 
+const AeExtractProjectStyleParamsSchema = z
+  .object({
+    compId: z.number().int().positive().optional(),
+    compName: z.string().min(1).optional(),
+    layerLimit: z.number().int().positive().max(200).default(100),
+    inspectLayerProperties: z.boolean().default(false),
+    maxInspectedLayers: z.number().int().min(1).max(25).default(10),
+    maxDepth: z.number().int().min(1).max(8).default(4),
+  })
+  .strict();
+
 function timeoutMsForTier(tier: PermissionTier): number {
   return tier === "read" ? READ_TIMEOUT_MS : MUTATION_TIMEOUT_MS;
 }
@@ -62,7 +87,90 @@ const MUTATE_ANNOTATIONS = {
   idempotentHint: false,
 } as const;
 
-function formatToolError(err: unknown): CallToolResult {
+const DESTRUCTIVE_ANNOTATIONS = {
+  readOnlyHint: false,
+  destructiveHint: true,
+  idempotentHint: false,
+} as const;
+
+function readOwnField(params: unknown, field: string): unknown {
+  if (
+    typeof params === "object" &&
+    params !== null &&
+    Object.prototype.hasOwnProperty.call(params, field)
+  ) {
+    return (params as Record<string, unknown>)[field];
+  }
+  return undefined;
+}
+
+const SAFE_MODIFY_LAYER_ACTIONS = new Set<unknown>(["update", "reorder", "duplicate"]);
+const SAFE_APPLY_EFFECT_ACTIONS = new Set<unknown>(["add", "set", "enable", "disable"]);
+
+const READ_METHODS = new Set<string>([
+  AE_METHODS.HEALTH_CHECK,
+  AE_METHODS.GET_PROJECT_STATE,
+  AE_METHODS.LIST_EFFECTS,
+  AE_METHODS.GET_COMP_DETAIL,
+  AE_METHODS.GET_LAYER_PROPERTIES,
+  AE_METHODS.CAPTURE_FRAME,
+]);
+
+/**
+ * Resolves the fail-closed permission tier for an After Effects RPC method and payload,
+ * matching `AeCepHostAdapter` / `resolveAeMethodTier` (including `$stepId` indirection).
+ */
+export function resolveAeToolTier(method: AeMethod, params?: unknown): PermissionTier {
+  if (method === AE_METHODS.MODIFY_LAYER) {
+    const rawAction = readOwnField(params, "action");
+    const rawDelete = readOwnField(params, "delete");
+    if (rawDelete !== undefined && rawDelete !== false) {
+      return "destructive";
+    }
+    if (rawAction !== undefined && !SAFE_MODIFY_LAYER_ACTIONS.has(rawAction)) {
+      return "destructive";
+    }
+    return "mutate";
+  }
+
+  if (method === AE_METHODS.APPLY_EFFECT) {
+    const rawAction = readOwnField(params, "action");
+    if (rawAction !== undefined && !SAFE_APPLY_EFFECT_ACTIONS.has(rawAction)) {
+      return "destructive";
+    }
+    return "mutate";
+  }
+
+  if (method === AE_METHODS.BATCH_EXECUTE) {
+    if (typeof params === "object" && params !== null && "steps" in params) {
+      const steps = (params as { steps?: unknown }).steps;
+      if (Array.isArray(steps)) {
+        for (const step of steps) {
+          if (typeof step !== "object" || step === null) {
+            continue;
+          }
+          const stepMethod = (step as { method?: unknown }).method;
+          const stepParams = (step as { params?: unknown }).params;
+          if (typeof stepMethod !== "string") {
+            continue;
+          }
+          // Fail closed on nested batch_execute without recursing
+          if (stepMethod === AE_METHODS.BATCH_EXECUTE) {
+            return "destructive";
+          }
+          if (resolveAeToolTier(stepMethod as AeMethod, stepParams) === "destructive") {
+            return "destructive";
+          }
+        }
+      }
+    }
+    return "mutate";
+  }
+
+  return READ_METHODS.has(method) ? "read" : "mutate";
+}
+
+export function formatToolError(err: unknown): CallToolResult {
   if (err instanceof PulseError) {
     let hint = "";
     switch (err.code) {
@@ -75,7 +183,8 @@ function formatToolError(err: unknown): CallToolResult {
           " Re-pair this MCP client in the Pulse panel (Window > Extensions > Pulse) to issue a new credential.";
         break;
       case "ERR_PERMISSION_DENIED":
-        hint = " The action was denied in the Pulse panel.";
+        hint =
+          " The action was denied in the Pulse panel or blocked by the active security policy.";
         break;
       case "ERR_APPROVAL_TIMEOUT":
         hint = " The approval prompt in the Pulse panel timed out before a decision was made.";
@@ -120,7 +229,7 @@ interface JsonToolSpec<TResult> {
   name: string;
   description: string;
   method: AeMethod;
-  tier: PermissionTier;
+  annotations: typeof READ_ANNOTATIONS | typeof MUTATE_ANNOTATIONS | typeof DESTRUCTIVE_ANNOTATIONS;
   inputSchema: z.ZodTypeAny;
   resultSchema: z.ZodType<TResult>;
 }
@@ -130,7 +239,6 @@ function registerJsonTool<TResult>(
   invoker: AeRpcInvoker,
   spec: JsonToolSpec<TResult>,
 ): void {
-  const annotations = spec.tier === "read" ? READ_ANNOTATIONS : MUTATE_ANNOTATIONS;
   // Unwrap ZodEffects so MCP SDK exposes full JSON Schema properties in tools/list,
   // while still validating against the full refined schema in the handler below.
   const advertisedSchema = unwrapEffectsSchema(spec.inputSchema);
@@ -139,7 +247,7 @@ function registerJsonTool<TResult>(
     {
       description: spec.description,
       inputSchema: advertisedSchema,
-      annotations,
+      annotations: spec.annotations,
     },
     async (args: unknown) => {
       try {
@@ -150,9 +258,10 @@ function registerJsonTool<TResult>(
             parsedParams.error.issues.map((i) => i.message).join("; ") || "Invalid tool arguments",
           );
         }
+        const tier = resolveAeToolTier(spec.method, parsedParams.data);
         const raw = await invoker.invoke<unknown, unknown>(spec.method, parsedParams.data, {
-          tier: spec.tier,
-          timeoutMs: timeoutMsForTier(spec.tier),
+          tier,
+          timeoutMs: timeoutMsForTier(tier),
         });
         const validated = validateResult(spec.method, spec.resultSchema, raw);
         return {
@@ -165,14 +274,14 @@ function registerJsonTool<TResult>(
   );
 }
 
-/** Registers all 11 dedicated After Effects MCP tools on the provided `McpServer`. */
+/** Registers all 18 dedicated After Effects MCP tools on the provided `McpServer`. */
 export function registerAeTools(server: McpServer, invoker: AeRpcInvoker): void {
   registerJsonTool(server, invoker, {
     name: "ae_health_check",
     description:
       "Check connectivity with Adobe After Effects and verify scripting write permissions and active project state.",
     method: AE_METHODS.HEALTH_CHECK,
-    tier: "read",
+    annotations: READ_ANNOTATIONS,
     inputSchema: EmptyParamsSchema,
     resultSchema: AeHealthCheckResultSchema,
   });
@@ -182,7 +291,7 @@ export function registerAeTools(server: McpServer, invoker: AeRpcInvoker): void 
     description:
       "Inspect the open After Effects project, including project name, path, active composition, and composition list.",
     method: AE_METHODS.GET_PROJECT_STATE,
-    tier: "read",
+    annotations: READ_ANNOTATIONS,
     inputSchema: EmptyParamsSchema,
     resultSchema: AeProjectStateSchema,
   });
@@ -192,7 +301,7 @@ export function registerAeTools(server: McpServer, invoker: AeRpcInvoker): void 
     description:
       "List installed After Effects effects (including third-party plugins) with optional built-in toggle and search filter.",
     method: AE_METHODS.LIST_EFFECTS,
-    tier: "read",
+    annotations: READ_ANNOTATIONS,
     inputSchema: AeListEffectsParamsSchema,
     resultSchema: AeListEffectsResultSchema,
   });
@@ -202,7 +311,7 @@ export function registerAeTools(server: McpServer, invoker: AeRpcInvoker): void 
     description:
       "Inspect a composition and paginate through its layer summaries (index, type, timing, parent, applied effects).",
     method: AE_METHODS.GET_COMP_DETAIL,
-    tier: "read",
+    annotations: READ_ANNOTATIONS,
     inputSchema: AeGetCompDetailParamsSchema,
     resultSchema: AeCompDetailResultSchema,
   });
@@ -212,7 +321,7 @@ export function registerAeTools(server: McpServer, invoker: AeRpcInvoker): void 
     description:
       "Read a layer's property tree (transform, effects, values, keyframe counts, and expressions) up to maxDepth.",
     method: AE_METHODS.GET_LAYER_PROPERTIES,
-    tier: "read",
+    annotations: READ_ANNOTATIONS,
     inputSchema: AeGetLayerPropertiesParamsSchema,
     resultSchema: AeLayerPropertiesResultSchema,
   });
@@ -221,7 +330,7 @@ export function registerAeTools(server: McpServer, invoker: AeRpcInvoker): void 
     "ae_capture_frame",
     {
       description:
-        "Render a composition frame from After Effects as PNG (PNG-only in M1) and return it as a native MCP image alongside frame metadata.",
+        "Render a composition frame (or multi-timestamp contact sheet via times/columns) from After Effects as PNG (PNG-only) and return it as a native MCP image alongside frame metadata.",
       inputSchema: AeCaptureFrameMcpParamsSchema,
       annotations: READ_ANNOTATIONS,
     },
@@ -252,6 +361,10 @@ export function registerAeTools(server: McpServer, invoker: AeRpcInvoker): void 
                 {
                   compName: result.compName,
                   time: result.time,
+                  ...(result.times !== undefined ? { times: result.times } : {}),
+                  ...(result.isContactSheet !== undefined
+                    ? { isContactSheet: result.isContactSheet }
+                    : {}),
                   width: result.width,
                   height: result.height,
                   mimeType: result.mimeType,
@@ -274,7 +387,7 @@ export function registerAeTools(server: McpServer, invoker: AeRpcInvoker): void 
     description:
       "Create a new composition in After Effects with dimensions, frame rate, and duration.",
     method: AE_METHODS.CREATE_COMP,
-    tier: "mutate",
+    annotations: MUTATE_ANNOTATIONS,
     inputSchema: AeCreateCompParamsSchema,
     resultSchema: AeCreateCompResultSchema,
   });
@@ -282,9 +395,9 @@ export function registerAeTools(server: McpServer, invoker: AeRpcInvoker): void 
   registerJsonTool(server, invoker, {
     name: "ae_add_layer",
     description:
-      "Add a solid, text, shape, null, or adjustment layer to the target or active composition.",
+      "Add a solid, text (with optional textStyle/boxSize), shape (with shapeSpec), null, adjustment, camera, light, precomp, or footage layer to a composition.",
     method: AE_METHODS.ADD_LAYER,
-    tier: "mutate",
+    annotations: MUTATE_ANNOTATIONS,
     inputSchema: AeAddLayerParamsSchema,
     resultSchema: AeAddLayerResultSchema,
   });
@@ -292,9 +405,9 @@ export function registerAeTools(server: McpServer, invoker: AeRpcInvoker): void 
   registerJsonTool(server, invoker, {
     name: "ae_apply_effect",
     description:
-      "Apply an effect to a layer by matchName or displayName (at least one must be provided).",
+      "Add, configure ('set'), enable, disable, or remove ('remove', destructive tier) an effect or .ffx animation preset on a layer.",
     method: AE_METHODS.APPLY_EFFECT,
-    tier: "mutate",
+    annotations: DESTRUCTIVE_ANNOTATIONS,
     inputSchema: AeApplyEffectParamsSchema,
     resultSchema: AeApplyEffectResultSchema,
   });
@@ -302,9 +415,9 @@ export function registerAeTools(server: McpServer, invoker: AeRpcInvoker): void 
   registerJsonTool(server, invoker, {
     name: "ae_set_property",
     description:
-      "Set a layer property value, keyframes (with optional easing), and/or expression by propertyPath.",
+      "Set a layer property value, keyframes (with easing or spring/bounce interpolation), and/or expression by propertyPath.",
     method: AE_METHODS.SET_PROPERTY,
-    tier: "mutate",
+    annotations: MUTATE_ANNOTATIONS,
     inputSchema: AeSetPropertyParamsSchema,
     resultSchema: AeSetPropertyResultSchema,
   });
@@ -313,8 +426,160 @@ export function registerAeTools(server: McpServer, invoker: AeRpcInvoker): void 
     name: "ae_undo_last",
     description: "Undo the most recent action in After Effects.",
     method: AE_METHODS.UNDO_LAST,
-    tier: "mutate",
+    annotations: MUTATE_ANNOTATIONS,
     inputSchema: EmptyParamsSchema,
     resultSchema: AeUndoLastResultSchema,
   });
+
+  registerJsonTool(server, invoker, {
+    name: "ae_modify_layer",
+    description:
+      "Update layer flags/timing/blendMode/parent/3D/motionBlur/comp motion blur, reorder, duplicate, or delete ('delete', destructive tier) a layer.",
+    method: AE_METHODS.MODIFY_LAYER,
+    annotations: DESTRUCTIVE_ANNOTATIONS,
+    inputSchema: AeModifyLayerParamsSchema,
+    resultSchema: AeModifyLayerResultSchema,
+  });
+
+  registerJsonTool(server, invoker, {
+    name: "ae_precompose",
+    description:
+      "Precompose one or more layers into a nested composition with optional moveAllAttributes.",
+    method: AE_METHODS.PRECOMPOSE,
+    annotations: MUTATE_ANNOTATIONS,
+    inputSchema: AePrecomposeParamsSchema,
+    resultSchema: AePrecomposeResultSchema,
+  });
+
+  registerJsonTool(server, invoker, {
+    name: "ae_style_text",
+    description:
+      "Style a text layer's typography (text, font, fontSize, fill/stroke, tracking, leading, justification, caps, faux bold/italic, baselineShift).",
+    method: AE_METHODS.STYLE_TEXT,
+    annotations: MUTATE_ANNOTATIONS,
+    inputSchema: AeStyleTextParamsSchema,
+    resultSchema: AeStyleTextResultSchema,
+  });
+
+  registerJsonTool(server, invoker, {
+    name: "ae_text_animate",
+    description:
+      "Add a kinetic text animator (fade_up, slide_in, scale_pop, tracking_reveal, character_offset, blur_in, or custom) with range/wiggly/expression selector and optional clip mask.",
+    method: AE_METHODS.TEXT_ANIMATE,
+    annotations: MUTATE_ANNOTATIONS,
+    inputSchema: AeTextAnimateParamsSchema,
+    resultSchema: AeTextAnimateResultSchema,
+  });
+
+  registerJsonTool(server, invoker, {
+    name: "ae_mask_and_matte",
+    description:
+      "Add a vector mask (rect, ellipse, polygon, bezier) and/or configure a track matte (alpha, luma, inverted, none) on a layer.",
+    method: AE_METHODS.MASK_AND_MATTE,
+    annotations: MUTATE_ANNOTATIONS,
+    inputSchema: AeMaskAndMatteParamsSchema,
+    resultSchema: AeMaskAndMatteResultSchema,
+  });
+
+  registerJsonTool(server, invoker, {
+    name: "ae_batch_execute",
+    description:
+      "Execute up to 50 ordered After Effects steps inside one atomic undo group with $stepId references and optional reviewMotion checks (fails closed to destructive tier if any step is destructive or uses dynamic action indirection).",
+    method: AE_METHODS.BATCH_EXECUTE,
+    annotations: DESTRUCTIVE_ANNOTATIONS,
+    inputSchema: AeBatchExecuteParamsSchema,
+    resultSchema: AeBatchExecuteResultSchema,
+  });
+
+  server.registerTool(
+    "ae_extract_project_style",
+    {
+      description:
+        "Extract deterministic motion-design telemetry (resolution, composition layer breakdown, expressions, keyframed properties, effect frequencies) from the live After Effects project.",
+      inputSchema: AeExtractProjectStyleParamsSchema,
+      annotations: READ_ANNOTATIONS,
+    },
+    async (args: unknown) => {
+      try {
+        const parsed = AeExtractProjectStyleParamsSchema.safeParse(args ?? {});
+        if (!parsed.success) {
+          throw new PulseError(
+            "ERR_INVALID_PARAMS",
+            parsed.error.issues.map((i) => i.message).join("; ") || "Invalid tool arguments",
+          );
+        }
+        const {
+          compId,
+          compName,
+          layerLimit,
+          inspectLayerProperties,
+          maxInspectedLayers,
+          maxDepth,
+        } = parsed.data;
+
+        const rawProject = await invoker.invoke(
+          AE_METHODS.GET_PROJECT_STATE,
+          {},
+          { tier: "read", timeoutMs: READ_TIMEOUT_MS },
+        );
+        const projectState = validateResult(
+          AE_METHODS.GET_PROJECT_STATE,
+          AeProjectStateSchema,
+          rawProject,
+        );
+
+        const rawCompDetail = await invoker.invoke(
+          AE_METHODS.GET_COMP_DETAIL,
+          {
+            ...(compId !== undefined ? { compId } : {}),
+            ...(compName !== undefined ? { compName } : {}),
+            offset: 0,
+            limit: layerLimit,
+          },
+          { tier: "read", timeoutMs: READ_TIMEOUT_MS },
+        );
+        const compDetail = validateResult(
+          AE_METHODS.GET_COMP_DETAIL,
+          AeCompDetailResultSchema,
+          rawCompDetail,
+        );
+
+        const layerProperties: AeLayerPropertiesResult[] = [];
+        if (inspectLayerProperties) {
+          const targetLayers = compDetail.layers.slice(0, maxInspectedLayers);
+          for (const layer of targetLayers) {
+            const rawProps = await invoker.invoke(
+              AE_METHODS.GET_LAYER_PROPERTIES,
+              {
+                compId: compDetail.comp.id,
+                layerIndex: layer.index,
+                maxDepth,
+                includeTransform: true,
+                includeEffects: true,
+              },
+              { tier: "read", timeoutMs: READ_TIMEOUT_MS },
+            );
+            layerProperties.push(
+              validateResult(
+                AE_METHODS.GET_LAYER_PROPERTIES,
+                AeLayerPropertiesResultSchema,
+                rawProps,
+              ),
+            );
+          }
+        }
+
+        const telemetry = extractAeProjectStyle({
+          projectState,
+          compDetail,
+          layerProperties,
+        });
+        return {
+          content: [{ type: "text", text: JSON.stringify(telemetry, null, 2) }],
+        };
+      } catch (err) {
+        return formatToolError(err);
+      }
+    },
+  );
 }

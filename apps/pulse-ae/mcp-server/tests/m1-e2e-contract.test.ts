@@ -4,7 +4,7 @@ import path from "node:path";
 import { deflateSync } from "node:zlib";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { AeCepHostAdapter, AePanelRuntime } from "@pulse/ae-cep-plugin";
+import { AeCepHostAdapter, AePanelRuntime, resolveAeMethodTier } from "@pulse/ae-cep-plugin";
 import {
   AE_METHODS,
   ActionLogEntrySchema,
@@ -13,7 +13,7 @@ import {
 } from "@pulse/protocol";
 import { MemorySecretStore, PulseAgentClient, redeemPairingBundle } from "@pulse/security";
 import { afterEach, describe, expect, it } from "vitest";
-import { createAeMcpServer, createPulseAgentInvoker } from "../src/index.js";
+import { createAeMcpServer, createPulseAgentInvoker, resolveAeToolTier } from "../src/index.js";
 
 const APP_ID = "after-effects" as const;
 const CLIENT_ID = "claude-code";
@@ -351,6 +351,99 @@ function createSimulatedAeHost(): SimulatedAeHost {
         });
       }
 
+      case AE_METHODS.STYLE_TEXT: {
+        const compName =
+          typeof params.compName === "string" ? params.compName : (activeComp?.name ?? "Main");
+        const layerIndex = typeof params.layerIndex === "number" ? params.layerIndex : 1;
+        const targetLayer = activeComp?.layers.find((l) => l.index === layerIndex);
+        const appliedProperties = Object.keys(params).filter(
+          (key) =>
+            !["compId", "compName", "layerIndex", "layerName"].includes(key) &&
+            params[key] !== undefined,
+        );
+        return JSON.stringify({
+          ok: true,
+          data: {
+            compName,
+            layerIndex,
+            layerName: targetLayer?.name ?? "Title",
+            appliedProperties,
+            ...(typeof params.font === "string" ? { font: params.font } : {}),
+            ...(typeof params.fontSize === "number" ? { fontSize: params.fontSize } : {}),
+          },
+        });
+      }
+
+      case AE_METHODS.MODIFY_LAYER: {
+        const compName =
+          typeof params.compName === "string" ? params.compName : (activeComp?.name ?? "Main");
+        const action = typeof params.action === "string" ? params.action : "update";
+        const layerIndex = typeof params.layerIndex === "number" ? params.layerIndex : 1;
+        if (action === "delete") {
+          return JSON.stringify({
+            ok: true,
+            data: {
+              compName,
+              action: "delete",
+              layer: null,
+              deletedLayerIndex: layerIndex,
+              updatedFields: [],
+            },
+          });
+        }
+        const targetLayer = activeComp?.layers.find((l) => l.index === layerIndex) ?? {
+          index: layerIndex,
+          name: "Layer",
+          layerType: "TextLayer",
+          enabled: true,
+          inPoint: 0,
+          outPoint: 6,
+          startTime: 0,
+          parentIndex: null,
+          effectMatchNames: [],
+        };
+        return JSON.stringify({
+          ok: true,
+          data: {
+            compName,
+            action,
+            layer: targetLayer,
+            updatedFields: ["motionBlur"],
+          },
+        });
+      }
+
+      case AE_METHODS.BATCH_EXECUTE: {
+        const undoGroupName =
+          typeof params.undoGroupName === "string" ? params.undoGroupName : "Pulse: batch";
+        const steps = Array.isArray(params.steps)
+          ? (params.steps as Array<{
+              id?: string;
+              method: string;
+              params?: Record<string, unknown>;
+            }>)
+          : [];
+        const receipts = steps.map((step, index) => ({
+          index,
+          ...(typeof step.id === "string" ? { id: step.id } : {}),
+          method: step.method,
+          ok: true,
+          result: { ok: true },
+        }));
+        return JSON.stringify({
+          ok: true,
+          data: {
+            ok: true,
+            undoGroupName,
+            totalSteps: steps.length,
+            completedSteps: steps.length,
+            failedStepIndex: null,
+            receipts,
+            reviewFindings: [],
+          },
+        });
+      }
+
       case AE_METHODS.CAPTURE_FRAME: {
         const outputPath = typeof params.outputPath === "string" ? params.outputPath : "";
         if (outputPath.length === 0) {
@@ -645,5 +738,252 @@ describe("M1 end-to-end contract suite", () => {
     expect(promptedAgain).toBe(false);
     expect(applyEffectCount()).toBe(2);
     expect(harness.runtime.getSnapshot().pendingApproval).toBeNull();
+  });
+
+  it("executes M3 ae_style_text, benign/destructive ae_batch_execute policy gates, and multi-timestamp contact-sheet capture over encrypted loopback", async () => {
+    const harness = await createE2eHarness();
+    await harness.pairClient(CLIENT_ID);
+
+    // Prepare composition and text layer
+    const createRes = await harness.mcpClient.callTool({
+      name: "ae_create_comp",
+      arguments: { name: "Pulse M3", width: 1920, height: 1080, frameRate: 30, duration: 5 },
+    });
+    expect(createRes.isError).toBeFalsy();
+
+    const addTextRes = await harness.mcpClient.callTool({
+      name: "ae_add_layer",
+      arguments: { compName: "Pulse M3", kind: "text", name: "Headline", text: "Motion Craft" },
+    });
+    expect(addTextRes.isError).toBeFalsy();
+
+    // 1. ae_style_text over encrypted WS
+    const styleRes = await harness.mcpClient.callTool({
+      name: "ae_style_text",
+      arguments: {
+        compName: "Pulse M3",
+        layerIndex: 1,
+        font: "Inter-Bold",
+        fontSize: 92,
+        fillColor: [1, 1, 1],
+        tracking: 40,
+        justification: "center",
+      },
+    });
+    expect(styleRes.isError).toBeFalsy();
+    const stylePayload = JSON.parse(getTextBlock(styleRes.content as ToolResultContent)) as {
+      compName: string;
+      layerName: string;
+      appliedProperties: string[];
+      font: string;
+      fontSize: number;
+    };
+    expect(stylePayload.compName).toBe("Pulse M3");
+    expect(stylePayload.layerName).toBe("Headline");
+    expect(stylePayload.font).toBe("Inter-Bold");
+    expect(stylePayload.fontSize).toBe(92);
+    expect(stylePayload.appliedProperties).toEqual(
+      expect.arrayContaining(["font", "fontSize", "fillColor", "tracking", "justification"]),
+    );
+
+    // 2. Benign ae_batch_execute executes in mutate tier
+    const benignBatchRes = await harness.mcpClient.callTool({
+      name: "ae_batch_execute",
+      arguments: {
+        undoGroupName: "Pulse: Style & Blur",
+        steps: [
+          {
+            id: "s1",
+            method: AE_METHODS.STYLE_TEXT,
+            params: { compName: "Pulse M3", layerIndex: 1, tracking: 60 },
+          },
+          {
+            id: "s2",
+            method: AE_METHODS.MODIFY_LAYER,
+            params: { compName: "Pulse M3", layerIndex: 1, action: "update", motionBlur: true },
+          },
+        ],
+      },
+    });
+    expect(benignBatchRes.isError).toBeFalsy();
+    const benignBatchPayload = JSON.parse(
+      getTextBlock(benignBatchRes.content as ToolResultContent),
+    ) as { ok: boolean; completedSteps: number; totalSteps: number };
+    expect(benignBatchPayload.ok).toBe(true);
+    expect(benignBatchPayload.completedSteps).toBe(2);
+    expect(benignBatchPayload.totalSteps).toBe(2);
+
+    const batchHostCallsBeforeBlocked = harness.host.executedCalls.filter(
+      (c) => c.method === AE_METHODS.BATCH_EXECUTE,
+    ).length;
+    expect(batchHostCallsBeforeBlocked).toBe(1);
+
+    // 3. Destructive ae_batch_execute blocked by default security policy (allowDestructive = false)
+    const policyBlockedRes = await harness.mcpClient.callTool({
+      name: "ae_batch_execute",
+      arguments: {
+        undoGroupName: "Pulse: Delete Layer Batch",
+        steps: [
+          {
+            method: AE_METHODS.MODIFY_LAYER,
+            params: { compName: "Pulse M3", layerIndex: 1, action: "delete" },
+          },
+        ],
+      },
+    });
+    expect(policyBlockedRes.isError).toBe(true);
+    expect(getTextBlock(policyBlockedRes.content as ToolResultContent)).toContain(
+      "ERR_PERMISSION_DENIED",
+    );
+    expect(
+      harness.host.executedCalls.filter((c) => c.method === AE_METHODS.BATCH_EXECUTE),
+    ).toHaveLength(1);
+
+    // 4. Confirm Mode + allowDestructive: $stepId indirection fails closed to destructive approval
+    harness.runtime.setConfirmMutations(true);
+    harness.runtime.setAllowDestructive(true);
+    const indirectApprovalPromise = waitForPendingApproval(harness.runtime);
+    const indirectBatchPromise = harness.mcpClient.callTool({
+      name: "ae_batch_execute",
+      arguments: {
+        undoGroupName: "Pulse: Indirect Action Batch",
+        steps: [
+          {
+            method: AE_METHODS.MODIFY_LAYER,
+            params: { compName: "Pulse M3", layerIndex: 1, action: "$s1.op" },
+          },
+        ],
+      },
+    });
+
+    const pendingIndirect = await indirectApprovalPromise;
+    expect(pendingIndirect.method).toBe(AE_METHODS.BATCH_EXECUTE);
+    expect(pendingIndirect.tier).toBe("destructive");
+    harness.runtime.resolveApproval(pendingIndirect.requestId, "reject");
+
+    const indirectBatchRes = await indirectBatchPromise;
+    expect(indirectBatchRes.isError).toBe(true);
+    expect(getTextBlock(indirectBatchRes.content as ToolResultContent)).toContain(
+      "ERR_PERMISSION_DENIED",
+    );
+    expect(
+      harness.host.executedCalls.filter((c) => c.method === AE_METHODS.BATCH_EXECUTE),
+    ).toHaveLength(1);
+
+    // 5. Multi-timestamp contact-sheet capture returns native MCP PNG image + contact-sheet metadata
+    const sheetRes = await harness.mcpClient.callTool({
+      name: "ae_capture_frame",
+      arguments: { compName: "Pulse M3", times: [0, 1, 2], columns: 3, scale: 0.5 },
+    });
+    expect(sheetRes.isError).toBeFalsy();
+
+    const sheetContent = sheetRes.content as ToolResultContent;
+    const sheetImage = sheetContent.find(
+      (c): c is { type: "image"; data: string; mimeType: string } => c.type === "image",
+    );
+    expect(sheetImage).toBeDefined();
+    expect(sheetImage?.mimeType).toBe("image/png");
+
+    const decodedSheet = Buffer.from(sheetImage?.data ?? "", "base64");
+    expect(decodedSheet.subarray(0, 8).equals(PNG_MAGIC)).toBe(true);
+    expect(decodedSheet.subarray(decodedSheet.byteLength - PNG_IEND_TRAILER.byteLength)).toEqual(
+      PNG_IEND_TRAILER,
+    );
+
+    const sheetMeta = JSON.parse(getTextBlock(sheetContent)) as {
+      compName: string;
+      time: number;
+      times: number[];
+      isContactSheet: boolean;
+      width: number;
+      height: number;
+      mimeType: string;
+      byteLength: number;
+    };
+    expect(sheetMeta.compName).toBe("Pulse M3");
+    expect(sheetMeta.time).toBe(0);
+    expect(sheetMeta.times).toEqual([0, 1, 2]);
+    expect(sheetMeta.isContactSheet).toBe(true);
+    expect(sheetMeta.mimeType).toBe("image/png");
+    expect(sheetMeta.width).toBeGreaterThan(3);
+    expect(sheetMeta.height).toBeGreaterThan(1);
+    expect(sheetMeta.byteLength).toBe(decodedSheet.byteLength);
+
+    // All temporary PNG files created for the 3 frames must be unlinked
+    expect(await fs.readdir(harness.frameTempDir)).toEqual([]);
+
+    // Verify action logs captured every encrypted RPC accurately
+    const logs = harness.runtime.getSnapshot().actionLogs;
+    expect(logs.map((l) => `${l.method}:${l.status}`)).toEqual([
+      `${AE_METHODS.CREATE_COMP}:success`,
+      `${AE_METHODS.ADD_LAYER}:success`,
+      `${AE_METHODS.STYLE_TEXT}:success`,
+      `${AE_METHODS.BATCH_EXECUTE}:success`,
+      `${AE_METHODS.BATCH_EXECUTE}:blocked`,
+      `${AE_METHODS.BATCH_EXECUTE}:blocked`,
+      `${AE_METHODS.CAPTURE_FRAME}:success`,
+    ]);
+    for (const log of logs) {
+      expect(ActionLogEntrySchema.safeParse(log).success).toBe(true);
+      expect(log.clientId).toBe(CLIENT_ID);
+    }
+  });
+
+  it("keeps resolveAeToolTier in 100% parity with AeCepHostAdapter resolveAeMethodTier", () => {
+    const matrix: Array<[string, unknown?]> = [
+      ...Object.values(AE_METHODS).map((method): [string, unknown?] => [method, undefined]),
+      [AE_METHODS.MODIFY_LAYER, { action: "update", delete: false }],
+      [AE_METHODS.MODIFY_LAYER, { action: "reorder" }],
+      [AE_METHODS.MODIFY_LAYER, { action: "duplicate" }],
+      [AE_METHODS.MODIFY_LAYER, { action: "delete" }],
+      [AE_METHODS.MODIFY_LAYER, { delete: true }],
+      [AE_METHODS.MODIFY_LAYER, { action: "$s1.op" }],
+      [AE_METHODS.MODIFY_LAYER, { delete: "$s1.flag" }],
+      [AE_METHODS.APPLY_EFFECT, { action: "add" }],
+      [AE_METHODS.APPLY_EFFECT, { action: "set" }],
+      [AE_METHODS.APPLY_EFFECT, { action: "enable" }],
+      [AE_METHODS.APPLY_EFFECT, { action: "disable" }],
+      [AE_METHODS.APPLY_EFFECT, { action: "remove" }],
+      [AE_METHODS.APPLY_EFFECT, { action: "$s1.op" }],
+      [
+        AE_METHODS.BATCH_EXECUTE,
+        {
+          steps: [
+            { method: AE_METHODS.MODIFY_LAYER, params: { layerIndex: "$s1.id", action: "update" } },
+          ],
+        },
+      ],
+      [
+        AE_METHODS.BATCH_EXECUTE,
+        {
+          steps: [{ method: AE_METHODS.MODIFY_LAYER, params: { action: "delete" } }],
+        },
+      ],
+      [
+        AE_METHODS.BATCH_EXECUTE,
+        {
+          steps: [{ method: AE_METHODS.MODIFY_LAYER, params: { action: "$s1.action" } }],
+        },
+      ],
+      [
+        AE_METHODS.BATCH_EXECUTE,
+        {
+          steps: [{ method: AE_METHODS.APPLY_EFFECT, params: { action: "$s1.op" } }],
+        },
+      ],
+      [
+        AE_METHODS.BATCH_EXECUTE,
+        {
+          steps: [{ method: AE_METHODS.BATCH_EXECUTE, params: { steps: [] } }],
+        },
+      ],
+    ];
+
+    for (const [method, params] of matrix) {
+      expect(
+        resolveAeToolTier(method as never, params),
+        `Tier mismatch for ${method} (${JSON.stringify(params)})`,
+      ).toBe(resolveAeMethodTier(method, params));
+    }
   });
 });

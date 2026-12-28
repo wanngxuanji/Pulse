@@ -32,8 +32,8 @@ import {
 
 describe("@pulse/protocol AE domain and approval schemas", () => {
   describe("AE_METHODS", () => {
-    it("exposes all 11 After Effects RPC method constants", () => {
-      expect(AE_METHODS).toEqual({
+    it("exposes all 11 M1 After Effects RPC method constants", () => {
+      expect(AE_METHODS).toMatchObject({
         HEALTH_CHECK: "ae.health_check",
         GET_PROJECT_STATE: "ae.get_project_state",
         LIST_EFFECTS: "ae.list_effects",

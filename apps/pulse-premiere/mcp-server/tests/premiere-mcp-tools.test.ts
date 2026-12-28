@@ -50,6 +50,12 @@ const EXPECTED_TOOL_NAMES = [
   "premiere_create_caption_track",
   "premiere_capture_frame",
   "premiere_export_sequence",
+  "premiere_list_installed_assets",
+  "premiere_get_live_context",
+  "premiere_inspect_clip_effects",
+  "premiere_place_mogrt",
+  "premiere_batch_execute",
+  "premiere_extract_project_style",
   "media_probe",
   "media_detect_silences",
   "media_detect_beats",
@@ -57,6 +63,7 @@ const EXPECTED_TOOL_NAMES = [
   "media_analyze_loudness",
   "media_search_sfx",
   "media_transcribe",
+  "media_extract_reference_breakdown",
 ] as const;
 
 type ToolResultContent = Array<
@@ -262,13 +269,13 @@ function getTextBlock(content: ToolResultContent): string {
 }
 
 describe("@pulse/premiere-mcp tools", () => {
-  it("registers all 23 exact tools with schemas and accurate MCP annotations", async () => {
+  it("registers all 30 exact tools with schemas and accurate MCP annotations", async () => {
     const { client } = await createHarness();
     const { tools } = await client.listTools();
 
     const names = tools.map((t) => t.name).sort();
     expect(names).toEqual([...EXPECTED_TOOL_NAMES].sort());
-    expect(tools).toHaveLength(23);
+    expect(tools).toHaveLength(30);
 
     const byName = new Map(tools.map((t) => [t.name, t]));
 
@@ -309,12 +316,17 @@ describe("@pulse/premiere-mcp tools", () => {
       "premiere_get_project_state",
       "premiere_get_timeline_state",
       "premiere_capture_frame",
+      "premiere_list_installed_assets",
+      "premiere_get_live_context",
+      "premiere_inspect_clip_effects",
+      "premiere_extract_project_style",
       "media_probe",
       "media_detect_silences",
       "media_detect_beats",
       "media_detect_scenes",
       "media_analyze_loudness",
       "media_transcribe",
+      "media_extract_reference_breakdown",
     ];
     for (const name of readOnlyNames) {
       expect(byName.get(name)?.annotations?.readOnlyHint, `${name} readOnlyHint`).toBe(true);
@@ -325,6 +337,7 @@ describe("@pulse/premiere-mcp tools", () => {
       "premiere_checkpoint_sequence",
       "premiere_manage_tracks",
       "premiere_edit_clips",
+      "premiere_batch_execute",
     ]) {
       expect(byName.get(name)?.annotations?.readOnlyHint, `${name} readOnlyHint`).toBe(false);
       expect(byName.get(name)?.annotations?.destructiveHint, `${name} destructiveHint`).toBe(true);
@@ -341,6 +354,7 @@ describe("@pulse/premiere-mcp tools", () => {
       "premiere_manage_markers",
       "premiere_create_caption_track",
       "premiere_export_sequence",
+      "premiere_place_mogrt",
       "media_search_sfx",
     ]) {
       expect(byName.get(name)?.annotations?.readOnlyHint, `${name} readOnlyHint`).toBe(false);
@@ -505,6 +519,202 @@ describe("@pulse/premiere-mcp tools", () => {
       { action: "add", timeSec: 1.5, name: "Beat 1", comments: "Cue" },
       { tier: "mutate", timeoutMs: 75_000 },
     );
+  });
+
+  it("executes M3 Premiere co-editor tools with accurate tiers (including batch destructive elevation)", async () => {
+    const { client, invokeMock } = await createHarness(async (method) => {
+      switch (method) {
+        case PREMIERE_METHODS.LIST_INSTALLED_ASSETS:
+          return {
+            assets: [
+              {
+                kind: "video_effect",
+                name: "Gaussian Blur",
+                matchName: "Gaussian Blur",
+                source: "qe",
+                readOnly: false,
+              },
+            ],
+            totalCount: 1,
+            warnings: [],
+          };
+        case PREMIERE_METHODS.GET_LIVE_CONTEXT:
+          return {
+            hasActiveSequence: true,
+            sequence: {
+              sequenceId: "seq-1",
+              name: "Main Edit",
+              width: 1920,
+              height: 1080,
+              frameRate: 30,
+              timebaseTicks: "8467200000",
+              durationSec: 10,
+              videoTrackCount: 1,
+              audioTrackCount: 1,
+            },
+            playheadSec: 2.5,
+            playheadTicks: "635040000000",
+            timecode: "00:00:02:15",
+            selectedVideoClips: [],
+            selectedAudioClips: [],
+            undoStackIndex: 4,
+          };
+        case PREMIERE_METHODS.INSPECT_CLIP_EFFECTS:
+          return {
+            sequenceId: "seq-1",
+            clipName: "ClipA.mp4",
+            mediaType: "video",
+            trackIndex: 0,
+            clipIndex: 0,
+            components: [
+              {
+                index: 0,
+                displayName: "Sharpen",
+                matchName: "AE.ADBE Sharpen",
+                properties: [{ displayName: "Amount", value: 25, isTimeVarying: false }],
+              },
+            ],
+            warnings: [],
+          };
+        case PREMIERE_METHODS.PLACE_MOGRT:
+          return {
+            sequenceId: "seq-1",
+            mogrtPath: "C:\\mogrts\\Title.mogrt",
+            videoTrackIndex: 1,
+            clipIndex: 0,
+            startSec: 2,
+            endSec: 7,
+            startTicks: "508032000000",
+            endTicks: "1778112000000",
+            updatedParams: ["Title"],
+            availableControls: ["Title"],
+            warnings: [],
+          };
+        case PREMIERE_METHODS.BATCH_EXECUTE:
+          return {
+            sequenceId: "seq-1",
+            ok: true,
+            checkpointSequenceId: null,
+            totalSteps: 1,
+            completedSteps: 1,
+            failedStepIndex: null,
+            receipts: [{ index: 0, method: PREMIERE_METHODS.MANAGE_MARKERS, ok: true }],
+            warnings: [],
+          };
+        default:
+          return {};
+      }
+    });
+
+    const listRes = await client.callTool({
+      name: "premiere_list_installed_assets",
+      arguments: { kinds: ["video_effect"] },
+    });
+    expect(listRes.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      PREMIERE_METHODS.LIST_INSTALLED_ASSETS,
+      { kinds: ["video_effect"], includeMogrtControls: true },
+      { tier: "read", timeoutMs: 30_000 },
+    );
+
+    const liveRes = await client.callTool({
+      name: "premiere_get_live_context",
+      arguments: {},
+    });
+    expect(liveRes.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      PREMIERE_METHODS.GET_LIVE_CONTEXT,
+      { includeEffects: true },
+      { tier: "read", timeoutMs: 30_000 },
+    );
+
+    const inspectRes = await client.callTool({
+      name: "premiere_inspect_clip_effects",
+      arguments: { target: { mediaType: "video", trackIndex: 0, clipIndex: 0 } },
+    });
+    expect(inspectRes.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      PREMIERE_METHODS.INSPECT_CLIP_EFFECTS,
+      { target: { mediaType: "video", trackIndex: 0, clipIndex: 0 }, includePropertyValues: true },
+      { tier: "read", timeoutMs: 30_000 },
+    );
+
+    const mogrtRes = await client.callTool({
+      name: "premiere_place_mogrt",
+      arguments: {
+        mogrtPath: "C:\\mogrts\\Title.mogrt",
+        timeSec: 2,
+        videoTrackOffset: 1,
+        textParams: { Title: "Hello" },
+      },
+    });
+    expect(mogrtRes.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      PREMIERE_METHODS.PLACE_MOGRT,
+      {
+        mogrtPath: "C:\\mogrts\\Title.mogrt",
+        timeSec: 2,
+        videoTrackOffset: 1,
+        audioTrackOffset: 0,
+        textParams: { Title: "Hello" },
+      },
+      { tier: "mutate", timeoutMs: 75_000 },
+    );
+
+    // Benign batch -> mutate
+    const benignBatch = await client.callTool({
+      name: "premiere_batch_execute",
+      arguments: {
+        steps: [
+          {
+            method: PREMIERE_METHODS.MANAGE_MARKERS,
+            params: { action: "add", timeSec: 1, name: "Cut" },
+          },
+        ],
+      },
+    });
+    expect(benignBatch.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      PREMIERE_METHODS.BATCH_EXECUTE,
+      expect.objectContaining({ autoCheckpoint: false, stopOnError: true }),
+      { tier: "mutate", timeoutMs: 75_000 },
+    );
+
+    // Destructive batch (edit_clips remove) -> destructive
+    const destructiveBatch = await client.callTool({
+      name: "premiere_batch_execute",
+      arguments: {
+        steps: [
+          {
+            method: PREMIERE_METHODS.EDIT_CLIPS,
+            params: {
+              action: "remove",
+              target: { mediaType: "video", trackIndex: 0, clipIndex: 0 },
+            },
+          },
+        ],
+      },
+    });
+    expect(destructiveBatch.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      PREMIERE_METHODS.BATCH_EXECUTE,
+      expect.objectContaining({ autoCheckpoint: false, stopOnError: true }),
+      { tier: "destructive", timeoutMs: 75_000 },
+    );
+
+    // Nested batch_execute rejected before invoking host
+    const callsBeforeNested = invokeMock.mock.calls.length;
+    const nestedBatch = await client.callTool({
+      name: "premiere_batch_execute",
+      arguments: {
+        steps: [{ method: PREMIERE_METHODS.BATCH_EXECUTE, params: {} }],
+      },
+    });
+    expect(nestedBatch.isError).toBe(true);
+    expect(getTextBlock(nestedBatch.content as ToolResultContent)).toContain(
+      "cannot nest 'premiere.batch_execute'",
+    );
+    expect(invokeMock).toHaveBeenCalledTimes(callsBeforeNested);
   });
 
   it("emits native MCP image block and concise JSON metadata for premiere_capture_frame", async () => {
@@ -1032,5 +1242,157 @@ describe("@pulse/premiere-mcp tools", () => {
         /\bprocess\.stdout\.write\s*\(/,
       );
     }
+  });
+
+  it("executes premiere_extract_project_style (read-only) and media_extract_reference_breakdown (local read-only)", async () => {
+    const { client, invokeMock, mediaServices } = await createHarness(async (method) => {
+      if (method === PREMIERE_METHODS.GET_PROJECT_STATE) {
+        return {
+          projectName: "Demo.prproj",
+          projectPath: "C:\\Projects\\Demo.prproj",
+          activeSequence: {
+            sequenceId: "seq-1",
+            name: "Main",
+            width: 1920,
+            height: 1080,
+            frameRate: 30,
+            timebaseTicks: "8467200000",
+            durationSec: 10,
+            videoTrackCount: 1,
+            audioTrackCount: 1,
+          },
+          sequences: [],
+          items: [],
+          totalItems: 0,
+        };
+      }
+      if (method === PREMIERE_METHODS.GET_TIMELINE_STATE) {
+        return {
+          sequence: {
+            sequenceId: "seq-1",
+            name: "Main",
+            width: 1920,
+            height: 1080,
+            frameRate: 30,
+            timebaseTicks: "8467200000",
+            durationSec: 10,
+            videoTrackCount: 1,
+            audioTrackCount: 1,
+          },
+          playheadSec: 0,
+          playheadTicks: "0",
+          videoTracks: [
+            {
+              index: 0,
+              mediaType: "video",
+              name: "V1",
+              muted: false,
+              locked: false,
+              clips: [
+                {
+                  clipIndex: 0,
+                  name: "A.mp4",
+                  startSec: 0,
+                  endSec: 4,
+                  startTicks: "0",
+                  endTicks: "1016064000000",
+                  inPointSec: 0,
+                  outPointSec: 4,
+                  disabled: false,
+                  effects: ["Lumetri Color"],
+                },
+                {
+                  clipIndex: 1,
+                  name: "B.mp4",
+                  startSec: 4,
+                  endSec: 10,
+                  startTicks: "1016064000000",
+                  endTicks: "2540160000000",
+                  inPointSec: 0,
+                  outPointSec: 6,
+                  disabled: false,
+                  effects: ["Lumetri Color"],
+                },
+              ],
+            },
+          ],
+          audioTracks: [],
+          markers: [],
+          undoStackIndex: 2,
+        };
+      }
+      if (method === PREMIERE_METHODS.INSPECT_CLIP_EFFECTS) {
+        return {
+          sequenceId: "seq-1",
+          clipName: "A.mp4",
+          mediaType: "video",
+          trackIndex: 0,
+          clipIndex: 0,
+          components: [
+            {
+              index: 0,
+              displayName: "Lumetri Color",
+              matchName: "AE.ADBE Lumetri",
+              properties: [],
+            },
+          ],
+          warnings: [],
+        };
+      }
+      return {};
+    });
+
+    const styleRes = await client.callTool({
+      name: "premiere_extract_project_style",
+      arguments: { sequenceId: "seq-1", inspectClipEffects: true, maxInspectedClips: 1 },
+    });
+    expect(styleRes.isError).toBeFalsy();
+    const styleJson = JSON.parse(getTextBlock(styleRes.content as ToolResultContent));
+    expect(styleJson).toMatchObject({
+      app: "premiere",
+      projectName: "Demo.prproj",
+      durationSec: 10,
+      pacing: { clipCount: 2, averageShotLengthSec: 5 },
+      effectFrequencies: [{ name: "Lumetri Color", matchName: "AE.ADBE Lumetri", count: 2 }],
+    });
+    expect(invokeMock).toHaveBeenCalledTimes(3);
+    expect(invokeMock).toHaveBeenNthCalledWith(
+      1,
+      PREMIERE_METHODS.GET_PROJECT_STATE,
+      expect.any(Object),
+      { tier: "read", timeoutMs: 30_000 },
+    );
+    expect(invokeMock).toHaveBeenNthCalledWith(
+      2,
+      PREMIERE_METHODS.GET_TIMELINE_STATE,
+      expect.objectContaining({ sequenceId: "seq-1" }),
+      { tier: "read", timeoutMs: 30_000 },
+    );
+    expect(invokeMock).toHaveBeenNthCalledWith(
+      3,
+      PREMIERE_METHODS.INSPECT_CLIP_EFFECTS,
+      expect.objectContaining({
+        sequenceId: "seq-1",
+        target: { mediaType: "video", trackIndex: 0, clipIndex: 0 },
+      }),
+      { tier: "read", timeoutMs: 30_000 },
+    );
+
+    const callsBeforeMedia = invokeMock.mock.calls.length;
+    const refRes = await client.callTool({
+      name: "media_extract_reference_breakdown",
+      arguments: { mediaPath: "C:\\Media\\interview.mp4" },
+    });
+    expect(refRes.isError).toBeFalsy();
+    const refJson = JSON.parse(getTextBlock(refRes.content as ToolResultContent));
+    expect(refJson).toMatchObject({
+      hasVideo: true,
+      hasAudio: true,
+      scenes: { cutCount: 1, shotCount: 2 },
+      rhythm: { bpm: 120 },
+      loudness: { integratedLufs: -15.8 },
+    });
+    expect(invokeMock).toHaveBeenCalledTimes(callsBeforeMedia);
+    expect(mediaServices.probe).toHaveBeenCalledWith("C:\\Media\\interview.mp4");
   });
 });

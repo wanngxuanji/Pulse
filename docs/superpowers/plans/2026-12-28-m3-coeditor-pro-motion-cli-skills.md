@@ -33,6 +33,7 @@
 ### Task 1: `@pulse/protocol` M3 Contracts (Premiere Discovery/MOGRT/Co-Editor, AE Pro Primitives, Skills & Learning)
 
 **Files:**
+
 - Modify: `packages/protocol/src/premiere.ts`
 - Modify: `packages/protocol/src/ae.ts`
 - Create: `packages/protocol/src/skills.ts`
@@ -40,6 +41,7 @@
 - Test: `packages/protocol/tests/m3-contracts.test.ts`
 
 **Interfaces:**
+
 - Consumes: existing `TICKS_RE`, `PremiereClipTargetSchema`, `PremiereTrackClipSummarySchema`, `AeCompSummarySchema`, `AeLayerSummarySchema`, `AeKeyframeEaseSchema`, `MediaProvenanceSchema` in `packages/protocol/src/`.
 - Produces:
   - In `packages/protocol/src/premiere.ts`:
@@ -55,6 +57,7 @@
 - [ ] **Step 1: Write failing protocol contract tests**
 
 Create `packages/protocol/tests/m3-contracts.test.ts` covering:
+
 - All 5 new `PREMIERE_METHODS` schemas: `PremiereListInstalledAssetsParamsSchema` / `ResultSchema` (including MOGRT editable controls and `.prfpset` read-only flag), `PremiereInspectClipEffectsParamsSchema`, `PremiereGetLiveContextResultSchema`, `PremierePlaceMogrtParamsSchema` (rejects non-`.mogrt` path), `PremiereBatchExecuteParamsSchema` (rejects empty `steps` or `> 50` steps, accepts nested tool calls).
 - Upgraded & new `AE_METHODS` schemas: `AeAddLayerParamsSchema` accepting `"camera"` + `boxSize` + backward-compatible M1 `"text"` payload; `AeSetPropertyParamsSchema` accepting numeric indices `[1, "ADBE Transform Group", "ADBE Position"]` and `interp: "spring"`; `AeApplyEffectParamsSchema` accepting `presetPath` (`.ffx`) and `action: "remove"`; `AeCaptureFrameParamsSchema` rejecting `times` length `> 9`; all 6 new AE Pro Motion schemas.
 - `packages/protocol/src/skills.ts` schemas: `SkillCatalogEntrySchema`, `ProjectStyleTelemetrySchema`, `ReferenceBreakdownTelemetrySchema`.
@@ -85,6 +88,7 @@ git commit -m "feat(protocol): add M3 Premiere discovery/co-editor, AE pro motio
 ### Task 2: Premiere Pro 2025 Asset Scanner (QE Effects/Transitions + Local `.mogrt` ZIP + LUTs + `.prfpset`) & Panel UI Plugins Tab
 
 **Files:**
+
 - Create: `apps/pulse-premiere/cep-plugin/src/asset-scanner.ts`
 - Modify: `apps/pulse-premiere/cep-plugin/host/src/effects.ts`
 - Modify: `apps/pulse-premiere/cep-plugin/host/src/entry.ts`
@@ -96,6 +100,7 @@ git commit -m "feat(protocol): add M3 Premiere discovery/co-editor, AE pro motio
 - Test: `apps/pulse-premiere/cep-plugin/tests/premiere-panel-runtime.test.ts`
 
 **Interfaces:**
+
 - Consumes: `PremiereListInstalledAssetsParamsSchema`, `PremiereListInstalledAssetsResultSchema`, `PremiereInstalledAsset`, `AeEffectInfo` from `@pulse/protocol`.
 - Produces:
   - `scanLocalPremiereAssets(options?: LocalAssetScanOptions): Promise<LocalAssetScanResult>` in `apps/pulse-premiere/cep-plugin/src/asset-scanner.ts` (scans `.mogrt` directories via pure-JS in-memory ZIP central-directory reader + bounded `zlib.inflateSync`, `.cube`/`.look` LUT directories, and `.prfpset` XML preset names).
@@ -106,6 +111,7 @@ git commit -m "feat(protocol): add M3 Premiere discovery/co-editor, AE pro motio
 - [ ] **Step 1: Write failing tests for pure-JS `.mogrt` ZIP scanner, LUT/preset scanner, and Panel `rescanEffects()`**
 
 Create `apps/pulse-premiere/cep-plugin/tests/asset-scanner.test.ts` testing:
+
 1. Valid synthetic `.mogrt` ZIP archive (store & deflate compressed `definition.json` with Vietnamese UTF-8 text control labels + slider/color controls) extracts template name and editable controls purely in-memory without writing extracted files.
 2. **Review Focus #1 (zip bomb / corrupt `.mogrt`):** oversized compressed entry exceeding 4 MiB inflate limit and truncated/corrupt ZIP file do NOT throw or crash the scan — they are skipped with a clear warning while valid `.mogrt` files in the same folder still return.
 3. LUT scanner discovers `.cube` and `.look` files recursively and ignores unrelated files.
@@ -141,6 +147,7 @@ git commit -m "feat(premiere): add QE effects/transitions, local .mogrt ZIP, LUT
 ### Task 3: Premiere Pro 2025 Co-Editor Tools (`get_live_context`, `inspect_clip_effects`, `place_mogrt`, `batch_execute`, `volumeDb`→Linear) & `@pulse/premiere-mcp`
 
 **Files:**
+
 - Modify: `apps/pulse-premiere/cep-plugin/host/src/introspect.ts`
 - Modify: `apps/pulse-premiere/cep-plugin/host/src/effects.ts`
 - Modify: `apps/pulse-premiere/cep-plugin/host/src/timeline.ts`
@@ -153,6 +160,7 @@ git commit -m "feat(premiere): add QE effects/transitions, local .mogrt ZIP, LUT
 - Test: `apps/pulse-premiere/mcp-server/tests/premiere-mcp.test.ts`
 
 **Interfaces:**
+
 - Consumes: Task 1 `PREMIERE_METHODS` + schemas; Task 2 `PremiereCepHostAdapter` asset listing.
 - Produces:
   - ES3 host handlers:
@@ -167,6 +175,7 @@ git commit -m "feat(premiere): add QE effects/transitions, local .mogrt ZIP, LUT
 - [ ] **Step 1: Write failing tests for `volumeDb`→linear conversion, `get_live_context`, `inspect_clip_effects`, `place_mogrt`, `batch_execute`, and MCP registration**
 
 Add tests in `apps/pulse-premiere/cep-plugin/tests/premiere-host-es3.test.ts` and `apps/pulse-premiere/mcp-server/tests/premiere-mcp.test.ts`:
+
 1. **Review Focus #4a (`volumeDb` conversion):** `set_clip_motion` with `volumeDb: 0` writes `~0.1778`, `volumeDb: -6` writes `~0.0891` (never negative!), `volumeDb: -96` writes `0`, and `volumeDb: +15` clamps cleanly to `<= 1.0`.
 2. **Review Focus #4b (batch destructive elevation & mid-batch failure):** `resolvePremiereMethodTier("premiere.batch_execute", { steps: [{ method: "premiere.edit_clips", params: { action: "remove", ... } }] })` returns `"destructive"`; benign batch returns `"mutate"`; mid-batch error returns structured `failedStepIndex` and stops remaining steps by default.
 3. `get_live_context` filters only selected clips across video/audio tracks and returns current playhead timecode.
@@ -200,6 +209,7 @@ git commit -m "feat(premiere): add live co-editor context, effect inspector, MOG
 ### Task 4: After Effects 2025 Pro Motion Primitives (4 Core Upgrades + 6 Pro Tools + Pure-JS Contact-Sheet Capture)
 
 **Files:**
+
 - Create: `apps/pulse-ae/cep-plugin/src/png-contact-sheet.ts`
 - Create: `apps/pulse-ae/cep-plugin/host/src/pro-motion.ts`
 - Create: `apps/pulse-ae/cep-plugin/host/src/batch.ts`
@@ -212,6 +222,7 @@ git commit -m "feat(premiere): add live co-editor context, effect inspector, MOG
 - Test: `apps/pulse-ae/cep-plugin/tests/host-es3.test.ts`
 
 **Interfaces:**
+
 - Consumes: Task 1 upgraded & new `AE_METHODS` schemas; `compositePngOverBackground` from `@pulse/media-engine`.
 - Produces:
   - `stitchPngContactSheet(frames: Array<{ png: Buffer; timeSec: number }>, options?: { columns?: number; maxTileWidth?: number }): Buffer` in `apps/pulse-ae/cep-plugin/src/png-contact-sheet.ts` (pure-JS PNG RGBA decode/nearest-or-box downsample/tile/encode via `node:zlib` with bounded `inflateSync` — zero native addons).
@@ -231,6 +242,7 @@ git commit -m "feat(premiere): add live co-editor context, effect inspector, MOG
 - [ ] **Step 1: Write failing tests for AE Pro Motion primitives, rollback/undo guarantees, and pure-JS contact-sheet PNG stitching**
 
 Create `apps/pulse-ae/cep-plugin/tests/pro-motion.test.ts` covering:
+
 1. **Review Focus #5a (`ae_apply_effect` rollback):** applying an effect with an invalid inline parameter calls `effect.remove()` and returns `ERR_HOST_EXECUTION` without leaving an orphaned effect on the layer.
 2. **Review Focus #5b (`ae_batch` undo-group integrity & `$step.id` validation):** unknown `$missing.layerIndex` fails before executing mutations; a mid-batch host error still calls `app.endUndoGroup()` inside `finally` and reports the failing step index.
 3. `ae_add_layer` resets `NEUTRAL_TEXT` before applying custom `textStyle` and creates `addBoxText` when `boxSize` is provided; creates `camera` and `precomp` layers.
@@ -265,17 +277,20 @@ git commit -m "feat(ae): add pro motion primitives, atomic batch execute, effect
 ### Task 5: `@pulse/ae-mcp` M3 Tool Registration & Encrypted E2E Contract Suite
 
 **Files:**
+
 - Modify: `apps/pulse-ae/mcp-server/src/server.ts`
 - Modify: `apps/pulse-ae/mcp-server/src/index.ts`
 - Test: `apps/pulse-ae/mcp-server/tests/ae-mcp.test.ts`
 
 **Interfaces:**
+
 - Consumes: Task 1 & Task 4 `AE_METHODS` (`MODIFY_LAYER`, `PRECOMPOSE`, `STYLE_TEXT`, `TEXT_ANIMATE`, `MASK_AND_MATTE`, `BATCH_EXECUTE`) and upgraded schemas.
 - Produces: `@pulse/ae-mcp` exposing 17 AE tools (`11` upgraded M1 tools + `6` new Pro Motion tools) with native MCP `image` content blocks for both single-frame and multi-timestamp contact-sheet `ae_capture_frame` calls.
 
 - [ ] **Step 1: Write failing tests in `apps/pulse-ae/mcp-server/tests/ae-mcp.test.ts`**
 
 Verify:
+
 - `listTools()` exposes all 17 AE tools (`ae_modify_layer`, `ae_precompose`, `ae_style_text`, `ae_text_animate`, `ae_mask_and_matte`, `ae_batch_execute`, plus existing 11).
 - Calling `ae_batch_execute` and `ae_style_text` over the real encrypted loopback `PulsePanelServer` ↔ `PulseAgentClient` succeeds end-to-end.
 - Calling `ae_capture_frame` with `times: [0, 1, 2]` returns an MCP `image` block (`image/png`) + metadata JSON.
@@ -304,6 +319,7 @@ git commit -m "feat(ae-mcp): expose M3 pro motion tools and contact-sheet vision
 ### Task 6: `@pulse/skill-manager`, 4 Pulse-Native Skills & Deterministic Learning Extractors
 
 **Files:**
+
 - Create: `packages/skill-manager/package.json`
 - Create: `packages/skill-manager/tsconfig.json`
 - Create: `packages/skill-manager/vitest.config.ts`
@@ -324,6 +340,7 @@ git commit -m "feat(ae-mcp): expose M3 pro motion tools and contact-sheet vision
 - Test: `apps/pulse-ae/mcp-server/tests/ae-mcp.test.ts`
 
 **Interfaces:**
+
 - Consumes: `@pulse/protocol` (`SkillTargetAgent`, `SkillInstallScope`, `SkillCatalogEntry`, `SkillInstallResult`, `ProjectStyleTelemetry`, `ReferenceBreakdownTelemetry`) and `@pulse/media-engine` (`MediaProber`, `detectScenes`, `detectBeats`, `analyzeLoudness`).
 - Produces:
   - `listAvailableSkills(skillsRoot: string): Promise<SkillCatalogEntry[]>` (parses YAML frontmatter from `<skillsRoot>/*/SKILL.md`, never reads `docs/reference-skills/`).
@@ -343,6 +360,7 @@ git commit -m "feat(ae-mcp): expose M3 pro motion tools and contact-sheet vision
 - [ ] **Step 1: Write failing tests for `@pulse/skill-manager` catalog, scope safety, and learning extractors**
 
 Create `packages/skill-manager/tests/skill-manager.test.ts`:
+
 1. `listAvailableSkills()` discovers all skills in `.agents/skills/` including the 4 `pulse-*` skills and contains ZERO entries from `docs/reference-skills/`.
 2. **Review Focus #2 (no global pollution):** `installSkills({ scope: "project", targets: ["claude", "antigravity", "codex"], projectRoot: tempProj, userHomeDir: fakeHome })` installs cleanly inside `tempProj` and verifies `fakeHome` remains completely untouched; passing `scope: "user"` without `allowUserScope: true` throws `PulseError("ERR_PERMISSION_DENIED")`; skill names containing `..` or path separators are rejected.
 3. `extractPremiereProjectStyle()` and `extractAeProjectStyle()` produce valid `ProjectStyleTelemetrySchema` JSON with accurate shot-length stats and effect histograms.
@@ -372,6 +390,7 @@ git commit -m "feat(skills): add @pulse/skill-manager, 4 Pulse-native skills, an
 ### Task 7: `tools/installer` (`@pulse/cli` — `pulse setup`, `pulse pair`, `pulse doctor`, `pulse skills`) & Safe MCP Auto-Config
 
 **Files:**
+
 - Create: `tools/installer/package.json`
 - Create: `tools/installer/tsconfig.json`
 - Create: `tools/installer/vitest.config.ts`
@@ -388,6 +407,7 @@ git commit -m "feat(skills): add @pulse/skill-manager, 4 Pulse-native skills, an
 - Create: `tools/installer/tests/cli-commands.test.ts`
 
 **Interfaces:**
+
 - Consumes: `@pulse/protocol`, `@pulse/security` (`decryptPairingBundle`, `WindowsDpapiSecretStore`, `PulseAgentClient`, `DEFAULT_PORTS`), `@pulse/skill-manager` (`listAvailableSkills`, `installSkills`).
 - Produces:
   - Executable CLI `pulse` (`tools/installer/dist/cli.js`):
@@ -405,6 +425,7 @@ git commit -m "feat(skills): add @pulse/skill-manager, 4 Pulse-native skills, an
 - [ ] **Step 1: Write failing tests for safe MCP JSON/TOML merging, `setup`, `pair`, `doctor`, and `skills` CLI commands**
 
 Create `tools/installer/tests/mcp-config.test.ts` and `tools/installer/tests/cli-commands.test.ts`:
+
 1. **Review Focus #3 (safe MCP config merge):**
    - Merging into an existing `.mcp.json` preserves unrelated MCP servers verbatim, creates `.mcp.json.bak`, updates only `pulse-premiere`/`pulse-ae`, and is idempotent on repeat runs.
    - Merging into an existing Codex `config.toml` preserves unrelated `[mcp_servers.*]` sections and top-level keys verbatim without duplicating `[mcp_servers.pulse-premiere]`.
@@ -439,11 +460,13 @@ git commit -m "feat(cli): add @pulse/cli with pulse setup, pair, doctor, skills,
 ### Task 8: Documentation, Master Roadmap Update & Full Monorepo Verification
 
 **Files:**
+
 - Create: `docs/guides/m3-cli-and-coeditor-guide.md`
 - Modify: `docs/superpowers/plans/2026-12-27-pulse-master-roadmap.md`
 - Modify: `README.md`
 
 **Interfaces:**
+
 - Consumes: All 10 workspace packages (`@pulse/protocol`, `@pulse/security`, `@pulse/media-engine`, `@pulse/panel-ui`, `@pulse/skill-manager`, `@pulse/ae-cep-plugin`, `@pulse/ae-mcp`, `@pulse/premiere-cep-plugin`, `@pulse/premiere-mcp`, `@pulse/cli`).
 - Produces: Updated user-facing Quick Start (`pulse setup` / `pulse doctor` / `pulse pair` / `pulse skills install`), Premiere Co-Editor & AE Pro Motion guide, and green monorepo verification across all 10 packages.
 
@@ -454,6 +477,7 @@ Document exact CLI commands, Premiere MOGRT/Effects/LUT scanning + live selectio
 - [ ] **Step 2: Run full monorepo verification gate**
 
 Run:
+
 ```powershell
 pnpm build
 pnpm typecheck
@@ -461,6 +485,7 @@ pnpm lint
 pnpm format:check
 pnpm test
 ```
+
 Expected: All 10 workspace packages build, typecheck, lint, format-check, and pass 100% of Vitest tests with zero errors.
 
 - [ ] **Step 3: Smoke-check `pulse doctor --json` locally**

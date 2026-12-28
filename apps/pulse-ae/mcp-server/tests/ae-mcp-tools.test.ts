@@ -7,7 +7,12 @@ import { AE_METHODS, PulseError, type PermissionTier } from "@pulse/protocol";
 import type { PulseAgentClient } from "@pulse/security";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseCliArgs } from "../src/cli.js";
-import { createAeMcpServer, createPulseAgentInvoker, type AeRpcInvoker } from "../src/index.js";
+import {
+  createAeMcpServer,
+  createPulseAgentInvoker,
+  resolveAeToolTier,
+  type AeRpcInvoker,
+} from "../src/index.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -25,6 +30,13 @@ const EXPECTED_TOOL_NAMES = [
   "ae_apply_effect",
   "ae_set_property",
   "ae_undo_last",
+  "ae_modify_layer",
+  "ae_precompose",
+  "ae_style_text",
+  "ae_text_animate",
+  "ae_mask_and_matte",
+  "ae_batch_execute",
+  "ae_extract_project_style",
 ] as const;
 
 type ToolResultContent = Array<
@@ -97,12 +109,13 @@ function getTextBlock(content: ToolResultContent): string {
 }
 
 describe("@pulse/ae-mcp tools", () => {
-  it("lists all 11 exact AE tools with descriptions and JSON schemas", async () => {
+  it("lists all 18 exact AE tools with descriptions and JSON schemas", async () => {
     const { client } = await createHarness();
     const { tools } = await client.listTools();
 
     const names = tools.map((t) => t.name).sort();
     expect(names).toEqual([...EXPECTED_TOOL_NAMES].sort());
+    expect(tools).toHaveLength(18);
 
     for (const tool of tools) {
       expect(typeof tool.description).toBe("string");
@@ -113,12 +126,16 @@ describe("@pulse/ae-mcp tools", () => {
 
     const applyEffect = tools.find((t) => t.name === "ae_apply_effect");
     expect(Object.keys(applyEffect?.inputSchema.properties ?? {}).sort()).toEqual([
+      "action",
       "compId",
       "compName",
       "displayName",
+      "effectIndex",
       "layerIndex",
       "layerName",
       "matchName",
+      "params",
+      "presetPath",
     ]);
 
     const setProperty = tools.find((t) => t.name === "ae_set_property");
@@ -126,15 +143,40 @@ describe("@pulse/ae-mcp tools", () => {
       "compId",
       "compName",
       "expression",
+      "interp",
       "keyframes",
       "layerIndex",
       "layerName",
       "propertyPath",
+      "springConfig",
       "value",
     ]);
 
+    const addLayer = tools.find((t) => t.name === "ae_add_layer");
+    expect(Object.keys(addLayer?.inputSchema.properties ?? {}).sort()).toEqual([
+      "anchorPoint",
+      "boxSize",
+      "color",
+      "compId",
+      "compName",
+      "duration",
+      "focalLength",
+      "footagePath",
+      "inPoint",
+      "kind",
+      "lightType",
+      "name",
+      "outPoint",
+      "position",
+      "shapeSpec",
+      "sourceCompId",
+      "text",
+      "textStyle",
+      "threeD",
+    ]);
+
     const captureFrame = tools.find((t) => t.name === "ae_capture_frame");
-    expect(captureFrame?.description).toContain("PNG-only in M1");
+    expect(captureFrame?.description).toContain("PNG");
     const captureProps = captureFrame?.inputSchema.properties as Record<
       string,
       { enum?: string[]; default?: unknown }
@@ -143,6 +185,70 @@ describe("@pulse/ae-mcp tools", () => {
     expect(captureProps.quality).toBeUndefined();
     expect(captureProps.format?.enum).toEqual(["png"]);
     expect(captureProps.format?.default).toBe("png");
+    expect(captureProps.times).toBeDefined();
+    expect(captureProps.columns).toBeDefined();
+
+    const modifyLayer = tools.find((t) => t.name === "ae_modify_layer");
+    expect(Object.keys(modifyLayer?.inputSchema.properties ?? {})).toEqual(
+      expect.arrayContaining(["action", "blendMode", "motionBlur", "threeD", "compMotionBlur"]),
+    );
+
+    const precompose = tools.find((t) => t.name === "ae_precompose");
+    expect(Object.keys(precompose?.inputSchema.properties ?? {}).sort()).toEqual([
+      "compId",
+      "compName",
+      "layerIndices",
+      "moveAllAttributes",
+      "name",
+    ]);
+
+    const styleText = tools.find((t) => t.name === "ae_style_text");
+    expect(Object.keys(styleText?.inputSchema.properties ?? {})).toEqual(
+      expect.arrayContaining([
+        "text",
+        "font",
+        "fontSize",
+        "fillColor",
+        "tracking",
+        "justification",
+      ]),
+    );
+
+    const textAnimate = tools.find((t) => t.name === "ae_text_animate");
+    expect(Object.keys(textAnimate?.inputSchema.properties ?? {})).toEqual(
+      expect.arrayContaining(["preset", "basedOn", "selectorMode", "clipToBoundsMask"]),
+    );
+
+    const maskAndMatte = tools.find((t) => t.name === "ae_mask_and_matte");
+    expect(Object.keys(maskAndMatte?.inputSchema.properties ?? {}).sort()).toEqual([
+      "compId",
+      "compName",
+      "layerIndex",
+      "layerName",
+      "mask",
+      "trackMatte",
+    ]);
+
+    const batchExecute = tools.find((t) => t.name === "ae_batch_execute");
+    expect(Object.keys(batchExecute?.inputSchema.properties ?? {}).sort()).toEqual([
+      "reviewCompId",
+      "reviewCompName",
+      "reviewMotion",
+      "steps",
+      "stopOnError",
+      "undoGroupName",
+    ]);
+
+    const extractStyle = tools.find((t) => t.name === "ae_extract_project_style");
+    expect(extractStyle?.annotations?.readOnlyHint).toBe(true);
+    expect(Object.keys(extractStyle?.inputSchema.properties ?? {}).sort()).toEqual([
+      "compId",
+      "compName",
+      "inspectLayerProperties",
+      "layerLimit",
+      "maxDepth",
+      "maxInspectedLayers",
+    ]);
   });
 
   it("dispatches ae_list_effects with tier read and returns parsed JSON text", async () => {
@@ -383,7 +489,7 @@ describe("@pulse/ae-mcp tools", () => {
     expect(r3.isError).toBeFalsy();
     expect(invokeMock).toHaveBeenLastCalledWith(
       AE_METHODS.APPLY_EFFECT,
-      { compName: "Intro", layerIndex: 1, matchName: "ADBE Glo2" },
+      { action: "add", compName: "Intro", layerIndex: 1, matchName: "ADBE Glo2" },
       { tier: "mutate", timeoutMs: 75_000 },
     );
 
@@ -471,6 +577,451 @@ describe("@pulse/ae-mcp tools", () => {
     expect(text).toContain("540");
   });
 
+  it("returns contact-sheet image block and metadata including isContactSheet and times for ae_capture_frame", async () => {
+    const fakeSheetBase64 = Buffer.from("fake-contact-sheet-png").toString("base64");
+    const sheetResult = {
+      mimeType: "image/png" as const,
+      base64: fakeSheetBase64,
+      width: 966,
+      height: 274,
+      time: 0,
+      times: [0, 1, 2],
+      isContactSheet: true,
+      compName: "Hero Motion",
+      byteLength: 22,
+    };
+
+    const { client, invokeMock } = await createHarness(async () => sheetResult);
+    const result = await client.callTool({
+      name: "ae_capture_frame",
+      arguments: { compName: "Hero Motion", times: [0, 1, 2], columns: 3, scale: 0.5 },
+    });
+
+    expect(result.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenCalledWith(
+      AE_METHODS.CAPTURE_FRAME,
+      {
+        compName: "Hero Motion",
+        times: [0, 1, 2],
+        columns: 3,
+        scale: 0.5,
+        format: "png",
+      },
+      { tier: "read", timeoutMs: 45_000 },
+    );
+
+    const content = result.content as ToolResultContent;
+    const imageBlock = content.find(
+      (c): c is { type: "image"; data: string; mimeType: string } => c.type === "image",
+    );
+    expect(imageBlock).toEqual({
+      type: "image",
+      data: fakeSheetBase64,
+      mimeType: "image/png",
+    });
+
+    const meta = JSON.parse(getTextBlock(content)) as Record<string, unknown>;
+    expect(meta).toEqual({
+      compName: "Hero Motion",
+      time: 0,
+      times: [0, 1, 2],
+      isContactSheet: true,
+      width: 966,
+      height: 274,
+      mimeType: "image/png",
+      byteLength: 22,
+    });
+  });
+
+  it("resolves fail-closed permission tiers matching AeCepHostAdapter (including $stepId indirection)", () => {
+    // Read methods
+    expect(resolveAeToolTier(AE_METHODS.HEALTH_CHECK)).toBe("read");
+    expect(resolveAeToolTier(AE_METHODS.GET_PROJECT_STATE)).toBe("read");
+    expect(resolveAeToolTier(AE_METHODS.LIST_EFFECTS)).toBe("read");
+    expect(resolveAeToolTier(AE_METHODS.GET_COMP_DETAIL)).toBe("read");
+    expect(resolveAeToolTier(AE_METHODS.GET_LAYER_PROPERTIES)).toBe("read");
+    expect(resolveAeToolTier(AE_METHODS.CAPTURE_FRAME)).toBe("read");
+
+    // Standard mutate methods
+    expect(resolveAeToolTier(AE_METHODS.CREATE_COMP)).toBe("mutate");
+    expect(resolveAeToolTier(AE_METHODS.ADD_LAYER)).toBe("mutate");
+    expect(resolveAeToolTier(AE_METHODS.SET_PROPERTY)).toBe("mutate");
+    expect(resolveAeToolTier(AE_METHODS.UNDO_LAST)).toBe("mutate");
+    expect(resolveAeToolTier(AE_METHODS.PRECOMPOSE)).toBe("mutate");
+    expect(resolveAeToolTier(AE_METHODS.STYLE_TEXT)).toBe("mutate");
+    expect(resolveAeToolTier(AE_METHODS.TEXT_ANIMATE)).toBe("mutate");
+    expect(resolveAeToolTier(AE_METHODS.MASK_AND_MATTE)).toBe("mutate");
+
+    // ae.modify_layer fail-closed rules
+    expect(resolveAeToolTier(AE_METHODS.MODIFY_LAYER, { layerIndex: 1 })).toBe("mutate");
+    expect(resolveAeToolTier(AE_METHODS.MODIFY_LAYER, { action: "update", delete: false })).toBe(
+      "mutate",
+    );
+    expect(resolveAeToolTier(AE_METHODS.MODIFY_LAYER, { action: "reorder" })).toBe("mutate");
+    expect(resolveAeToolTier(AE_METHODS.MODIFY_LAYER, { action: "duplicate" })).toBe("mutate");
+    expect(resolveAeToolTier(AE_METHODS.MODIFY_LAYER, { action: "delete" })).toBe("destructive");
+    expect(resolveAeToolTier(AE_METHODS.MODIFY_LAYER, { delete: true })).toBe("destructive");
+    expect(resolveAeToolTier(AE_METHODS.MODIFY_LAYER, { action: "$s1.action" })).toBe(
+      "destructive",
+    );
+    expect(resolveAeToolTier(AE_METHODS.MODIFY_LAYER, { delete: "$s1.flag" })).toBe("destructive");
+    expect(resolveAeToolTier(AE_METHODS.MODIFY_LAYER, { action: "purge" })).toBe("destructive");
+
+    // ae.apply_effect fail-closed rules
+    expect(resolveAeToolTier(AE_METHODS.APPLY_EFFECT, { matchName: "S_Glow" })).toBe("mutate");
+    expect(resolveAeToolTier(AE_METHODS.APPLY_EFFECT, { action: "add" })).toBe("mutate");
+    expect(resolveAeToolTier(AE_METHODS.APPLY_EFFECT, { action: "set" })).toBe("mutate");
+    expect(resolveAeToolTier(AE_METHODS.APPLY_EFFECT, { action: "enable" })).toBe("mutate");
+    expect(resolveAeToolTier(AE_METHODS.APPLY_EFFECT, { action: "disable" })).toBe("mutate");
+    expect(resolveAeToolTier(AE_METHODS.APPLY_EFFECT, { action: "remove" })).toBe("destructive");
+    expect(resolveAeToolTier(AE_METHODS.APPLY_EFFECT, { action: "$s1.op" })).toBe("destructive");
+    expect(resolveAeToolTier(AE_METHODS.APPLY_EFFECT, { action: "unknown" })).toBe("destructive");
+
+    // ae.batch_execute fail-closed rules (including $stepId indirection & nested batch)
+    expect(
+      resolveAeToolTier(AE_METHODS.BATCH_EXECUTE, {
+        steps: [
+          {
+            id: "s1",
+            method: AE_METHODS.ADD_LAYER,
+            params: { kind: "text", name: "Title", text: "Hi" },
+          },
+          {
+            method: AE_METHODS.MODIFY_LAYER,
+            params: { layerIndex: "$s1.layer.index", action: "update", motionBlur: true },
+          },
+        ],
+      }),
+    ).toBe("mutate");
+
+    expect(
+      resolveAeToolTier(AE_METHODS.BATCH_EXECUTE, {
+        steps: [{ method: AE_METHODS.MODIFY_LAYER, params: { layerIndex: 1, action: "delete" } }],
+      }),
+    ).toBe("destructive");
+
+    expect(
+      resolveAeToolTier(AE_METHODS.BATCH_EXECUTE, {
+        steps: [
+          { method: AE_METHODS.MODIFY_LAYER, params: { layerIndex: 1, action: "$s1.action" } },
+        ],
+      }),
+    ).toBe("destructive");
+
+    expect(
+      resolveAeToolTier(AE_METHODS.BATCH_EXECUTE, {
+        steps: [{ method: AE_METHODS.MODIFY_LAYER, params: { layerIndex: 1, delete: "$s1.flag" } }],
+      }),
+    ).toBe("destructive");
+
+    expect(
+      resolveAeToolTier(AE_METHODS.BATCH_EXECUTE, {
+        steps: [{ method: AE_METHODS.APPLY_EFFECT, params: { layerIndex: 1, action: "remove" } }],
+      }),
+    ).toBe("destructive");
+
+    expect(
+      resolveAeToolTier(AE_METHODS.BATCH_EXECUTE, {
+        steps: [
+          { method: AE_METHODS.APPLY_EFFECT, params: { layerIndex: 1, action: "$s1.effectOp" } },
+        ],
+      }),
+    ).toBe("destructive");
+
+    expect(
+      resolveAeToolTier(AE_METHODS.BATCH_EXECUTE, {
+        steps: [{ method: AE_METHODS.BATCH_EXECUTE, params: { steps: [] } }],
+      }),
+    ).toBe("destructive");
+
+    // Unknown method defaults conservatively to mutate
+    expect(resolveAeToolTier("ae.future_unknown" as never)).toBe("mutate");
+  });
+
+  it("dispatches all 6 M3 Pro Motion tools and destructive action tiers accurately", async () => {
+    const { client, invokeMock } = await createHarness(async (method, params) => {
+      switch (method) {
+        case AE_METHODS.MODIFY_LAYER: {
+          const action = (params as { action?: string }).action ?? "update";
+          if (action === "delete") {
+            return {
+              compName: "Intro",
+              action: "delete",
+              layer: null,
+              deletedLayerIndex: 2,
+              updatedFields: [],
+            };
+          }
+          return {
+            compName: "Intro",
+            action,
+            layer: {
+              index: 1,
+              name: "Title",
+              layerType: "TextLayer",
+              enabled: true,
+              inPoint: 0,
+              outPoint: 5,
+              startTime: 0,
+              parentIndex: null,
+              effectMatchNames: [],
+            },
+            updatedFields: ["motionBlur"],
+          };
+        }
+        case AE_METHODS.PRECOMPOSE:
+          return {
+            parentCompName: "Intro",
+            precomp: {
+              id: 3,
+              name: "Title Precomp",
+              width: 1920,
+              height: 1080,
+              frameRate: 30,
+              duration: 5,
+              numLayers: 2,
+            },
+            precompLayer: {
+              index: 1,
+              name: "Title Precomp",
+              layerType: "AVLayer",
+              enabled: true,
+              inPoint: 0,
+              outPoint: 5,
+              startTime: 0,
+              parentIndex: null,
+              effectMatchNames: [],
+            },
+            movedLayerCount: 2,
+          };
+        case AE_METHODS.STYLE_TEXT:
+          return {
+            compName: "Intro",
+            layerIndex: 1,
+            layerName: "Title",
+            appliedProperties: ["font", "fontSize", "fillColor"],
+            font: "Inter-Bold",
+            fontSize: 96,
+          };
+        case AE_METHODS.TEXT_ANIMATE:
+          return {
+            compName: "Intro",
+            layerIndex: 1,
+            layerName: "Title",
+            animatorName: "Fade Up",
+            preset: "fade_up",
+            basedOn: "words",
+            clipMaskAdded: true,
+          };
+        case AE_METHODS.MASK_AND_MATTE:
+          return {
+            compName: "Intro",
+            layerIndex: 1,
+            layerName: "Title",
+            maskIndex: 1,
+            maskName: "Reveal Mask",
+            trackMatteType: "alpha",
+            matteLayerIndex: 2,
+          };
+        case AE_METHODS.APPLY_EFFECT:
+          return {
+            compName: "Intro",
+            layerIndex: 1,
+            effectName: "Glow",
+            effectMatchName: "ADBE Glo2",
+            effectIndex: 1,
+            action: (params as { action?: string }).action,
+            removed: (params as { action?: string }).action === "remove",
+          };
+        case AE_METHODS.BATCH_EXECUTE:
+          return {
+            ok: true,
+            undoGroupName: "Pulse: M3 Batch",
+            totalSteps: 1,
+            completedSteps: 1,
+            failedStepIndex: null,
+            receipts: [{ index: 0, method: AE_METHODS.STYLE_TEXT, ok: true }],
+            reviewFindings: [],
+          };
+        default:
+          return {};
+      }
+    });
+
+    // ae_modify_layer (mutate)
+    const modUpdate = await client.callTool({
+      name: "ae_modify_layer",
+      arguments: { compName: "Intro", layerIndex: 1, motionBlur: true },
+    });
+    expect(modUpdate.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      AE_METHODS.MODIFY_LAYER,
+      { compName: "Intro", layerIndex: 1, action: "update", motionBlur: true },
+      { tier: "mutate", timeoutMs: 75_000 },
+    );
+
+    // ae_modify_layer (delete -> destructive)
+    const modDelete = await client.callTool({
+      name: "ae_modify_layer",
+      arguments: { compName: "Intro", layerIndex: 2, action: "delete" },
+    });
+    expect(modDelete.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      AE_METHODS.MODIFY_LAYER,
+      { compName: "Intro", layerIndex: 2, action: "delete" },
+      { tier: "destructive", timeoutMs: 75_000 },
+    );
+
+    // ae_apply_effect (remove -> destructive)
+    const fxRemove = await client.callTool({
+      name: "ae_apply_effect",
+      arguments: { compName: "Intro", layerIndex: 1, action: "remove", effectIndex: 1 },
+    });
+    expect(fxRemove.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      AE_METHODS.APPLY_EFFECT,
+      { compName: "Intro", layerIndex: 1, action: "remove", effectIndex: 1 },
+      { tier: "destructive", timeoutMs: 75_000 },
+    );
+
+    // ae_precompose
+    const precomp = await client.callTool({
+      name: "ae_precompose",
+      arguments: { compName: "Intro", layerIndices: [1, 2], name: "Title Precomp" },
+    });
+    expect(precomp.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      AE_METHODS.PRECOMPOSE,
+      {
+        compName: "Intro",
+        layerIndices: [1, 2],
+        name: "Title Precomp",
+        moveAllAttributes: true,
+      },
+      { tier: "mutate", timeoutMs: 75_000 },
+    );
+
+    // ae_style_text
+    const style = await client.callTool({
+      name: "ae_style_text",
+      arguments: {
+        compName: "Intro",
+        layerIndex: 1,
+        font: "Inter-Bold",
+        fontSize: 96,
+        fillColor: [1, 1, 1],
+      },
+    });
+    expect(style.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      AE_METHODS.STYLE_TEXT,
+      {
+        compName: "Intro",
+        layerIndex: 1,
+        font: "Inter-Bold",
+        fontSize: 96,
+        fillColor: [1, 1, 1],
+      },
+      { tier: "mutate", timeoutMs: 75_000 },
+    );
+
+    // ae_text_animate
+    const anim = await client.callTool({
+      name: "ae_text_animate",
+      arguments: {
+        compName: "Intro",
+        layerIndex: 1,
+        preset: "fade_up",
+        basedOn: "words",
+        clipToBoundsMask: true,
+      },
+    });
+    expect(anim.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      AE_METHODS.TEXT_ANIMATE,
+      {
+        compName: "Intro",
+        layerIndex: 1,
+        preset: "fade_up",
+        basedOn: "words",
+        selectorMode: "range",
+        startTime: 0,
+        duration: 0.6,
+        clipToBoundsMask: true,
+      },
+      { tier: "mutate", timeoutMs: 75_000 },
+    );
+
+    // ae_mask_and_matte
+    const mask = await client.callTool({
+      name: "ae_mask_and_matte",
+      arguments: {
+        compName: "Intro",
+        layerIndex: 1,
+        mask: {
+          name: "Reveal Mask",
+          shape: { type: "rect", left: 0, top: 0, width: 800, height: 200 },
+        },
+        trackMatte: { type: "alpha", matteLayerIndex: 2 },
+      },
+    });
+    expect(mask.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      AE_METHODS.MASK_AND_MATTE,
+      expect.objectContaining({
+        compName: "Intro",
+        layerIndex: 1,
+        trackMatte: { type: "alpha", matteLayerIndex: 2 },
+      }),
+      { tier: "mutate", timeoutMs: 75_000 },
+    );
+
+    // ae_batch_execute (benign -> mutate, 75s timeout)
+    const benignBatch = await client.callTool({
+      name: "ae_batch_execute",
+      arguments: {
+        undoGroupName: "Pulse: M3 Batch",
+        steps: [
+          {
+            id: "st1",
+            method: AE_METHODS.STYLE_TEXT,
+            params: { layerIndex: 1, fontSize: 96 },
+          },
+        ],
+      },
+    });
+    expect(benignBatch.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      AE_METHODS.BATCH_EXECUTE,
+      expect.objectContaining({
+        undoGroupName: "Pulse: M3 Batch",
+        stopOnError: true,
+        reviewMotion: false,
+      }),
+      { tier: "mutate", timeoutMs: 75_000 },
+    );
+
+    // ae_batch_execute ($stepId indirection on action -> destructive, 75s timeout)
+    const indirectBatch = await client.callTool({
+      name: "ae_batch_execute",
+      arguments: {
+        undoGroupName: "Pulse: M3 Batch",
+        steps: [
+          {
+            method: AE_METHODS.MODIFY_LAYER,
+            params: { layerIndex: 1, action: "$s1.op" },
+          },
+        ],
+      },
+    });
+    expect(indirectBatch.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      AE_METHODS.BATCH_EXECUTE,
+      expect.objectContaining({ undoGroupName: "Pulse: M3 Batch" }),
+      { tier: "destructive", timeoutMs: 75_000 },
+    );
+  });
+
   it("rejects refined mutate params without invoking the host", async () => {
     const { client, invokeMock } = await createHarness();
 
@@ -485,6 +1036,32 @@ describe("@pulse/ae-mcp tools", () => {
       arguments: { compName: "Intro", layerIndex: 1, propertyPath: ["Transform", "Opacity"] },
     });
     expect(badProp.isError).toBe(true);
+
+    const badStyle = await client.callTool({
+      name: "ae_style_text",
+      arguments: { compName: "Intro", layerIndex: 1 },
+    });
+    expect(badStyle.isError).toBe(true);
+
+    const badMask = await client.callTool({
+      name: "ae_mask_and_matte",
+      arguments: { compName: "Intro", layerIndex: 1 },
+    });
+    expect(badMask.isError).toBe(true);
+
+    const badReorder = await client.callTool({
+      name: "ae_modify_layer",
+      arguments: { compName: "Intro", layerIndex: 1, action: "reorder" },
+    });
+    expect(badReorder.isError).toBe(true);
+
+    const nestedBatch = await client.callTool({
+      name: "ae_batch_execute",
+      arguments: {
+        steps: [{ method: AE_METHODS.BATCH_EXECUTE, params: { steps: [] } }],
+      },
+    });
+    expect(nestedBatch.isError).toBe(true);
 
     expect(invokeMock).not.toHaveBeenCalled();
   });
@@ -715,5 +1292,115 @@ describe("@pulse/ae-mcp tools", () => {
         /\bprocess\.stdout\.write\s*\(/,
       );
     }
+  });
+
+  it("executes ae_extract_project_style (read-only) with optional layer property inspection", async () => {
+    const compSummary = {
+      id: 1,
+      name: "Main",
+      width: 1920,
+      height: 1080,
+      frameRate: 30,
+      duration: 6,
+      numLayers: 1,
+    };
+
+    const { client, invokeMock } = await createHarness(async (method) => {
+      if (method === AE_METHODS.GET_PROJECT_STATE) {
+        return {
+          projectName: "Motion.aep",
+          projectPath: "C:\\Projects\\Motion.aep",
+          numItems: 1,
+          activeComp: compSummary,
+          comps: [compSummary],
+        };
+      }
+      if (method === AE_METHODS.GET_COMP_DETAIL) {
+        return {
+          comp: compSummary,
+          layers: [
+            {
+              index: 1,
+              name: "Title",
+              layerType: "TextLayer",
+              enabled: true,
+              inPoint: 0,
+              outPoint: 6,
+              startTime: 0,
+              parentIndex: null,
+              effectMatchNames: ["ADBE Glo2"],
+            },
+          ],
+          totalLayers: 1,
+          nextOffset: null,
+        };
+      }
+      if (method === AE_METHODS.GET_LAYER_PROPERTIES) {
+        return {
+          compName: "Main",
+          layerIndex: 1,
+          layerName: "Title",
+          properties: [
+            {
+              name: "Opacity",
+              matchName: "ADBE Opacity",
+              propertyValueType: "OneD",
+              value: 100,
+              numKeys: 2,
+              expressionEnabled: true,
+              expression: "value",
+            },
+          ],
+        };
+      }
+      return {};
+    });
+
+    const res = await client.callTool({
+      name: "ae_extract_project_style",
+      arguments: { compName: "Main", inspectLayerProperties: true },
+    });
+    expect(res.isError).toBeFalsy();
+    const json = JSON.parse(getTextBlock(res.content as ToolResultContent));
+    expect(json).toMatchObject({
+      app: "ae",
+      projectName: "Motion.aep",
+      durationSec: 6,
+      composition: {
+        compCount: 1,
+        layerCount: 1,
+        layerTypes: { TextLayer: 1 },
+        expressionCount: 1,
+        keyframedPropertyCount: 1,
+      },
+    });
+    expect(invokeMock).toHaveBeenCalledTimes(3);
+    expect(invokeMock).toHaveBeenNthCalledWith(
+      1,
+      AE_METHODS.GET_PROJECT_STATE,
+      {},
+      {
+        tier: "read",
+        timeoutMs: 30_000,
+      },
+    );
+    expect(invokeMock).toHaveBeenNthCalledWith(
+      2,
+      AE_METHODS.GET_COMP_DETAIL,
+      { compName: "Main", offset: 0, limit: 100 },
+      { tier: "read", timeoutMs: 30_000 },
+    );
+    expect(invokeMock).toHaveBeenNthCalledWith(
+      3,
+      AE_METHODS.GET_LAYER_PROPERTIES,
+      {
+        compId: 1,
+        layerIndex: 1,
+        maxDepth: 4,
+        includeTransform: true,
+        includeEffects: true,
+      },
+      { tier: "read", timeoutMs: 30_000 },
+    );
   });
 });

@@ -4,6 +4,7 @@ import {
   parseTimebaseTicks,
   readTimeSeconds,
   readTimeTicks,
+  secondsToTimecode,
   ticksToSeconds,
   timebaseToFrameRate,
   tryEnableQe,
@@ -539,6 +540,137 @@ export function handleGetTimelineState(params: Record<string, unknown>): Record<
     videoTracks: videoTracks,
     audioTracks: audioTracks,
     markers: includeMarkers ? readSequenceMarkers(seq) : [],
+    undoStackIndex: readUndoStackIndex(),
+  };
+}
+
+function summarizeSelectedClip(
+  clip: PremiereTrackItem,
+  mediaType: string,
+  trackIndex: number,
+  clipIndex: number,
+  includeEffects: boolean,
+): Record<string, unknown> {
+  var nodeId: string | null = null;
+  var mediaPath: string | null = null;
+  if (clip.projectItem) {
+    try {
+      if (typeof clip.projectItem.nodeId === "string" && clip.projectItem.nodeId.length > 0) {
+        nodeId = clip.projectItem.nodeId;
+      }
+    } catch (err) {
+      void err;
+    }
+    if (typeof clip.projectItem.getMediaPath === "function") {
+      try {
+        var mp = clip.projectItem.getMediaPath();
+        if (typeof mp === "string" && mp.length > 0) {
+          mediaPath = mp;
+        }
+      } catch (err2) {
+        void err2;
+      }
+    }
+  }
+
+  var effects: string[] = [];
+  if (includeEffects && clip.components && typeof clip.components.numItems === "number") {
+    for (var i = 0; i < clip.components.numItems; i += 1) {
+      var comp = clip.components[i];
+      if (comp && typeof comp.displayName === "string" && comp.displayName.length > 0) {
+        effects.push(comp.displayName);
+      }
+    }
+  }
+
+  return {
+    mediaType: mediaType,
+    trackIndex: trackIndex,
+    clipIndex: clipIndex,
+    name: String(clip.name || ""),
+    nodeId: nodeId,
+    mediaPath: mediaPath,
+    startSec: readTimeSeconds(clip.start),
+    endSec: readTimeSeconds(clip.end),
+    startTicks: readTimeTicks(clip.start),
+    endTicks: readTimeTicks(clip.end),
+    disabled: Boolean(clip.disabled),
+    effects: effects,
+  };
+}
+
+function collectSelectedClips(
+  tracks: PremiereTrackCollection | null | undefined,
+  mediaType: string,
+  includeEffects: boolean,
+): Array<Record<string, unknown>> {
+  var out: Array<Record<string, unknown>> = [];
+  if (!tracks || typeof tracks.numTracks !== "number") {
+    return out;
+  }
+  for (var t = 0; t < tracks.numTracks; t += 1) {
+    var track = tracks[t];
+    if (!track || !track.clips || typeof track.clips.numItems !== "number") {
+      continue;
+    }
+    for (var c = 0; c < track.clips.numItems; c += 1) {
+      var clip = track.clips[c];
+      if (!clip) {
+        continue;
+      }
+      var selected = false;
+      if (typeof clip.isSelected === "function") {
+        try {
+          selected = Boolean(clip.isSelected());
+        } catch (selErr) {
+          void selErr;
+        }
+      }
+      if (selected) {
+        out.push(summarizeSelectedClip(clip, mediaType, t, c, includeEffects));
+      }
+    }
+  }
+  return out;
+}
+
+export function handleGetLiveContext(params: Record<string, unknown>): Record<string, unknown> {
+  var project = requireProject();
+  var includeEffects = params.includeEffects !== false;
+  var seq: PremiereSequence | null = null;
+
+  if (typeof params.sequenceId === "string" && params.sequenceId.length > 0) {
+    seq = resolveSequence(params.sequenceId);
+  } else if (project.activeSequence) {
+    seq = project.activeSequence;
+  }
+
+  if (!seq) {
+    return {
+      hasActiveSequence: false,
+      sequence: null,
+      playheadSec: 0,
+      playheadTicks: "0",
+      timecode: "00:00:00:00",
+      selectedVideoClips: [],
+      selectedAudioClips: [],
+      undoStackIndex: readUndoStackIndex(),
+    };
+  }
+
+  var playhead = typeof seq.getPlayerPosition === "function" ? seq.getPlayerPosition() : null;
+  var playheadSec = readTimeSeconds(playhead);
+  var playheadTicks = readTimeTicks(playhead);
+  var timecode = secondsToTimecode(playheadSec, seq.timebase);
+
+  return {
+    hasActiveSequence: true,
+    sequence: summarizeSequence(seq),
+    playheadSec: playheadSec,
+    playheadTicks: playheadTicks,
+    timecode: timecode,
+    selectedVideoClips: collectSelectedClips(seq.videoTracks, "video", includeEffects),
+    selectedAudioClips: collectSelectedClips(seq.audioTracks, "audio", includeEffects),
     undoStackIndex: readUndoStackIndex(),
   };
 }

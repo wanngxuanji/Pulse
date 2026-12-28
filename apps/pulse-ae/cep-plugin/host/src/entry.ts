@@ -1,4 +1,5 @@
 /* eslint-disable no-var */
+import { handleBatchExecute } from "./batch";
 import {
   handleGetCompDetail,
   handleGetLayerProperties,
@@ -16,6 +17,13 @@ import {
   handleSetProperty,
   handleUndoLast,
 } from "./mutate";
+import {
+  handleMaskAndMatte,
+  handleModifyLayer,
+  handlePrecompose,
+  handleStyleText,
+  handleTextAnimate,
+} from "./pro-motion";
 import { handleCaptureFrame } from "./vision";
 
 function isKnownErrorCode(code: string): boolean {
@@ -89,6 +97,24 @@ function dispatch(jsonPayload: string): string {
         break;
       case "ae.capture_frame":
         data = handleCaptureFrame(params);
+        break;
+      case "ae.modify_layer":
+        data = handleModifyLayer(params);
+        break;
+      case "ae.precompose":
+        data = handlePrecompose(params);
+        break;
+      case "ae.style_text":
+        data = handleStyleText(params);
+        break;
+      case "ae.text_animate":
+        data = handleTextAnimate(params);
+        break;
+      case "ae.mask_and_matte":
+        data = handleMaskAndMatte(params);
+        break;
+      case "ae.batch_execute":
+        data = handleBatchExecute(params);
         break;
       default:
         throw makeHostError("ERR_INVALID_PARAMS", "Unknown After Effects method: " + method);

@@ -9,3 +9,8 @@ export {
   type AePanelRuntimeOptions,
   type AePanelRuntimeSnapshot,
 } from "./panel-runtime.js";
+export {
+  stitchPngContactSheet,
+  type ContactSheetFrameInput,
+  type StitchPngContactSheetOptions,
+} from "./png-contact-sheet.js";

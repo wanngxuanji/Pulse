@@ -10,6 +10,8 @@ interface PremiereFile {
 
 interface PremiereComponentParam {
   displayName: string;
+  matchName?: string;
+  isColor?: boolean | (() => boolean);
   getValue(): unknown;
   setValue(value: unknown, updateUI?: boolean): boolean | void;
   isTimeVarying?(): boolean;
@@ -64,6 +66,8 @@ interface PremiereTrackItem {
   disabled?: boolean;
   projectItem?: PremiereProjectItem | null;
   components?: PremiereComponentCollection;
+  isSelected?(): boolean;
+  getMGTComponent?(): PremiereComponent | null | undefined;
   remove(inRipple?: boolean, inAlignToVideo?: boolean): boolean | void;
 }
 
@@ -140,6 +144,12 @@ interface PremiereSequence {
     startTimeInSeconds: number,
     captionFormat?: number,
   ): boolean;
+  importMGT?(
+    path: string,
+    timeInTicks: string,
+    videoTrackOffset: number,
+    audioTrackOffset: number,
+  ): PremiereTrackItem | null | undefined;
 }
 
 interface PremiereSequenceCollection {
@@ -239,12 +249,12 @@ interface PremiereQeProject {
   undo?(): boolean | void;
   getVideoEffectByName?(name: string): PremiereQeEffect | null | undefined;
   getAudioEffectByName?(name: string): PremiereQeEffect | null | undefined;
-  getVideoEffectList?(): string[];
-  getAudioEffectList?(): string[];
+  getVideoEffectList?(): string[] | null | undefined;
+  getAudioEffectList?(): string[] | null | undefined;
   getVideoTransitionByName?(name: string): PremiereQeTransition | null | undefined;
   getAudioTransitionByName?(name: string): PremiereQeTransition | null | undefined;
-  getVideoTransitionList?(): string[];
-  getAudioTransitionList?(): string[];
+  getVideoTransitionList?(): string[] | null | undefined;
+  getAudioTransitionList?(): string[] | null | undefined;
 }
 
 interface PremiereQeNamespace {

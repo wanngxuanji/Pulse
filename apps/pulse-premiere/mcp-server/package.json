@@ -24,6 +24,7 @@
     "@pulse/media-engine": "workspace:*",
     "@pulse/protocol": "workspace:*",
     "@pulse/security": "workspace:*",
+    "@pulse/skill-manager": "workspace:*",
     "zod": "^3.25.0"
   },
   "devDependencies": {

@@ -113,6 +113,8 @@ const pluginRoot = path.resolve(__dirname, "..");
 const hostBuildScript = path.join(pluginRoot, "host", "build-host.mjs");
 const hostBundlePath = path.join(pluginRoot, "dist", "cep", "host", "pulse-ae-host.jsx");
 const mutateSourcePath = path.join(pluginRoot, "host", "src", "mutate.ts");
+const proMotionSourcePath = path.join(pluginRoot, "host", "src", "pro-motion.ts");
+const batchSourcePath = path.join(pluginRoot, "host", "src", "batch.ts");
 const visionSourcePath = path.join(pluginRoot, "host", "src", "vision.ts");
 
 const defaultCtx: ExecutionContext = {
@@ -224,6 +226,9 @@ describe("ExtendScript ES3 host bundle", () => {
     expect(stripped).not.toMatch(/\bSymbol\b/);
     expect(stripped).not.toMatch(/\bPromise\b/);
     expect(stripped).not.toMatch(/\bObject\.defineProperty\b/);
+    expect(stripped).not.toMatch(/\bObject\.keys\b/);
+    expect(stripped).not.toMatch(/\bJSON\b/);
+    expect(stripped).not.toMatch(/\.(map|forEach|filter|reduce|some|every|trim)\s*\(/);
 
     // Verify the bundle evaluates and dispatches in an isolated ES3-like context with mocked AE globals
     const context: Record<string, unknown> = {
@@ -344,6 +349,34 @@ describe("ExtendScript ES3 host bundle", () => {
     const undoFn = fns.find((fn) => fn.name === "handleUndoLast");
     expect(undoFn).toBeDefined();
     expect(undoFn?.body).toContain("app.executeCommand(16)");
+
+    const proMotionSrc = await fs.readFile(proMotionSourcePath, "utf8");
+    const proMotionFns = extractExportedFunctions(proMotionSrc).filter((fn) =>
+      fn.name.startsWith("handle"),
+    );
+    expect(proMotionFns.map((fn) => fn.name)).toEqual(
+      expect.arrayContaining([
+        "handleModifyLayer",
+        "handlePrecompose",
+        "handleStyleText",
+        "handleTextAnimate",
+        "handleMaskAndMatte",
+      ]),
+    );
+    for (const fn of proMotionFns) {
+      expect(fn.body, `${fn.name} must call app.beginUndoGroup(`).toContain("app.beginUndoGroup(");
+      expect(fn.body, `${fn.name} must close undo group in finally`).toMatch(
+        /finally\s*\{[\s\S]*app\.endUndoGroup\s*\(\s*\)/,
+      );
+    }
+
+    const batchSrc = await fs.readFile(batchSourcePath, "utf8");
+    const batchFns = extractExportedFunctions(batchSrc).filter(
+      (fn) => fn.name === "handleBatchExecute",
+    );
+    expect(batchFns).toHaveLength(1);
+    expect(batchFns[0]?.body).toContain("app.beginUndoGroup(");
+    expect(batchFns[0]?.body).toMatch(/finally\s*\{[\s\S]*app\.endUndoGroup\s*\(\s*\)/);
   });
 
   it("never assigns comp.resolutionFactor in vision.ts or built pulse-ae-host.jsx", async () => {
