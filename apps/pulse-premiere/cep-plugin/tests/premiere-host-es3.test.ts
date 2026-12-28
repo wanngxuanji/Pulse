@@ -1800,12 +1800,16 @@ describe("PremiereCepHostAdapter", () => {
 
   it("prevents concurrent execute() TOCTOU races before host bootstrap metadata is cached", async () => {
     let resolveEval!: (val: string) => void;
-    const evalScript = vi.fn(
-      () =>
-        new Promise<string>((resolve) => {
-          resolveEval = resolve;
-        }),
-    );
+    let markEvalStarted!: () => void;
+    const evalStarted = new Promise<void>((resolve) => {
+      markEvalStarted = resolve;
+    });
+    const evalScript = vi.fn(() => {
+      markEvalStarted();
+      return new Promise<string>((resolve) => {
+        resolveEval = resolve;
+      });
+    });
 
     // Fresh adapter without pre-populated hostHash so getHostBootstrapMeta() performs async fs.readFile
     const adapter = new PremiereCepHostAdapter({
@@ -1817,8 +1821,9 @@ describe("PremiereCepHostAdapter", () => {
     const p2 = adapter.execute(PREMIERE_METHODS.HEALTH_CHECK, {}, readCtx);
     const settled = Promise.allSettled([p1, p2]);
 
-    // Wait briefly so both callers finish awaiting getHostBootstrapMeta() and the first enters evalScript
-    await new Promise((r) => setTimeout(r, 25));
+    // Deterministically wait until the winning caller enters evalScript (zero timing flakiness under CI I/O load)
+    await evalStarted;
+    await Promise.resolve();
     expect(evalScript).toHaveBeenCalledTimes(1);
 
     resolveEval(
