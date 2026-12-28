@@ -13,7 +13,7 @@ pnpm install
 pnpm build
 ```
 
-You can invoke the CLI directly from the workspace build (`node tools/installer/dist/cli.js <command>`) or via `pnpm --filter @pulse/cli exec pulse <command>`.
+You can invoke the CLI directly from the workspace build (`node tools/installer/dist/cli.js <command>`) or via `pnpm --filter @pulse/cli exec node dist/cli.js <command>`.
 
 ### `pulse setup` — Deploy CEP Bundles, Merge MCP Configs & Install Skills
 
@@ -135,7 +135,7 @@ node tools/installer/dist/cli.js skills install --scope user --targets claude,an
 2. **Discover real installed host assets (`premiere_list_installed_assets`):**
    - Queries QE for installed `video_effect`, `audio_effect`, `video_transition`, and `audio_transition` names, and scans local Adobe directories for:
      - `.mogrt` Motion Graphics Templates (ZIP-parsed Essential Graphics `controls` when `includeMogrtControls: true`),
-     - `.cube` LUTs (`kind: "lut"`), and
+     - `.cube` and `.look` LUTs (`kind: "lut"`), and
      - `.prfpset` Premiere effect presets (`kind: "preset"`, surfaced with `readOnly: true` for discovery).
 3. **Inspect applied clip stacks (`premiere_inspect_clip_effects`):**
    - Reads every applied component (`displayName`, `matchName`) and readable parameter values (`includePropertyValues: true`) on a target clip before tweaking Lumetri, transform, or audio effects.
@@ -145,7 +145,7 @@ node tools/installer/dist/cli.js skills install --scope user --targets claude,an
    - Runs up to 50 ordered `premiere.*` steps in a single ExtendScript call with optional `autoCheckpoint: true`, `checkpointLabel`, and `stopOnError: true`, returning per-step `receipts`.
    - Rejects nested `premiere.batch_execute` steps and automatically elevates the RPC permission tier to `destructive` if any step is destructive (`edit_clips` `remove`, `manage_tracks` `delete`, `checkpoint_sequence` `undo`).
 6. **Mix SFX and speech with linear dB gain scaling (`premiere_set_clip_motion`):**
-   - Static `volumeDb` values and `volumeDb` keyframes convert decibels to Premiere's linear amplitude scale (`10^(dB / 20)`), enabling accurate dialogue levels, smooth speech ducking, and EditAtlas/local SFX layering sourced via `media_search_sfx`.
+   - Static `volumeDb` values and `volumeDb` keyframes convert decibels to Premiere's normalized linear amplitude scale (`0.17782794 * 10^(dB / 20)` clamped to `[0, 1]`, with `<= -96 dB` mapped to `0`, where `0.17782794` is Premiere's `0 dB` unity level), enabling accurate dialogue levels, smooth speech ducking, and EditAtlas/local SFX layering sourced via `media_search_sfx`.
 7. **Inspect rendered frames visually (`premiere_capture_frame`):**
    - Captures an opaque PNG (alpha composited over black) at the active playhead or a specific `timeSec` and returns both a native MCP image block and frame metadata JSON.
 
@@ -157,7 +157,7 @@ node tools/installer/dist/cli.js skills install --scope user --targets claude,an
 
 ### Upgraded Core Primitives
 
-- **`ae_add_layer`:** Creates `solid`, `text` (with `NEUTRAL_TEXT` character-panel hygiene, optional `textStyle` and `boxSize`), `shape` (with structured `shapeSpec`: `rect`, `ellipse`, `star`, `polygon`, `path`, fill/stroke), `null`, `adjustment`, `camera` (`focalLength`), `light` (`lightType`: `parallel`, `spot`, `point`, `ambient`), `precomp` (`sourceCompId`), and `footage` (`footagePath`), plus `position`, `anchorPoint`, `inPoint`, `outPoint`, and `threeD`.
+- **`ae_add_layer`:** Creates `solid`, `text` (with `resetNeutralTextDocument` character-panel hygiene, optional `textStyle` and `boxSize`), `shape` (with structured `shapeSpec`: `rect`, `ellipse`, `star`, `polygon`, `path`, fill/stroke), `null`, `adjustment`, `camera` (`focalLength`), `light` (`lightType`: `parallel`, `spot`, `point`, `ambient`), `precomp` (`sourceCompId`), and `footage` (`footagePath`), plus `position`, `anchorPoint`, `inPoint`, `outPoint`, and `threeD`.
 - **`ae_set_property`:** Sets static `value`, `keyframes`, and/or `expression` by `propertyPath`, with `interp` supporting `linear`, `bezier`, `hold`, `spring`, and `bounce` (tuned via `springConfig: { stiffness, damping, mass }`).
 - **`ae_apply_effect`:** Supports `action: "add" | "set" | "enable" | "disable" | "remove"`, `.ffx` animation presets via `presetPath`, and automatic rollback if parameter application fails while adding a new effect.
 
