@@ -1,0 +1,796 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs/promises";
+import { createRequire } from "node:module";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  PREMIERE_METHODS,
+  PulseError,
+  type ExecutionContext,
+  type HostAdapter,
+  type HostCapabilities,
+} from "@pulse/protocol";
+import {
+  DEFAULT_PORTS,
+  MemorySecretStore,
+  PulseAgentClient,
+  readEndpointDiscovery,
+  redeemPairingBundle,
+} from "@pulse/security";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { PremierePanelRuntime } from "../src/panel-runtime.js";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const pluginRoot = path.resolve(__dirname, "..");
+const requireFromTest = createRequire(import.meta.url);
+
+const BASE_CAPABILITIES: HostCapabilities = {
+  app: "premiere",
+  hostVersion: "25.1.0",
+  adapterKind: "cep-es3",
+  supportsAtomicUndoGroup: false,
+  supportsSequenceSnapshot: true,
+  canEnumerateInstalledEffects: true,
+  canCaptureFrame: true,
+};
+
+function createMockTimelineResult(undoStackIndex: number | null) {
+  return {
+    sequence: {
+      sequenceId: "seq-1",
+      name: "Main Edit",
+      width: 1920,
+      height: 1080,
+      frameRate: 30,
+      timebaseTicks: "8467200000",
+      durationSec: 10,
+      videoTrackCount: 1,
+      audioTrackCount: 1,
+    },
+    playheadSec: 2.5,
+    playheadTicks: "635040000000",
+    videoTracks: [],
+    audioTracks: [],
+    markers: [],
+    undoStackIndex,
+  };
+}
+
+function createMockAdapter(overrides?: {
+  undoStackIndex?: number | null;
+  onExecute?: (method: string, params: unknown, ctx: ExecutionContext) => Promise<unknown>;
+}): HostAdapter {
+  let undoIndex: number | null =
+    overrides && "undoStackIndex" in overrides ? (overrides.undoStackIndex ?? null) : 5;
+
+  const execute = vi.fn(
+    async (method: string, params: unknown, ctx: ExecutionContext): Promise<unknown> => {
+      if (overrides?.onExecute) {
+        return overrides.onExecute(method, params, ctx);
+      }
+      if (method === PREMIERE_METHODS.HEALTH_CHECK) {
+        return {
+          ok: true,
+          appVersion: "25.1.0",
+          qeEnabled: true,
+          hasActiveProject: true,
+          activeSequenceName: "Main Edit",
+          activeSequenceId: "seq-1",
+          undoStackIndex: undoIndex,
+        };
+      }
+      if (method === PREMIERE_METHODS.GET_TIMELINE_STATE) {
+        return createMockTimelineResult(undoIndex);
+      }
+      if (method === PREMIERE_METHODS.CREATE_SEQUENCE) {
+        return {
+          sequence: {
+            sequenceId: "seq-2",
+            name: (params as { name?: string }).name ?? "Sequence",
+            width: 1920,
+            height: 1080,
+            frameRate: 30,
+            timebaseTicks: "8467200000",
+            durationSec: 0,
+            videoTrackCount: 1,
+            audioTrackCount: 1,
+          },
+          mode: "clone",
+        };
+      }
+      if (method === PREMIERE_METHODS.EDIT_CLIPS) {
+        return {
+          sequenceId: "seq-1",
+          action: (params as { action?: string }).action ?? "remove",
+          verified: true,
+          clip: null,
+          warnings: [],
+        };
+      }
+      if (method === PREMIERE_METHODS.CHECKPOINT_SEQUENCE) {
+        const p = params as { action: string; steps?: number; expectedUndoStackIndex?: number };
+        if (p.action === "undo") {
+          const prev = undoIndex ?? p.expectedUndoStackIndex ?? 0;
+          const steps = p.steps ?? 1;
+          undoIndex = Math.max(0, prev - steps);
+          return {
+            action: "undo",
+            undoneSteps: steps,
+            previousUndoStackIndex: prev,
+            currentUndoStackIndex: undoIndex,
+          };
+        }
+        return {
+          action: "create",
+          sourceSequenceId: "seq-1",
+          checkpointSequenceId: "seq-cp-1",
+          checkpointName: "Main Edit [CP]",
+          videoTrackCount: 1,
+          audioTrackCount: 1,
+          clipCount: 1,
+          undoStackIndex: undoIndex,
+        };
+      }
+      throw new PulseError("ERR_INVALID_PARAMS", `Unhandled method: ${method}`);
+    },
+  );
+  return {
+    getCapabilities: vi.fn(async () => BASE_CAPABILITIES),
+    execute: execute as HostAdapter["execute"],
+  };
+}
+
+async function waitFor(
+  predicate: () => boolean,
+  timeoutMs = 2_000,
+  intervalMs = 10,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+  throw new Error(`Timed out waiting for condition after ${timeoutMs}ms`);
+}
+
+const tempDirs: string[] = [];
+const runtimes: PremierePanelRuntime[] = [];
+const clients: PulseAgentClient[] = [];
+
+async function makeDiscoveryPath(): Promise<string> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pulse-premiere-runtime-test-"));
+  tempDirs.push(dir);
+  return path.join(dir, "endpoints.json");
+}
+
+afterEach(async () => {
+  await Promise.all(clients.splice(0).map((client) => client.disconnect().catch(() => undefined)));
+  await Promise.all(runtimes.splice(0).map((runtime) => runtime.stop().catch(() => undefined)));
+  await Promise.all(tempDirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })));
+});
+
+describe("PremierePanelRuntime", () => {
+  it("starts loopback server, writes premiere discovery record, loads capabilities, and returns empty effects safely", async () => {
+    const discoveryFilePath = await makeDiscoveryPath();
+    const secretStore = new MemorySecretStore();
+    const adapter = createMockAdapter();
+    const runtime = new PremierePanelRuntime({
+      adapter,
+      secretStore,
+      port: 0,
+      discoveryFilePath,
+    });
+    runtimes.push(runtime);
+
+    const before = runtime.getSnapshot();
+    expect(runtime.getSnapshot()).toBe(before);
+
+    const listener = vi.fn();
+    const unsubscribe = runtime.subscribe(listener);
+
+    const { port } = await runtime.start();
+    expect(port).toBeGreaterThan(0);
+
+    const after = runtime.getSnapshot();
+    expect(after).not.toBe(before);
+    expect(runtime.getSnapshot()).toBe(after);
+    expect(listener).toHaveBeenCalled();
+    expect(after.connectionState).toBe("listening");
+    expect(after.port).toBe(port);
+    expect(after.capabilities).toEqual(BASE_CAPABILITIES);
+    expect(after.effects).toEqual([]);
+    expect(after.isScanningEffects).toBe(false);
+    expect(after.pairedClients).toEqual([]);
+    expect(after.lastError).toBeNull();
+
+    const rescanned = await runtime.rescanEffects();
+    expect(rescanned).toEqual([]);
+    expect(runtime.getSnapshot().effects).toEqual([]);
+    expect(runtime.getSnapshot().isScanningEffects).toBe(false);
+
+    const discovery = await readEndpointDiscovery(discoveryFilePath, "premiere");
+    expect(discovery).not.toBeNull();
+    expect(discovery?.app).toBe("premiere");
+    expect(discovery?.host).toBe("127.0.0.1");
+    expect(discovery?.port).toBe(port);
+
+    unsubscribe();
+  });
+
+  it("pairs a client with a 5-min TTL encrypted bundle for premiere, stores secret, and revokes cleanly", async () => {
+    const nowMs = 1_700_000_000_000;
+    const discoveryFilePath = await makeDiscoveryPath();
+    const secretStore = new MemorySecretStore();
+    const runtime = new PremierePanelRuntime({
+      adapter: createMockAdapter(),
+      secretStore,
+      port: 0,
+      discoveryFilePath,
+      now: () => nowMs,
+    });
+    runtimes.push(runtime);
+    await runtime.start();
+
+    const pairing = await runtime.startPairing("claude-code");
+    expect(pairing.clientId).toBe("claude-code");
+    expect(pairing.pin).toMatch(/^\d{6}$/);
+    expect(pairing.expiresAt).toBe(nowMs + 5 * 60 * 1000);
+
+    const redeemed = await redeemPairingBundle({
+      pairingKey: pairing.pairingKey,
+      pin: pairing.pin,
+      nowMs,
+    });
+    expect(redeemed.app).toBe("premiere");
+    expect(redeemed.clientId).toBe("claude-code");
+
+    const storedSecret = await secretStore.getAgentSecret("premiere", "claude-code");
+    expect(storedSecret).not.toBeNull();
+    expect(storedSecret?.equals(redeemed.secret)).toBe(true);
+
+    expect(runtime.getSnapshot().activePairing).toEqual(pairing);
+    expect(runtime.getSnapshot().pairedClients).toEqual(["claude-code"]);
+
+    await runtime.revokeClient("claude-code");
+    expect(await secretStore.getAgentSecret("premiere", "claude-code")).toBeNull();
+    expect(runtime.getSnapshot().pairedClients).toEqual([]);
+    expect(runtime.getSnapshot().activePairing).toBeNull();
+  });
+
+  it("enforces Confirm Mode for approve, reject, approve_5m, timeout, and streams ActionLogEntry", async () => {
+    const nowMs = 1_700_000_000_000;
+    const discoveryFilePath = await makeDiscoveryPath();
+    const secretStore = new MemorySecretStore();
+    const runtime = new PremierePanelRuntime({
+      adapter: createMockAdapter(),
+      secretStore,
+      port: 0,
+      discoveryFilePath,
+      approvalTimeoutMs: 5_000,
+      now: () => nowMs,
+    });
+    runtimes.push(runtime);
+    const { port } = await runtime.start();
+    await runtime.startPairing("claude-code");
+    runtime.setConfirmMutations(true);
+    expect(runtime.getSnapshot().confirmMutations).toBe(true);
+
+    const client = new PulseAgentClient({
+      app: "premiere",
+      clientId: "claude-code",
+      secretStore,
+      port,
+    });
+    clients.push(client);
+    await client.connect();
+
+    // 1. Approve flow
+    const approvePromise = client.request<
+      { name: string; mode: string },
+      { sequence: { name: string } }
+    >(PREMIERE_METHODS.CREATE_SEQUENCE, { name: "ApprovedSeq", mode: "clone" }, { tier: "mutate" });
+
+    await waitFor(() => runtime.getSnapshot().pendingApproval !== null);
+    const pendingApprove = runtime.getSnapshot().pendingApproval;
+    expect(pendingApprove?.clientId).toBe("claude-code");
+    expect(pendingApprove?.method).toBe(PREMIERE_METHODS.CREATE_SEQUENCE);
+    expect(pendingApprove?.tier).toBe("mutate");
+
+    runtime.resolveApproval(pendingApprove!.requestId, "approve");
+    expect(runtime.getSnapshot().pendingApproval).toBeNull();
+
+    const approvedRes = await approvePromise;
+    expect(approvedRes.sequence.name).toBe("ApprovedSeq");
+    await waitFor(() =>
+      runtime.getSnapshot().actionLogs.some((entry) => entry.status === "success"),
+    );
+    const idsAfterApprove = runtime.getSnapshot().actionLogs.map((e) => e.id);
+    expect(new Set(idsAfterApprove).size).toBe(idsAfterApprove.length);
+
+    // 2. Reject flow
+    const rejectPromise = client.request(
+      PREMIERE_METHODS.CREATE_SEQUENCE,
+      { name: "RejectedSeq", mode: "clone" },
+      { tier: "mutate" },
+    );
+
+    await waitFor(() => runtime.getSnapshot().pendingApproval !== null);
+    runtime.resolveApproval(runtime.getSnapshot().pendingApproval!.requestId, "reject");
+    expect(runtime.getSnapshot().pendingApproval).toBeNull();
+
+    await expect(rejectPromise).rejects.toSatisfy(
+      (err: unknown) => err instanceof PulseError && err.code === "ERR_PERMISSION_DENIED",
+    );
+    await waitFor(() =>
+      runtime
+        .getSnapshot()
+        .actionLogs.some(
+          (entry) => entry.status === "blocked" && entry.errorCode === "ERR_PERMISSION_DENIED",
+        ),
+    );
+
+    // 3. Approve All (5m) flow
+    const approve5mPromise = client.request<
+      { name: string; mode: string },
+      { sequence: { name: string } }
+    >(PREMIERE_METHODS.CREATE_SEQUENCE, { name: "WindowSeq1", mode: "clone" }, { tier: "mutate" });
+    await waitFor(() => runtime.getSnapshot().pendingApproval !== null);
+    runtime.resolveApproval(runtime.getSnapshot().pendingApproval!.requestId, "approve_5m");
+    await approve5mPromise;
+
+    expect(runtime.getSnapshot().approveAllUntil).toBe(nowMs + 5 * 60 * 1000);
+    const followUp = await client.request<
+      { name: string; mode: string },
+      { sequence: { name: string } }
+    >(PREMIERE_METHODS.CREATE_SEQUENCE, { name: "WindowSeq2", mode: "clone" }, { tier: "mutate" });
+    expect(followUp.sequence.name).toBe("WindowSeq2");
+    expect(runtime.getSnapshot().pendingApproval).toBeNull();
+  });
+
+  it("gates spoofed tier: read on mutating RPCs through Confirm Mode as mutate and enforces server approvalTimeoutMs", async () => {
+    const discoveryFilePath = await makeDiscoveryPath();
+    const secretStore = new MemorySecretStore();
+    const runtime = new PremierePanelRuntime({
+      adapter: createMockAdapter(),
+      secretStore,
+      port: 0,
+      discoveryFilePath,
+      approvalTimeoutMs: 80,
+    });
+    runtimes.push(runtime);
+    const { port } = await runtime.start();
+    await runtime.startPairing("claude-code");
+    runtime.setConfirmMutations(true);
+
+    const client = new PulseAgentClient({
+      app: "premiere",
+      clientId: "claude-code",
+      secretStore,
+      port,
+    });
+    clients.push(client);
+    await client.connect();
+
+    // Spoofed tier: "read" on premiere.create_sequence must still trigger Confirm Mode as "mutate"
+    const spoofedTimedOut = client
+      .request(
+        PREMIERE_METHODS.CREATE_SEQUENCE,
+        { name: "SpoofedTimeout", mode: "clone" },
+        { tier: "read" },
+      )
+      .catch((err: unknown) => err);
+
+    await waitFor(() => runtime.getSnapshot().pendingApproval !== null);
+    expect(runtime.getSnapshot().pendingApproval?.method).toBe(PREMIERE_METHODS.CREATE_SEQUENCE);
+    expect(runtime.getSnapshot().pendingApproval?.tier).toBe("mutate");
+
+    const outcome = await spoofedTimedOut;
+    expect(outcome).toBeInstanceOf(PulseError);
+    expect((outcome as PulseError).code).toBe("ERR_APPROVAL_TIMEOUT");
+
+    await waitFor(() => runtime.getSnapshot().pendingApproval === null);
+    expect(runtime.getSnapshot().pendingApproval).toBeNull();
+    expect(
+      runtime
+        .getSnapshot()
+        .actionLogs.some(
+          (entry) => entry.status === "blocked" && entry.errorCode === "ERR_APPROVAL_TIMEOUT",
+        ),
+    ).toBe(true);
+  });
+
+  it("clears lingering pendingApproval banner when client mutate request times out and on stop()", async () => {
+    const discoveryFilePath = await makeDiscoveryPath();
+    const secretStore = new MemorySecretStore();
+    const runtime = new PremierePanelRuntime({
+      adapter: createMockAdapter(),
+      secretStore,
+      port: 0,
+      discoveryFilePath,
+      approvalTimeoutMs: 60_000,
+    });
+    runtimes.push(runtime);
+    const { port } = await runtime.start();
+    await runtime.startPairing("claude-code");
+    runtime.setConfirmMutations(true);
+
+    const client1 = new PulseAgentClient({
+      app: "premiere",
+      clientId: "claude-code",
+      secretStore,
+      port,
+    });
+    clients.push(client1);
+    await client1.connect();
+
+    const timedOut = client1
+      .request(
+        PREMIERE_METHODS.CREATE_SEQUENCE,
+        { name: "TimeoutBanner", mode: "clone" },
+        { tier: "mutate", timeoutMs: 60 },
+      )
+      .catch((err: unknown) => err);
+
+    await waitFor(() => runtime.getSnapshot().pendingApproval !== null);
+    const outcome = await timedOut;
+    expect(outcome).toBeInstanceOf(PulseError);
+    expect((outcome as PulseError).code).toBe("ERR_TIMEOUT");
+
+    await waitFor(() => runtime.getSnapshot().pendingApproval === null);
+    expect(runtime.getSnapshot().pendingApproval).toBeNull();
+
+    // Also verify stop() settles pending approvals cleanly without hanging
+    const client2 = new PulseAgentClient({
+      app: "premiere",
+      clientId: "claude-code",
+      secretStore,
+      port,
+    });
+    clients.push(client2);
+    await client2.connect();
+
+    const duringStop = client2
+      .request(
+        PREMIERE_METHODS.CREATE_SEQUENCE,
+        { name: "DuringStop", mode: "clone" },
+        { tier: "mutate" },
+      )
+      .catch((err: unknown) => err);
+
+    await waitFor(() => runtime.getSnapshot().pendingApproval !== null);
+    await runtime.stop();
+    expect(runtime.getSnapshot().pendingApproval).toBeNull();
+    expect(await duringStop).toBeInstanceOf(PulseError);
+  });
+
+  it("toggles lock/unlock, tracks connectedClients, enforces maxActionLogs, and stops cleanly", async () => {
+    const discoveryFilePath = await makeDiscoveryPath();
+    const secretStore = new MemorySecretStore();
+    const runtime = new PremierePanelRuntime({
+      adapter: createMockAdapter(),
+      secretStore,
+      port: 0,
+      discoveryFilePath,
+      maxActionLogs: 2,
+    });
+    runtimes.push(runtime);
+    const { port } = await runtime.start();
+    await runtime.startPairing("claude-code");
+
+    const client = new PulseAgentClient({
+      app: "premiere",
+      clientId: "claude-code",
+      secretStore,
+      port,
+    });
+    clients.push(client);
+    await client.connect();
+
+    await client.request(PREMIERE_METHODS.HEALTH_CHECK, {}, { tier: "read" });
+    await waitFor(() => runtime.getSnapshot().connectionState === "connected");
+    expect(runtime.getSnapshot().connectedClients).toEqual(["claude-code"]);
+
+    await client.request(
+      PREMIERE_METHODS.CREATE_SEQUENCE,
+      { name: "A", mode: "clone" },
+      { tier: "mutate" },
+    );
+    await client.request(
+      PREMIERE_METHODS.CREATE_SEQUENCE,
+      { name: "B", mode: "clone" },
+      { tier: "mutate" },
+    );
+    expect(runtime.getSnapshot().actionLogs).toHaveLength(2);
+
+    await client.disconnect();
+    await waitFor(() => runtime.getSnapshot().connectedClients.length === 0);
+    expect(runtime.getSnapshot().connectionState).toBe("listening");
+
+    runtime.setAllowDestructive(true);
+    expect(runtime.getSnapshot().allowDestructive).toBe(true);
+    runtime.setAllowDestructive(false);
+    expect(runtime.getSnapshot().allowDestructive).toBe(false);
+
+    await runtime.toggleLock();
+    expect(runtime.getSnapshot().connectionState).toBe("locked");
+    expect(runtime.getSnapshot().port).toBeNull();
+
+    await runtime.toggleLock();
+    expect(runtime.getSnapshot().connectionState).toBe("listening");
+    expect(runtime.getSnapshot().port).toBeGreaterThan(0);
+  });
+
+  it("dispatches undoLast() via guarded premiere.checkpoint_sequence with fresh expectedUndoStackIndex", async () => {
+    const discoveryFilePath = await makeDiscoveryPath();
+    const secretStore = new MemorySecretStore();
+    const adapter = createMockAdapter({ undoStackIndex: 7 });
+    const runtime = new PremierePanelRuntime({
+      adapter,
+      secretStore,
+      port: 0,
+      discoveryFilePath,
+    });
+    runtimes.push(runtime);
+    await runtime.start();
+
+    await runtime.undoLast();
+
+    expect(adapter.execute).toHaveBeenNthCalledWith(
+      1,
+      PREMIERE_METHODS.GET_TIMELINE_STATE,
+      {},
+      expect.objectContaining({ clientId: "panel-ui", tier: "read" }),
+    );
+    expect(adapter.execute).toHaveBeenNthCalledWith(
+      2,
+      PREMIERE_METHODS.CHECKPOINT_SEQUENCE,
+      {
+        action: "undo",
+        steps: 1,
+        expectedUndoStackIndex: 7,
+      },
+      expect.objectContaining({ clientId: "panel-ui", tier: "destructive" }),
+    );
+    expect(runtime.getSnapshot().lastKnownUndoStackIndex).toBe(6);
+  });
+
+  it("falls back to tracked lastKnownUndoStackIndex when timeline query fails, and throws clearly if unavailable", async () => {
+    const discoveryFilePath = await makeDiscoveryPath();
+    const secretStore = new MemorySecretStore();
+
+    // Case 1: health_check RPC seeds lastKnownUndoStackIndex, then get_timeline_state fails
+    let failTimeline = false;
+    const adapter = createMockAdapter({
+      onExecute: async (method, params) => {
+        if (method === PREMIERE_METHODS.HEALTH_CHECK) {
+          return {
+            ok: true,
+            appVersion: "25.1.0",
+            qeEnabled: true,
+            hasActiveProject: true,
+            activeSequenceName: "Main Edit",
+            activeSequenceId: "seq-1",
+            undoStackIndex: 9,
+          };
+        }
+        if (method === PREMIERE_METHODS.GET_TIMELINE_STATE) {
+          if (failTimeline) {
+            throw new PulseError("ERR_HOST_EXECUTION", "Timeline temporarily busy");
+          }
+          return createMockTimelineResult(null);
+        }
+        if (method === PREMIERE_METHODS.CHECKPOINT_SEQUENCE) {
+          const p = params as { expectedUndoStackIndex: number };
+          return {
+            action: "undo",
+            undoneSteps: 1,
+            previousUndoStackIndex: p.expectedUndoStackIndex,
+            currentUndoStackIndex: p.expectedUndoStackIndex - 1,
+          };
+        }
+        throw new PulseError("ERR_INVALID_PARAMS", `Unhandled method: ${method}`);
+      },
+    });
+
+    const runtime = new PremierePanelRuntime({
+      adapter,
+      secretStore,
+      port: 0,
+      discoveryFilePath,
+    });
+    runtimes.push(runtime);
+    const { port } = await runtime.start();
+    await runtime.startPairing("claude-code");
+
+    // Before any undoStackIndex is known, undoLast() must throw a clear error
+    await expect(runtime.undoLast()).rejects.toThrow(/undoStackIndex/i);
+
+    const client = new PulseAgentClient({
+      app: "premiere",
+      clientId: "claude-code",
+      secretStore,
+      port,
+    });
+    clients.push(client);
+    await client.connect();
+
+    await client.request(PREMIERE_METHODS.HEALTH_CHECK, {}, { tier: "read" });
+    expect(runtime.getSnapshot().lastKnownUndoStackIndex).toBe(9);
+
+    failTimeline = true;
+    await runtime.undoLast();
+    expect(adapter.execute).toHaveBeenCalledWith(
+      PREMIERE_METHODS.CHECKPOINT_SEQUENCE,
+      {
+        action: "undo",
+        steps: 1,
+        expectedUndoStackIndex: 9,
+      },
+      expect.objectContaining({ clientId: "panel-ui", tier: "destructive" }),
+    );
+    expect(runtime.getSnapshot().lastKnownUndoStackIndex).toBe(8);
+  });
+
+  it("serializes undoLast() through PulsePanelServer FIFO queue alongside in-flight AI RPC", async () => {
+    const discoveryFilePath = await makeDiscoveryPath();
+    const secretStore = new MemorySecretStore();
+    let activeCount = 0;
+    let maxActive = 0;
+    const order: string[] = [];
+    let releaseAi!: () => void;
+    const aiBlocked = new Promise<void>((resolve) => {
+      releaseAi = resolve;
+    });
+    let aiEntered!: () => void;
+    const aiStarted = new Promise<void>((resolve) => {
+      aiEntered = resolve;
+    });
+
+    const adapter = createMockAdapter({
+      onExecute: async (method) => {
+        activeCount += 1;
+        maxActive = Math.max(maxActive, activeCount);
+        order.push(`start:${method}`);
+        try {
+          if (method === PREMIERE_METHODS.CREATE_SEQUENCE) {
+            aiEntered();
+            await aiBlocked;
+            return {
+              sequence: {
+                sequenceId: "seq-in-flight",
+                name: "InFlight",
+                width: 1920,
+                height: 1080,
+                frameRate: 30,
+                timebaseTicks: "8467200000",
+                durationSec: 0,
+                videoTrackCount: 1,
+                audioTrackCount: 1,
+              },
+              mode: "clone",
+            };
+          }
+          if (method === PREMIERE_METHODS.GET_TIMELINE_STATE) {
+            return createMockTimelineResult(4);
+          }
+          return {
+            action: "undo",
+            undoneSteps: 1,
+            previousUndoStackIndex: 4,
+            currentUndoStackIndex: 3,
+          };
+        } finally {
+          order.push(`end:${method}`);
+          activeCount -= 1;
+        }
+      },
+    });
+
+    const runtime = new PremierePanelRuntime({
+      adapter,
+      secretStore,
+      port: 0,
+      discoveryFilePath,
+    });
+    runtimes.push(runtime);
+    const { port } = await runtime.start();
+    await runtime.startPairing("claude-code");
+
+    const client = new PulseAgentClient({
+      app: "premiere",
+      clientId: "claude-code",
+      secretStore,
+      port,
+    });
+    clients.push(client);
+    await client.connect();
+
+    const aiPromise = client.request(
+      PREMIERE_METHODS.CREATE_SEQUENCE,
+      { name: "InFlight", mode: "clone" },
+      { tier: "mutate" },
+    );
+    await aiStarted;
+
+    const undoPromise = runtime.undoLast();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(order).toEqual(["start:premiere.create_sequence"]);
+
+    releaseAi();
+    await Promise.all([aiPromise, undoPromise]);
+
+    expect(maxActive).toBe(1);
+    expect(order).toEqual([
+      "start:premiere.create_sequence",
+      "end:premiere.create_sequence",
+      "start:premiere.get_timeline_state",
+      "end:premiere.get_timeline_state",
+      "start:premiere.checkpoint_sequence",
+      "end:premiere.checkpoint_sequence",
+    ]);
+  });
+});
+
+describe("CEP 12 Premiere Pro build bundle", () => {
+  it("builds dist/cep/index.html, CSXS/manifest.xml, and panel-runtime.cjs cleanly for Chrome 99 + PPRO", async () => {
+    const vitePackageJson = requireFromTest.resolve("vite/package.json");
+    const viteBin = path.join(path.dirname(vitePackageJson), "bin", "vite.js");
+    execFileSync(process.execPath, [viteBin, "build"], {
+      cwd: pluginRoot,
+      env: { ...process.env, NODE_ENV: "production" },
+      stdio: "pipe",
+    });
+
+    // 1. dist/cep/index.html: classic deferred script without type="module" or crossorigin
+    const htmlPath = path.join(pluginRoot, "dist", "cep", "index.html");
+    const html = await fs.readFile(htmlPath, "utf8");
+    expect(html).toMatch(/<script\b[^>]*\bdefer\b[^>]*\bsrc="\.\/assets\/[^"]+\.js"[^>]*>/i);
+    expect(html).not.toMatch(/\btype=["']module["']/i);
+    expect(html).not.toMatch(/\bcrossorigin\b/i);
+
+    const scriptMatch = html.match(/src="\.\/assets\/([^"]+\.js)"/i);
+    expect(scriptMatch?.[1]).toBeDefined();
+    const assetFiles = await fs.readdir(path.join(pluginRoot, "dist", "cep", "assets"));
+    expect(assetFiles).toContain(scriptMatch![1]);
+
+    // 2. dist/cep/CSXS/manifest.xml: PPRO [24.0,99.9], com.pulse.premiere, nodejs/mixed-context, host jsx
+    const manifestPath = path.join(pluginRoot, "dist", "cep", "CSXS", "manifest.xml");
+    const manifest = await fs.readFile(manifestPath, "utf8");
+    expect(manifest).toContain('ExtensionBundleId="com.pulse.premiere"');
+    expect(manifest).toContain('<Host Name="PPRO" Version="[24.0,99.9]" />');
+    expect(manifest).toContain("<Parameter>--enable-nodejs</Parameter>");
+    expect(manifest).toContain("<Parameter>--mixed-context</Parameter>");
+    expect(manifest).toContain("<ScriptPath>./host/pulse-premiere-host.jsx</ScriptPath>");
+    expect(manifest).toContain("<Menu>Pulse — Premiere Pro</Menu>");
+
+    // 3. dist/cep/panel-runtime.cjs: exports PremiereCepHostAdapter, PremierePanelRuntime, DEFAULT_PORTS, WindowsDpapiSecretStore
+    const runtimeBundlePath = path.join(pluginRoot, "dist", "cep", "panel-runtime.cjs");
+    const resolvedBundle = requireFromTest.resolve(runtimeBundlePath);
+    delete requireFromTest.cache[resolvedBundle];
+    const runtimeBundle = requireFromTest(resolvedBundle) as Record<string, unknown>;
+
+    expect(typeof runtimeBundle.PremiereCepHostAdapter).toBe("function");
+    expect(typeof runtimeBundle.PremierePanelRuntime).toBe("function");
+    expect(typeof runtimeBundle.WindowsDpapiSecretStore).toBe("function");
+    expect(runtimeBundle.DEFAULT_PORTS).toEqual(DEFAULT_PORTS);
+    expect((runtimeBundle.DEFAULT_PORTS as { premiere: number }).premiere).toBe(19421);
+
+    // Confirm bundled adapter instantiates cleanly with an explicit hostJsxPath
+    const AdapterCtor = runtimeBundle.PremiereCepHostAdapter as new (opts: {
+      evalScript: (script: string) => Promise<string>;
+      hostJsxPath: string;
+    }) => { resolveMethodTier: (method: string, params?: unknown) => string };
+    const bundledAdapter = new AdapterCtor({
+      evalScript: async () => '{"ok":true,"data":{}}',
+      hostJsxPath: path.join(pluginRoot, "dist", "cep", "host", "pulse-premiere-host.jsx"),
+    });
+    expect(bundledAdapter.resolveMethodTier(PREMIERE_METHODS.HEALTH_CHECK)).toBe("read");
+    expect(
+      bundledAdapter.resolveMethodTier(PREMIERE_METHODS.CHECKPOINT_SEQUENCE, { action: "undo" }),
+    ).toBe("destructive");
+  });
+});

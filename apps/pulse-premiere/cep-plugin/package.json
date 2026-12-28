@@ -13,19 +13,27 @@
   },
   "scripts": {
     "build:host": "node host/build-host.mjs",
-    "build": "pnpm build:host && tsc -p tsconfig.lib.json",
+    "build": "pnpm build:host && tsc -p tsconfig.lib.json && vite build",
     "typecheck": "tsc -p tsconfig.test.json --noEmit && tsc -p host/tsconfig.json --noEmit",
     "test": "vitest run"
   },
   "dependencies": {
     "@pulse/media-engine": "workspace:*",
+    "@pulse/panel-ui": "workspace:*",
     "@pulse/protocol": "workspace:*",
+    "@pulse/security": "workspace:*",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
     "zod": "^3.24.2"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.7.0",
     "esbuild": "^0.28.2",
     "typescript": "^5.9.3",
+    "vite": "^7.3.8",
     "vitest": "^3.2.4"
   }
 }
