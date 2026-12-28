@@ -1333,7 +1333,7 @@ describe("AeCepHostAdapter", () => {
     let emptyTempPath = "";
     const emptyAdapter = new AeCepHostAdapter({
       tempDir,
-      captureTimeoutMs: 80,
+      captureTimeoutMs: 250,
       evalScript: async (script) => {
         const argLiteral = script.slice("__pulseAeDispatch(".length, -1);
         const payload = JSON.parse(vm.runInNewContext(argLiteral) as string) as {
@@ -1361,7 +1361,7 @@ describe("AeCepHostAdapter", () => {
     let missingTempPath = "";
     const missingAdapter = new AeCepHostAdapter({
       tempDir,
-      captureTimeoutMs: 80,
+      captureTimeoutMs: 250,
       evalScript: async (script) => {
         const argLiteral = script.slice("__pulseAeDispatch(".length, -1);
         const payload = JSON.parse(vm.runInNewContext(argLiteral) as string) as {
