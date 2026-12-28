@@ -24,7 +24,9 @@ const EXPECTED_TOOL_NAMES = [
   "ae_list_effects",
   "ae_get_comp_detail",
   "ae_get_layer_properties",
+  "ae_get_live_context",
   "ae_capture_frame",
+  "ae_capture_clip",
   "ae_create_comp",
   "ae_add_layer",
   "ae_apply_effect",
@@ -109,13 +111,13 @@ function getTextBlock(content: ToolResultContent): string {
 }
 
 describe("@pulse/ae-mcp tools", () => {
-  it("lists all 18 exact AE tools with descriptions and JSON schemas", async () => {
+  it("lists all 20 exact AE tools with descriptions and JSON schemas", async () => {
     const { client } = await createHarness();
     const { tools } = await client.listTools();
 
     const names = tools.map((t) => t.name).sort();
     expect(names).toEqual([...EXPECTED_TOOL_NAMES].sort());
-    expect(tools).toHaveLength(18);
+    expect(tools).toHaveLength(20);
 
     for (const tool of tools) {
       expect(typeof tool.description).toBe("string");
@@ -248,6 +250,28 @@ describe("@pulse/ae-mcp tools", () => {
       "layerLimit",
       "maxDepth",
       "maxInspectedLayers",
+    ]);
+
+    const liveContext = tools.find((t) => t.name === "ae_get_live_context");
+    expect(liveContext?.annotations?.readOnlyHint).toBe(true);
+    expect(Object.keys(liveContext?.inputSchema.properties ?? {}).sort()).toEqual([
+      "compId",
+      "compName",
+    ]);
+
+    const captureClip = tools.find((t) => t.name === "ae_capture_clip");
+    expect(captureClip?.annotations?.readOnlyHint).toBe(true);
+    expect(Object.keys(captureClip?.inputSchema.properties ?? {}).sort()).toEqual([
+      "allowFilmstripFallback",
+      "compId",
+      "compName",
+      "durationSec",
+      "endSec",
+      "filmstripCount",
+      "includeFilmstrip",
+      "outputPath",
+      "preferSoftwareFallback",
+      "startSec",
     ]);
   });
 
@@ -640,7 +664,9 @@ describe("@pulse/ae-mcp tools", () => {
     expect(resolveAeToolTier(AE_METHODS.LIST_EFFECTS)).toBe("read");
     expect(resolveAeToolTier(AE_METHODS.GET_COMP_DETAIL)).toBe("read");
     expect(resolveAeToolTier(AE_METHODS.GET_LAYER_PROPERTIES)).toBe("read");
+    expect(resolveAeToolTier(AE_METHODS.GET_LIVE_CONTEXT)).toBe("read");
     expect(resolveAeToolTier(AE_METHODS.CAPTURE_FRAME)).toBe("read");
+    expect(resolveAeToolTier(AE_METHODS.CAPTURE_CLIP)).toBe("read");
 
     // Standard mutate methods
     expect(resolveAeToolTier(AE_METHODS.CREATE_COMP)).toBe("mutate");
@@ -1402,5 +1428,145 @@ describe("@pulse/ae-mcp tools", () => {
       },
       { tier: "read", timeoutMs: 30_000 },
     );
+  });
+
+  it("dispatches ae_get_live_context with tier read and returns structured live context JSON", async () => {
+    const livePayload = {
+      hasActiveComp: true,
+      comp: {
+        id: 1,
+        name: "Main",
+        width: 1920,
+        height: 1080,
+        frameRate: 30,
+        duration: 10,
+        numLayers: 2,
+      },
+      projectPath: "D:\\Projects\\Motion.aep",
+      playheadSec: 2.5,
+      timecode: "00:00:02:15",
+      workAreaStartSec: 1.0,
+      workAreaDurationSec: 5.0,
+      selectedLayers: [{ index: 1, name: "Title", layerType: "text" }],
+    };
+
+    const { client, invokeMock } = await createHarness(async () => livePayload);
+    const res = await client.callTool({
+      name: "ae_get_live_context",
+      arguments: { compName: "Main" },
+    });
+
+    expect(res.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenCalledWith(
+      AE_METHODS.GET_LIVE_CONTEXT,
+      { compName: "Main" },
+      { tier: "read", timeoutMs: 30_000 },
+    );
+    expect(JSON.parse(getTextBlock(res.content as ToolResultContent))).toEqual(livePayload);
+  });
+
+  it("dispatches ae_capture_clip with 95s timeout, omits filmstrip.base64 from JSON text, and emits MCP image block", async () => {
+    const fakePngBase64 = Buffer.from("fake-filmstrip-png-bytes").toString("base64");
+    const clipPayload = {
+      compName: "Main",
+      mode: "mp4" as const,
+      startSec: 0,
+      endSec: 4,
+      durationSec: 4,
+      width: 1920,
+      height: 1080,
+      clipPath: "C:\\Temp\\pulse_ae_clip_1.mp4",
+      mimeType: "video/mp4" as const,
+      byteLength: 102400,
+      usedSoftwareFallback: true,
+      filmstrip: {
+        mimeType: "image/png" as const,
+        base64: fakePngBase64,
+        width: 966,
+        height: 544,
+        times: [0, 1.3333, 2.6667, 4],
+        byteLength: 24,
+      },
+      qa: {
+        hasBlackFrames: false,
+        blackFrameCount: 0,
+        isClipping: false,
+        integratedLufs: -15.5,
+        truePeakDbtp: -1.2,
+      },
+      warnings: ["Retried with software fallback (-mfr OFF)"],
+    };
+
+    const { client, invokeMock } = await createHarness(async () => clipPayload);
+    const res = await client.callTool({
+      name: "ae_capture_clip",
+      arguments: { compName: "Main", startSec: 0, endSec: 4, filmstripCount: 4 },
+    });
+
+    expect(res.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenCalledWith(
+      AE_METHODS.CAPTURE_CLIP,
+      {
+        compName: "Main",
+        startSec: 0,
+        endSec: 4,
+        durationSec: 5,
+        includeFilmstrip: true,
+        filmstripCount: 4,
+        allowFilmstripFallback: true,
+        preferSoftwareFallback: true,
+      },
+      { tier: "read", timeoutMs: 95_000 },
+    );
+
+    const content = res.content as ToolResultContent;
+    const text = getTextBlock(content);
+    expect(text).not.toContain(fakePngBase64);
+
+    const parsed = JSON.parse(text) as Record<string, unknown>;
+    expect(parsed).toEqual({
+      compName: "Main",
+      mode: "mp4",
+      startSec: 0,
+      endSec: 4,
+      durationSec: 4,
+      width: 1920,
+      height: 1080,
+      clipPath: "C:\\Temp\\pulse_ae_clip_1.mp4",
+      mimeType: "video/mp4",
+      byteLength: 102400,
+      usedSoftwareFallback: true,
+      qa: clipPayload.qa,
+      filmstrip: {
+        mimeType: "image/png",
+        width: 966,
+        height: 544,
+        times: [0, 1.3333, 2.6667, 4],
+        byteLength: 24,
+      },
+      warnings: ["Retried with software fallback (-mfr OFF)"],
+    });
+
+    const imageBlock = content.find(
+      (c): c is { type: "image"; data: string; mimeType: string } => c.type === "image",
+    );
+    expect(imageBlock).toEqual({
+      type: "image",
+      mimeType: "image/png",
+      data: fakePngBase64,
+    });
+
+    // Rejects invalid refined clip ranges (>30s or endSec <= startSec) without invoking host
+    const invalidRange = await client.callTool({
+      name: "ae_capture_clip",
+      arguments: { startSec: 10, endSec: 5 },
+    });
+    expect(invalidRange.isError).toBe(true);
+    const tooLongRange = await client.callTool({
+      name: "ae_capture_clip",
+      arguments: { startSec: 0, endSec: 35 },
+    });
+    expect(tooLongRange.isError).toBe(true);
+    expect(invokeMock).toHaveBeenCalledTimes(1);
   });
 });

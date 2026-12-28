@@ -11,7 +11,8 @@ Author crisp, readable, physically grounded motion graphics inside Adobe After E
 
 ## 1. Establish Composition & Visual Hierarchy
 
-- Inspect the open project via `ae_get_project_state` and `ae_get_comp_detail`, or create a new composition via `ae_create_comp` (`1920x1080` or `1080x1920`, `30` or `60 fps`).
+- Inspect live editing context via `ae_get_live_context` (active composition, playhead timecode `HH:MM:SS:FF`, work area start/duration, saved `.aep` `projectPath`, and currently selected layers) before editing in place.
+- Inspect the full project via `ae_get_project_state` and `ae_get_comp_detail`, or create a new composition via `ae_create_comp` (`1920x1080` or `1080x1920`, `30` or `60 fps`).
 - Check installed plugins/effects with `ae_list_effects` before applying third-party or built-in effects by `matchName`.
 - Separate motion into three layers: **Hero** (primary headline/product subject), **Support** (labels, badges, dividers, cards), and **Atmosphere** (subtle gradient/solid backdrop). Avoid animating everything in unison.
 
@@ -51,7 +52,9 @@ Author crisp, readable, physically grounded motion graphics inside Adobe After E
   - `expression_error` — fix syntax/property reference errors immediately.
   - `zero_duration_layer` — ensure `outPoint > inPoint`.
 
-## 6. Multi-Frame Contact-Sheet Vision QA (`ae_capture_frame`)
+## 6. Real Motion Clip & Contact-Sheet Vision QA (`ae_capture_clip` + `ae_capture_frame`)
 
-- Never judge motion from a single static frame. Call `ae_capture_frame` with `times` (up to 9 timestamps spanning entrance, midpoint, settle, and exit) and `columns` (e.g. `3`) to render a single PNG contact sheet.
-- Inspect the returned image for typography clipping, alignment, mask edges, readability, spacing, and visual rhythm; iterate until clean.
+- Never judge motion from a single static frame. Use `ae_capture_clip` (up to `30s`) to render a real preview MP4 via `aerender` (with automatic GPU OOM software fallback `-mfr OFF`, optional FFmpeg black-frame/loudness QA, and a stitched PNG filmstrip contact sheet).
+  - If the `.aep` project has not been saved yet (`projectPath: null`) or `aerender` is unavailable, `ae_capture_clip` degrades cleanly to `mode: "filmstrip_fallback"` (undo-safe stitched PNG contact sheet with explicit `warnings[]`) when `allowFilmstripFallback: true`.
+- For targeted multi-timestamp spot checks, call `ae_capture_frame` with `times` (up to 9 timestamps spanning entrance, midpoint, settle, and exit) and `columns` (e.g. `3`) to render a single PNG contact sheet.
+- Inspect the returned preview clip and contact sheet for typography clipping, alignment, mask edges, readability, spacing, easing rhythm, and black frames; iterate until clean.

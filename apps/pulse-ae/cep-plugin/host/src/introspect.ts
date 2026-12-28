@@ -495,3 +495,104 @@ export function handleGetLayerProperties(params: Record<string, unknown>): Recor
     properties: walkPropertyGroup(layer, 1, maxDepth, includeTransform, includeEffects),
   };
 }
+
+function pad2(value: number): string {
+  var n = Math.floor(Math.max(0, value));
+  return n < 10 ? "0" + String(n) : String(n);
+}
+
+function formatTimecode(seconds: number, frameRate: number): string {
+  var rawFps =
+    typeof frameRate === "number" && isFinite(frameRate) && frameRate > 0 ? frameRate : 30;
+  var nominalFps = Math.max(1, Math.round(rawFps));
+  var safeSec = typeof seconds === "number" && isFinite(seconds) && seconds > 0 ? seconds : 0;
+  var totalFrames = Math.max(0, Math.round(safeSec * rawFps));
+
+  var frames = totalFrames % nominalFps;
+  var totalSecs = Math.floor(totalFrames / nominalFps);
+  var secs = totalSecs % 60;
+  var totalMins = Math.floor(totalSecs / 60);
+  var mins = totalMins % 60;
+  var hours = Math.floor(totalMins / 60);
+
+  return pad2(hours) + ":" + pad2(mins) + ":" + pad2(secs) + ":" + pad2(frames);
+}
+
+export function handleGetLiveContext(params: Record<string, unknown>): Record<string, unknown> {
+  var hasSelector =
+    typeof params.compId === "number" ||
+    (typeof params.compName === "string" && params.compName.length > 0);
+
+  if (!hasSelector && (typeof app === "undefined" || !app || !app.project)) {
+    return {
+      hasActiveComp: false,
+      comp: null,
+      projectPath: null,
+      playheadSec: null,
+      timecode: null,
+      workAreaStartSec: null,
+      workAreaDurationSec: null,
+      selectedLayers: [],
+    };
+  }
+
+  var project = requireProject();
+  var projectPath = project.file && project.file.fsName ? String(project.file.fsName) : null;
+
+  var comp: AeCompItem | null = null;
+  if (hasSelector) {
+    comp = resolveComp(params as CompSelector);
+  } else if (isCompItem(project.activeItem)) {
+    comp = project.activeItem;
+  }
+
+  if (!comp) {
+    return {
+      hasActiveComp: false,
+      comp: null,
+      projectPath: projectPath,
+      playheadSec: null,
+      timecode: null,
+      workAreaStartSec: null,
+      workAreaDurationSec: null,
+      selectedLayers: [],
+    };
+  }
+
+  var playheadSec =
+    typeof comp.time === "number" && isFinite(comp.time) && comp.time >= 0 ? comp.time : 0;
+  var workAreaStartSec =
+    typeof comp.workAreaStart === "number" && isFinite(comp.workAreaStart)
+      ? Math.max(0, comp.workAreaStart)
+      : null;
+  var workAreaDurationSec =
+    typeof comp.workAreaDuration === "number" && isFinite(comp.workAreaDuration)
+      ? Math.max(0, comp.workAreaDuration)
+      : null;
+
+  var selectedLayers: Array<Record<string, unknown>> = [];
+  if (comp.selectedLayers && typeof comp.selectedLayers.length === "number") {
+    for (var i = 0; i < comp.selectedLayers.length; i += 1) {
+      var sel = comp.selectedLayers[i];
+      if (!sel) {
+        continue;
+      }
+      selectedLayers.push({
+        index: sel.index,
+        name: String(sel.name || ""),
+        layerType: detectLayerType(sel),
+      });
+    }
+  }
+
+  return {
+    hasActiveComp: true,
+    comp: summarizeComp(comp),
+    projectPath: projectPath,
+    playheadSec: playheadSec,
+    timecode: formatTimecode(playheadSec, comp.frameRate),
+    workAreaStartSec: workAreaStartSec,
+    workAreaDurationSec: workAreaDurationSec,
+    selectedLayers: selectedLayers,
+  };
+}
