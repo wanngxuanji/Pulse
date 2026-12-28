@@ -278,15 +278,17 @@ function getDefaultPresetSearchDirs(): string[] {
   return dirs;
 }
 
-function scoreH264PresetPath(filePath: string): number {
-  const normalized = filePath.toLowerCase();
+const H264_PRESET_TOKEN_RE = /(?:^|[\\/_\s.-])(?:h\.?264|mp4|48323634)(?:$|[\\/_\s.-])/i;
+
+function scoreH264PresetPath(relativePresetPath: string): number {
+  const normalized = relativePresetPath.toLowerCase();
   if (!normalized.endsWith(".epr")) {
-    return -1;
+    return 0;
   }
-  let score = 0;
-  if (normalized.includes("h.264") || normalized.includes("h264") || normalized.includes("mp4")) {
-    score += 100;
+  if (!H264_PRESET_TOKEN_RE.test(normalized)) {
+    return 0;
   }
+  let score = 100;
   if (normalized.includes("match source")) {
     score += 40;
   }
@@ -303,12 +305,14 @@ function scoreH264PresetPath(filePath: string): number {
   return score;
 }
 
-async function discoverDefaultH264PresetPath(): Promise<string | null> {
-  const roots = getDefaultPresetSearchDirs();
+export async function discoverDefaultH264PresetPath(
+  searchDirs: string[] = getDefaultPresetSearchDirs(),
+): Promise<string | null> {
+  const roots = searchDirs;
   let bestPath: string | null = null;
   let bestScore = 0;
 
-  async function walk(dir: string, depth: number): Promise<void> {
+  async function walk(root: string, dir: string, depth: number): Promise<void> {
     if (depth > MAX_PRESET_SCAN_DEPTH) {
       return;
     }
@@ -321,9 +325,10 @@ async function discoverDefaultH264PresetPath(): Promise<string | null> {
     for (const entry of entries) {
       const fullPath = path.join(dir, entry.name);
       if (entry.isDirectory()) {
-        await walk(fullPath, depth + 1);
+        await walk(root, fullPath, depth + 1);
       } else if (entry.isFile() && /\.epr$/i.test(entry.name)) {
-        const score = scoreH264PresetPath(fullPath);
+        const relPath = path.relative(root, fullPath);
+        const score = scoreH264PresetPath(relPath);
         if (score > bestScore) {
           bestScore = score;
           bestPath = fullPath;
@@ -333,7 +338,7 @@ async function discoverDefaultH264PresetPath(): Promise<string | null> {
   }
 
   for (const root of roots) {
-    await walk(root, 0);
+    await walk(root, root, 0);
   }
   return bestPath;
 }

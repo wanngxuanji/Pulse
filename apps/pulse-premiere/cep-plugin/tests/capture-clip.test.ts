@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -15,7 +16,11 @@ import {
 } from "@pulse/protocol";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { stitchPngFilmstrip } from "../src/png-filmstrip.js";
-import { PremiereCepHostAdapter, resolvePremiereMethodTier } from "../src/premiere-host-adapter.js";
+import {
+  PremiereCepHostAdapter,
+  discoverDefaultH264PresetPath,
+  resolvePremiereMethodTier,
+} from "../src/premiere-host-adapter.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -207,7 +212,7 @@ function createMockHostVm(
       outputPath: string,
       presetPath: string,
       workAreaType: number,
-    ) => boolean;
+    ) => boolean | number | string;
     onExportFramePng?: (timecode: string, outputStem: string) => void;
     preExistingBackupItems?: Array<{ name: string }>;
   },
@@ -1057,5 +1062,149 @@ describe("PremiereCepHostAdapter premiere_capture_clip", () => {
     ).rejects.toMatchObject({ code: "ERR_HOST_EXECUTION" });
     expect(failedPath).not.toBe("");
     await expect(fs.access(failedPath)).rejects.toThrow();
+  });
+
+  it("preset auto-discovery ignores QuickTime/ProRes Match Source presets and selects Premiere H.264 FourCC preset (or null when absent)", async () => {
+    const onlyNonH264Root = await makeTempDir("pulse-presets-non-h264-");
+    await fs.mkdir(path.join(onlyNonH264Root, "QuickTime"), { recursive: true });
+    await fs.mkdir(path.join(onlyNonH264Root, "ProRes"), { recursive: true });
+    await fs.writeFile(
+      path.join(onlyNonH264Root, "QuickTime", "Match Source - Medium.epr"),
+      "<preset/>",
+      "utf8",
+    );
+    await fs.writeFile(
+      path.join(onlyNonH264Root, "ProRes", "Match Source - Low.epr"),
+      "<preset/>",
+      "utf8",
+    );
+
+    expect(await discoverDefaultH264PresetPath([onlyNonH264Root])).toBeNull();
+
+    const mixedRoot = await makeTempDir("pulse-presets-mixed-");
+    await fs.mkdir(path.join(mixedRoot, "QuickTime"), { recursive: true });
+    await fs.mkdir(path.join(mixedRoot, "4E49434B_48323634"), { recursive: true });
+    await fs.writeFile(
+      path.join(mixedRoot, "QuickTime", "Match Source - Medium.epr"),
+      "<preset/>",
+      "utf8",
+    );
+    const expectedH264 = path.join(
+      mixedRoot,
+      "4E49434B_48323634",
+      "Match Source - Medium bitrate.epr",
+    );
+    await fs.writeFile(expectedH264, "<preset/>", "utf8");
+
+    expect(await discoverDefaultH264PresetPath([mixedRoot])).toBe(expectedH264);
+  });
+
+  it("handles real Premiere exportAsMediaDirect string return values ('Error: Encoder failed' vs 'No Error') end-to-end with compiled ES3 host", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const tempDir = await makeTempDir("pulse-clip-strret-tmp-");
+    const previewDir = await makeTempDir("pulse-clip-strret-previews-");
+    const presetPath = path.join(tempDir, "h264-preview.epr");
+    await fs.writeFile(presetPath, "<preset/>", "utf8");
+
+    // 1. Error string return ("Error: Encoder failed") after writing partial bytes:
+    //    MUST set exported=false, restore In/Out in finally, delete partial .mp4, and degrade to filmstrip_fallback
+    let partialWrittenPath = "";
+    const errVm = createMockHostVm(bundle, {
+      durationSec: 20,
+      playheadSec: 2,
+      initialInSec: 1.0,
+      initialOutSec: 11.5,
+      existingFiles: [presetPath],
+      onExportAsMediaDirect: (outputPath) => {
+        partialWrittenPath = outputPath;
+        fsSync.writeFileSync(outputPath, Buffer.from("partial-corrupt-mp4-bytes"));
+        return "Error: Encoder failed";
+      },
+      onExportFramePng: (_timecode, outputStem) => {
+        fsSync.writeFileSync(`${outputStem}.png`, createSolidRgbaPng(16, 9, [90, 140, 210, 255]));
+      },
+    });
+
+    const errAdapter = new PremiereCepHostAdapter({
+      evalScript: async (script) => {
+        const marker = "__pulsePremiereDispatch(";
+        const idx = script.lastIndexOf(marker);
+        const literal = script.slice(idx + marker.length, script.lastIndexOf(");})()"));
+        const payloadStr = JSON.parse(literal) as string;
+        return errVm.dispatch(payloadStr);
+      },
+      hostJsxPath: hostBundlePath,
+      hostHash: "a".repeat(64),
+      tempDir,
+      previewDir,
+      defaultPreviewPresetPath: presetPath,
+      captureClipTimeoutMs: 5_000,
+      captureTimeoutMs: 5_000,
+    });
+
+    const fallbackRes = PremiereCaptureClipResultSchema.parse(
+      await errAdapter.execute(
+        PREMIERE_METHODS.CAPTURE_CLIP,
+        { startSec: 2, endSec: 6, filmstripCount: 3, allowFilmstripFallback: true },
+        readCtx,
+      ),
+    );
+
+    expect(fallbackRes.mode).toBe("filmstrip_fallback");
+    expect(fallbackRes.clipPath).toBeNull();
+    expect(fallbackRes.mimeType).toBe("image/png");
+    expect(fallbackRes.warnings.some((w) => w.includes("Error: Encoder failed"))).toBe(true);
+    expect(errVm.getInPoint()).toBe(1.0);
+    expect(errVm.getOutPoint()).toBe(11.5);
+    expect(partialWrittenPath).not.toBe("");
+    await expect(fs.access(partialWrittenPath)).rejects.toThrow();
+
+    // 2. Success string return ("No Error"):
+    //    MUST succeed as mode="mp4" and restore In/Out points
+    const okBytes = Buffer.from("00000018ftypmp42-real-premiere-no-error");
+    const okVm = createMockHostVm(bundle, {
+      durationSec: 20,
+      playheadSec: 2,
+      initialInSec: 2.5,
+      initialOutSec: 14.0,
+      existingFiles: [presetPath],
+      onExportAsMediaDirect: (outputPath) => {
+        fsSync.writeFileSync(outputPath, okBytes);
+        return "No Error";
+      },
+    });
+
+    const okAdapter = new PremiereCepHostAdapter({
+      evalScript: async (script) => {
+        const marker = "__pulsePremiereDispatch(";
+        const idx = script.lastIndexOf(marker);
+        const literal = script.slice(idx + marker.length, script.lastIndexOf(");})()"));
+        const payloadStr = JSON.parse(literal) as string;
+        return okVm.dispatch(payloadStr);
+      },
+      hostJsxPath: hostBundlePath,
+      hostHash: "a".repeat(64),
+      tempDir,
+      previewDir,
+      defaultPreviewPresetPath: presetPath,
+      qaAnalyzer: async () => undefined,
+      captureClipTimeoutMs: 5_000,
+      captureTimeoutMs: 5_000,
+    });
+
+    const mp4Res = PremiereCaptureClipResultSchema.parse(
+      await okAdapter.execute(
+        PREMIERE_METHODS.CAPTURE_CLIP,
+        { startSec: 3, endSec: 7, includeFilmstrip: false },
+        readCtx,
+      ),
+    );
+
+    expect(mp4Res.mode).toBe("mp4");
+    expect(mp4Res.mimeType).toBe("video/mp4");
+    expect(mp4Res.clipPath).toBeTruthy();
+    expect(mp4Res.byteLength).toBe(okBytes.byteLength);
+    expect(okVm.getInPoint()).toBe(2.5);
+    expect(okVm.getOutPoint()).toBe(14.0);
   });
 });

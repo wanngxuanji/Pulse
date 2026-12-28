@@ -13,6 +13,10 @@ function extractBasename(filePath: string): string {
   return lastSlash >= 0 ? filePath.slice(lastSlash + 1) : filePath;
 }
 
+function trimEs3(str: string): string {
+  return str.replace(/^\s+|\s+$/g, "");
+}
+
 function readSequenceInOutPoint(reader: (() => string | number) | undefined): {
   hasValue: boolean;
   raw: string | number;
@@ -202,7 +206,23 @@ export function handleCaptureClip(params: Record<string, unknown>): Record<strin
       warnings.push("Sequence setInPoint/setOutPoint unavailable; exporting current range");
     }
 
-    exported = Boolean(seq.exportAsMediaDirect(outputPath, presetPath, workAreaInToOut));
+    var rawExportResult = seq.exportAsMediaDirect(outputPath, presetPath, workAreaInToOut);
+    if (rawExportResult === true || rawExportResult === 1) {
+      exported = true;
+    } else if (typeof rawExportResult === "string") {
+      var trimmedRes = trimEs3(rawExportResult);
+      var lowerRes = trimmedRes.toLowerCase();
+      if (lowerRes === "no error" || lowerRes === "ok") {
+        exported = true;
+      } else {
+        exported = false;
+        if (trimmedRes.length > 0) {
+          warnings.push("exportAsMediaDirect failed: " + trimmedRes);
+        }
+      }
+    } else {
+      exported = false;
+    }
   } finally {
     if (
       origIn.hasValue &&
