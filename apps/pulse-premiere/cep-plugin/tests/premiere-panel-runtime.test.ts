@@ -240,6 +240,7 @@ async function makeDiscoveryPath(): Promise<string> {
 }
 
 afterEach(async () => {
+  vi.useRealTimers();
   await Promise.all(clients.splice(0).map((client) => client.disconnect().catch(() => undefined)));
   await Promise.all(runtimes.splice(0).map((runtime) => runtime.stop().catch(() => undefined)));
   await Promise.all(tempDirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })));
@@ -912,6 +913,7 @@ describe("PremierePanelRuntime", () => {
       secretStore,
       port: 0,
       discoveryFilePath,
+      liveContextPollMs: 0,
     });
     runtimes.push(runtime);
     const { port } = await runtime.start();
@@ -949,6 +951,474 @@ describe("PremierePanelRuntime", () => {
       "start:premiere.checkpoint_sequence",
       "end:premiere.checkpoint_sequence",
     ]);
+  });
+
+  it("polls premiere.get_live_context cleanly without Action Log spam, skips overlapping/locked ticks, swallows errors, and stops cleanly", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+
+    const discoveryFilePath = await makeDiscoveryPath();
+    const secretStore = new MemorySecretStore();
+    let pollCalls = 0;
+    let releaseSlowPoll: (() => void) | null = null;
+    let throwNext = false;
+    let currentTimecode = "00:00:05:10";
+
+    const adapter = createMockAdapter({
+      onExecute: async (method) => {
+        if (method === PREMIERE_METHODS.GET_LIVE_CONTEXT) {
+          pollCalls += 1;
+          if (throwNext) {
+            throwNext = false;
+            throw new PulseError("ERR_HOST_EXECUTION", "Premiere busy during modal dialog");
+          }
+          if (pollCalls === 2) {
+            await new Promise<void>((resolve) => {
+              releaseSlowPoll = resolve;
+            });
+          }
+          return {
+            hasActiveSequence: true,
+            sequence: {
+              sequenceId: "seq-1",
+              name: "Podcast Episode 4",
+              width: 1920,
+              height: 1080,
+              frameRate: 30,
+              timebaseTicks: "8467200000",
+              durationSec: 60,
+              videoTrackCount: 2,
+              audioTrackCount: 2,
+            },
+            playheadSec: 5.333,
+            playheadTicks: "1354666666667",
+            timecode: currentTimecode,
+            selectedVideoClips: [
+              {
+                mediaType: "video",
+                trackIndex: 0,
+                clipIndex: 0,
+                name: "A-Cam.mp4",
+                startSec: 0,
+                endSec: 10,
+                startTicks: "0",
+                endTicks: "2540160000000",
+                disabled: false,
+                effects: [],
+              },
+            ],
+            selectedAudioClips: [
+              {
+                mediaType: "audio",
+                trackIndex: 0,
+                clipIndex: 0,
+                name: "Mic.wav",
+                startSec: 0,
+                endSec: 10,
+                startTicks: "0",
+                endTicks: "2540160000000",
+                disabled: false,
+                effects: [],
+              },
+            ],
+            undoStackIndex: 12,
+          };
+        }
+        throw new PulseError("ERR_INVALID_PARAMS", `Unhandled method: ${method}`);
+      },
+    });
+
+    const runtime = new PremierePanelRuntime({
+      adapter,
+      secretStore,
+      port: 0,
+      discoveryFilePath,
+      liveContextPollMs: 1_500,
+    });
+    runtimes.push(runtime);
+    await runtime.start();
+
+    // Tick 1: populates snapshot.liveContext with zero Action Log entries
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(pollCalls).toBe(1);
+    expect(runtime.getSnapshot().actionLogs).toHaveLength(0);
+    expect(runtime.getSnapshot().liveContext).toMatchObject({
+      app: "premiere",
+      hasActiveTarget: true,
+      targetName: "Podcast Episode 4",
+      timecode: "00:00:05:10",
+      selectionCount: 2,
+      selectionLabels: ["A-Cam.mp4", "Mic.wav"],
+    });
+    expect(runtime.getSnapshot().lastKnownUndoStackIndex).toBe(12);
+
+    // Tick 2 starts a slow poll; ticks 3 & 4 must be skipped while in-flight
+    currentTimecode = "00:00:08:00";
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(pollCalls).toBe(2);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(pollCalls).toBe(2);
+
+    releaseSlowPoll!();
+    await waitFor(() => runtime.getSnapshot().liveContext?.timecode === "00:00:08:00");
+
+    // Transient background error must be swallowed without overwriting lastError
+    throwNext = true;
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(pollCalls).toBe(3);
+    expect(runtime.getSnapshot().lastError).toBeNull();
+    expect(runtime.getSnapshot().liveContext?.timecode).toBe("00:00:08:00");
+
+    // Locking pauses polling completely
+    await runtime.toggleLock();
+    expect(runtime.getSnapshot().connectionState).toBe("locked");
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(pollCalls).toBe(3);
+
+    // Unlocking resumes polling
+    await runtime.toggleLock();
+    currentTimecode = "00:00:12:00";
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(pollCalls).toBe(4);
+    expect(runtime.getSnapshot().liveContext?.timecode).toBe("00:00:12:00");
+
+    // stop() clears interval deterministically — zero host calls after stop()
+    await runtime.stop();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(pollCalls).toBe(4);
+    expect(runtime.getSnapshot().actionLogs).toHaveLength(0);
+  });
+
+  it("refreshes liveContext after mutating RPC and guards stale in-flight writes across stop/start", async () => {
+    const discoveryFilePath = await makeDiscoveryPath();
+    const secretStore = new MemorySecretStore();
+    let releaseStalePoll: (() => void) | null = null;
+    let pollPhase: "stale" | "post-mutation" = "stale";
+
+    const adapter = createMockAdapter({
+      onExecute: async (method, params) => {
+        if (method === PREMIERE_METHODS.CREATE_SEQUENCE) {
+          return {
+            sequence: {
+              sequenceId: "seq-mut",
+              name: (params as { name?: string }).name ?? "Edited Seq",
+              width: 1920,
+              height: 1080,
+              frameRate: 30,
+              timebaseTicks: "8467200000",
+              durationSec: 15,
+              videoTrackCount: 1,
+              audioTrackCount: 1,
+            },
+            mode: "clone",
+          };
+        }
+        if (method === PREMIERE_METHODS.GET_LIVE_CONTEXT) {
+          if (pollPhase === "stale") {
+            await new Promise<void>((resolve) => {
+              releaseStalePoll = resolve;
+            });
+            return {
+              hasActiveSequence: true,
+              sequence: {
+                sequenceId: "seq-stale",
+                name: "Stale Sequence",
+                width: 1920,
+                height: 1080,
+                frameRate: 30,
+                timebaseTicks: "8467200000",
+                durationSec: 5,
+                videoTrackCount: 1,
+                audioTrackCount: 1,
+              },
+              playheadSec: 1,
+              playheadTicks: "254016000000",
+              timecode: "00:00:01:00",
+              selectedVideoClips: [],
+              selectedAudioClips: [],
+            };
+          }
+          return {
+            hasActiveSequence: true,
+            sequence: {
+              sequenceId: "seq-mut",
+              name: "Edited Seq",
+              width: 1920,
+              height: 1080,
+              frameRate: 30,
+              timebaseTicks: "8467200000",
+              durationSec: 15,
+              videoTrackCount: 1,
+              audioTrackCount: 1,
+            },
+            playheadSec: 3,
+            playheadTicks: "762048000000",
+            timecode: "00:00:03:00",
+            selectedVideoClips: [],
+            selectedAudioClips: [],
+          };
+        }
+        throw new PulseError("ERR_INVALID_PARAMS", `Unhandled method: ${method}`);
+      },
+    });
+
+    const runtime = new PremierePanelRuntime({
+      adapter,
+      secretStore,
+      port: 0,
+      discoveryFilePath,
+      liveContextPollMs: 60_000,
+    });
+    runtimes.push(runtime);
+    await runtime.start();
+
+    // Start manual poll, then stop() + start() before stale poll resolves
+    const stalePollPromise = runtime.refreshLiveContext();
+    await waitFor(() => releaseStalePoll !== null);
+    await runtime.stop();
+    const { port } = await runtime.start();
+
+    // Resolving stale poll must NOT overwrite snapshot from new lifecycleEpoch
+    releaseStalePoll!();
+    await stalePollPromise;
+    expect(runtime.getSnapshot().liveContext).toBeNull();
+
+    // Mutating RPC must trigger immediate non-blocking refresh
+    pollPhase = "post-mutation";
+    await runtime.startPairing("claude-code");
+    const client = new PulseAgentClient({
+      app: "premiere",
+      clientId: "claude-code",
+      secretStore,
+      port,
+    });
+    clients.push(client);
+    await client.connect();
+
+    await client.request(
+      PREMIERE_METHODS.CREATE_SEQUENCE,
+      { name: "Edited Seq", mode: "clone" },
+      { tier: "mutate" },
+    );
+
+    await waitFor(() => runtime.getSnapshot().liveContext?.targetName === "Edited Seq");
+    expect(runtime.getSnapshot().liveContext?.timecode).toBe("00:00:03:00");
+    // Only CREATE_SEQUENCE should be in actionLogs — never GET_LIVE_CONTEXT
+    expect(runtime.getSnapshot().actionLogs.map((e) => e.method)).toEqual([
+      PREMIERE_METHODS.CREATE_SEQUENCE,
+    ]);
+  });
+
+  it('createCheckpoint("panel") invokes silent _Pulse_Backups checkpoint and refreshes liveContext', async () => {
+    const discoveryFilePath = await makeDiscoveryPath();
+    const secretStore = new MemorySecretStore();
+    const calls: Array<{ method: string; params: unknown; tier: string }> = [];
+
+    const adapter = createMockAdapter({
+      onExecute: async (method, params, ctx) => {
+        calls.push({ method, params, tier: ctx.tier });
+        if (method === PREMIERE_METHODS.CHECKPOINT_SEQUENCE) {
+          return {
+            action: "create",
+            sourceSequenceId: "seq-1",
+            checkpointSequenceId: "seq-cp-9",
+            checkpointName: "Main Edit [panel]",
+            videoTrackCount: 2,
+            audioTrackCount: 2,
+            clipCount: 4,
+            undoStackIndex: 14,
+            backupBinPath: "_Pulse_Backups",
+          };
+        }
+        if (method === PREMIERE_METHODS.GET_LIVE_CONTEXT) {
+          return {
+            hasActiveSequence: true,
+            sequence: {
+              sequenceId: "seq-1",
+              name: "Main Edit",
+              width: 1920,
+              height: 1080,
+              frameRate: 30,
+              timebaseTicks: "8467200000",
+              durationSec: 20,
+              videoTrackCount: 2,
+              audioTrackCount: 2,
+            },
+            playheadSec: 4,
+            playheadTicks: "1016064000000",
+            timecode: "00:00:04:00",
+            selectedVideoClips: [],
+            selectedAudioClips: [],
+            undoStackIndex: 14,
+          };
+        }
+        throw new PulseError("ERR_INVALID_PARAMS", `Unhandled method: ${method}`);
+      },
+    });
+
+    const runtime = new PremierePanelRuntime({
+      adapter,
+      secretStore,
+      port: 0,
+      discoveryFilePath,
+      liveContextPollMs: 0,
+    });
+    runtimes.push(runtime);
+    await runtime.start();
+
+    await runtime.createCheckpoint("panel");
+
+    expect(calls[0]).toEqual({
+      method: PREMIERE_METHODS.CHECKPOINT_SEQUENCE,
+      params: {
+        action: "create",
+        label: "panel",
+        backupBinName: "_Pulse_Backups",
+      },
+      tier: "mutate",
+    });
+    expect(calls[1]?.method).toBe(PREMIERE_METHODS.GET_LIVE_CONTEXT);
+    expect(calls[1]?.tier).toBe("read");
+    expect(runtime.getSnapshot().liveContext?.targetName).toBe("Main Edit");
+    expect(runtime.getSnapshot().liveContext?.timecode).toBe("00:00:04:00");
+    expect(runtime.getSnapshot().lastKnownUndoStackIndex).toBe(14);
+    expect(runtime.getSnapshot().actionLogs).toHaveLength(0);
+  });
+
+  it("serializes refreshLiveContext() and post-mutation refreshes strictly through PulsePanelServer FIFO queue (maxActive === 1, zero poll logs)", async () => {
+    const discoveryFilePath = await makeDiscoveryPath();
+    const secretStore = new MemorySecretStore();
+
+    let activeCount = 0;
+    let maxActive = 0;
+    let liveContextCalls = 0;
+    let releaseFirstRpc!: () => void;
+    const firstRpcBlocked = new Promise<void>((resolve) => {
+      releaseFirstRpc = resolve;
+    });
+    let firstRpcEntered!: () => void;
+    const firstRpcStarted = new Promise<void>((resolve) => {
+      firstRpcEntered = resolve;
+    });
+
+    const adapter = createMockAdapter({
+      onExecute: async (method, params) => {
+        activeCount += 1;
+        maxActive = Math.max(maxActive, activeCount);
+        try {
+          if (method === PREMIERE_METHODS.CREATE_SEQUENCE) {
+            const name = (params as { name?: string }).name ?? "Seq";
+            if (name === "FirstRpc") {
+              firstRpcEntered();
+              await firstRpcBlocked;
+            } else {
+              await new Promise((resolve) => setTimeout(resolve, 15));
+            }
+            return {
+              sequence: {
+                sequenceId: `seq-${name}`,
+                name,
+                width: 1920,
+                height: 1080,
+                frameRate: 30,
+                timebaseTicks: "8467200000",
+                durationSec: 10,
+                videoTrackCount: 1,
+                audioTrackCount: 1,
+              },
+              mode: "clone",
+            };
+          }
+          if (method === PREMIERE_METHODS.GET_LIVE_CONTEXT) {
+            liveContextCalls += 1;
+            await new Promise((resolve) => setTimeout(resolve, 15));
+            return {
+              hasActiveSequence: true,
+              sequence: {
+                sequenceId: "seq-live",
+                name: `Live #${liveContextCalls}`,
+                width: 1920,
+                height: 1080,
+                frameRate: 30,
+                timebaseTicks: "8467200000",
+                durationSec: 10,
+                videoTrackCount: 1,
+                audioTrackCount: 1,
+              },
+              playheadSec: liveContextCalls,
+              playheadTicks: String(liveContextCalls * 254016000000),
+              timecode: `00:00:0${liveContextCalls}:00`,
+              selectedVideoClips: [],
+              selectedAudioClips: [],
+            };
+          }
+          throw new PulseError("ERR_INVALID_PARAMS", `Unhandled method: ${method}`);
+        } finally {
+          activeCount -= 1;
+        }
+      },
+    });
+
+    const runtime = new PremierePanelRuntime({
+      adapter,
+      secretStore,
+      port: 0,
+      discoveryFilePath,
+      liveContextPollMs: 30,
+    });
+    runtimes.push(runtime);
+    const { port } = await runtime.start();
+    await runtime.startPairing("claude-code");
+
+    const client = new PulseAgentClient({
+      app: "premiere",
+      clientId: "claude-code",
+      secretStore,
+      port,
+    });
+    clients.push(client);
+    await client.connect();
+
+    // Launch an in-flight mutating RPC, trigger manual refresh + background ticks while it is active
+    const rpc1 = client.request(
+      PREMIERE_METHODS.CREATE_SEQUENCE,
+      { name: "FirstRpc", mode: "clone" },
+      { tier: "mutate" },
+    );
+    try {
+      await firstRpcStarted;
+      const callsBeforeFirstRpc = liveContextCalls;
+
+      const manualRefresh = runtime.refreshLiveContext();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      // Poll must wait in FIFO queue while FirstRpc holds the host
+      expect(liveContextCalls).toBe(callsBeforeFirstRpc);
+
+      // Queue a second back-to-back mutating RPC before releasing FirstRpc
+      const rpc2 = client.request(
+        PREMIERE_METHODS.CREATE_SEQUENCE,
+        { name: "SecondRpc", mode: "clone" },
+        { tier: "mutate" },
+      );
+      releaseFirstRpc();
+
+      await Promise.all([rpc1, manualRefresh, rpc2]);
+      await waitFor(() => liveContextCalls >= callsBeforeFirstRpc + 2);
+      await runtime.stop();
+
+      expect(maxActive).toBe(1);
+      expect(liveContextCalls).toBeGreaterThanOrEqual(callsBeforeFirstRpc + 2);
+      expect(
+        runtime
+          .getSnapshot()
+          .actionLogs.every((entry) => entry.method !== PREMIERE_METHODS.GET_LIVE_CONTEXT),
+      ).toBe(true);
+      expect(runtime.getSnapshot().actionLogs.map((entry) => entry.method)).toEqual([
+        PREMIERE_METHODS.CREATE_SEQUENCE,
+        PREMIERE_METHODS.CREATE_SEQUENCE,
+      ]);
+    } finally {
+      releaseFirstRpc();
+    }
   });
 });
 

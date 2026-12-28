@@ -186,6 +186,8 @@ interface AeCompItem extends AeItem {
   duration: number;
   pixelAspect: number;
   time: number;
+  workAreaStart?: number;
+  workAreaDuration?: number;
   motionBlur?: boolean;
   shutterAngle?: number;
   bgColor?: number[];

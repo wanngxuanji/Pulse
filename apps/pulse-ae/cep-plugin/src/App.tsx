@@ -1,5 +1,5 @@
 import { PulsePanelApp } from "@pulse/panel-ui";
-import type { AeEffectInfo, ApprovalDecision } from "@pulse/protocol";
+import type { AeEffectInfo, ApprovalDecision, LiveContextSummary } from "@pulse/protocol";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import type { AePanelRuntimeSnapshot } from "./panel-runtime.js";
 
@@ -9,6 +9,7 @@ export interface PanelRuntimeController {
   startPairing(clientId: string): Promise<unknown>;
   revokeClient(clientId: string): Promise<void>;
   rescanEffects(): Promise<AeEffectInfo[]>;
+  refreshLiveContext(): Promise<LiveContextSummary | null>;
   resolveApproval(requestId: string, decision: ApprovalDecision): void;
   setConfirmMutations(enabled: boolean): void;
   setAllowDestructive(enabled: boolean): void;
@@ -40,6 +41,7 @@ interface CepRuntimeModule {
     discoveryFilePath: string;
   }) => PanelRuntimeController;
   WindowsDpapiSecretStore: new () => unknown;
+  createPlatformSecretStore: () => unknown;
   DEFAULT_PORTS: { "after-effects": number };
 }
 
@@ -78,6 +80,8 @@ function createPreviewController(): PanelRuntimeController {
     actionLogs: [],
     effects: [],
     isScanningEffects: false,
+    liveContext: null,
+    isRefreshingContext: false,
     pendingApproval: null,
     confirmMutations: false,
     allowDestructive: false,
@@ -108,6 +112,9 @@ function createPreviewController(): PanelRuntimeController {
     },
     async rescanEffects() {
       return [];
+    },
+    async refreshLiveContext() {
+      return snapshot.liveContext;
     },
     resolveApproval() {
       update({ pendingApproval: null });
@@ -155,6 +162,7 @@ function createCepController(): { controller: PanelRuntimeController; error: str
     const nodeOs = nodeRequire("node:os") as NodeOsModule;
     const nodeProcess = nodeRequire("node:process") as {
       env: Record<string, string | undefined>;
+      platform?: string;
       cwd(): string;
     };
 
@@ -163,9 +171,14 @@ function createCepController(): { controller: PanelRuntimeController; error: str
     const runtimePath = nodePath.resolve(nodePath.join(extDir, "panel-runtime.cjs"));
     const runtimeMod = nodeRequire(runtimePath) as CepRuntimeModule;
 
-    const localAppData =
-      nodeProcess.env.LOCALAPPDATA ?? nodePath.join(nodeOs.homedir(), "AppData", "Local");
-    const discoveryFilePath = nodePath.join(localAppData, "Pulse", "endpoints.json");
+    const dataDir =
+      nodeProcess.platform === "darwin"
+        ? nodePath.join(nodeOs.homedir(), "Library", "Application Support", "Pulse")
+        : nodePath.join(
+            nodeProcess.env.LOCALAPPDATA ?? nodePath.join(nodeOs.homedir(), "AppData", "Local"),
+            "Pulse",
+          );
+    const discoveryFilePath = nodePath.join(dataDir, "endpoints.json");
 
     const evalScript = (script: string): Promise<string> =>
       new Promise<string>((resolve) => {
@@ -175,7 +188,7 @@ function createCepController(): { controller: PanelRuntimeController; error: str
       });
 
     const adapter = new runtimeMod.AeCepHostAdapter({ evalScript });
-    const secretStore = new runtimeMod.WindowsDpapiSecretStore();
+    const secretStore = runtimeMod.createPlatformSecretStore();
     const controller = new runtimeMod.AePanelRuntime({
       adapter,
       secretStore,
@@ -285,6 +298,15 @@ export function App({ runtime: injectedRuntime }: AppProps) {
         actionLogs={snapshot.actionLogs}
         effects={snapshot.effects}
         isScanningEffects={snapshot.isScanningEffects}
+        liveContext={snapshot.liveContext}
+        isRefreshingContext={snapshot.isRefreshingContext}
+        onRefreshContext={async () => {
+          await state.controller.refreshLiveContext();
+        }}
+        onQuickAction={async () => {
+          await state.controller.undoLast();
+        }}
+        quickActionLabel="Undo"
         pendingApproval={snapshot.pendingApproval}
         confirmMutations={snapshot.confirmMutations}
         allowDestructive={snapshot.allowDestructive}

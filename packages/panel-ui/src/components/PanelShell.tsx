@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import type { PulseAppId } from "@pulse/protocol";
 import type { ConnectionState, PanelShellProps, PanelTab } from "../types.js";
+import { LiveContextBar } from "./LiveContextBar.js";
 
 const APP_TITLES: Record<PulseAppId, string> = {
   "after-effects": "Pulse · After Effects",
@@ -110,6 +111,11 @@ export function PanelShell({
   onTabChange,
   pendingApproval,
   approveAllUntil,
+  liveContext,
+  isRefreshingContext,
+  onRefreshContext,
+  onQuickAction,
+  quickActionLabel,
   onResolveApproval,
   onToggleLock,
   activityAlertCount = 0,
@@ -265,6 +271,17 @@ export function PanelShell({
             </button>
           </div>
         </section>
+      ) : null}
+
+      {liveContext !== undefined || onRefreshContext || onQuickAction ? (
+        <LiveContextBar
+          app={app}
+          context={liveContext ?? null}
+          isRefreshing={isRefreshingContext}
+          onRefresh={onRefreshContext}
+          onQuickAction={onQuickAction}
+          quickActionLabel={quickActionLabel}
+        />
       ) : null}
 
       <nav className="pulse-tabs" role="tablist" aria-label="Pulse panel sections">

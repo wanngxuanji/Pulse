@@ -5,6 +5,15 @@ export {
   type EvalScriptFn,
 } from "./ae-host-adapter.js";
 export {
+  findAerenderBinary,
+  resolveDefaultAerenderPath,
+  runAerenderClip,
+  type AerenderClipOptions,
+  type AerenderClipResult,
+  type ExecFileFn,
+  type FindAerenderOptions,
+} from "./aerender-runner.js";
+export {
   AePanelRuntime,
   type AePanelRuntimeOptions,
   type AePanelRuntimeSnapshot,

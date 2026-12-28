@@ -5,6 +5,7 @@ import type {
   ApprovalDecision,
   ApprovalRequest,
   HostCapabilities,
+  LiveContextSummary,
   PulseAppId,
 } from "@pulse/protocol";
 
@@ -17,6 +18,15 @@ export interface ActivePairingDisplay {
   pin: string;
   pairingKey: string;
   expiresAt: number;
+}
+
+export interface LiveContextBarProps {
+  app: PulseAppId;
+  context: LiveContextSummary | null;
+  isRefreshing?: boolean;
+  onRefresh?: () => void | Promise<void>;
+  onQuickAction?: () => void | Promise<void>;
+  quickActionLabel?: string;
 }
 
 export interface PulsePanelProps {
@@ -34,6 +44,11 @@ export interface PulsePanelProps {
   allowDestructive: boolean;
   approveAllUntil?: number | null;
   activePairing: ActivePairingDisplay | null;
+  liveContext?: LiveContextSummary | null;
+  isRefreshingContext?: boolean;
+  onRefreshContext?: () => void | Promise<void>;
+  onQuickAction?: () => void | Promise<void>;
+  quickActionLabel?: string;
   onStartPairing: (clientId: string) => void | Promise<void>;
   onRevokeClient: (clientId: string) => void | Promise<void>;
   onToggleConfirmMutations: (enabled: boolean) => void;
@@ -54,6 +69,11 @@ export interface PanelShellProps {
   onTabChange: (tab: PanelTab) => void;
   pendingApproval: ApprovalRequest | null;
   approveAllUntil?: number | null;
+  liveContext?: LiveContextSummary | null;
+  isRefreshingContext?: boolean;
+  onRefreshContext?: () => void | Promise<void>;
+  onQuickAction?: () => void | Promise<void>;
+  quickActionLabel?: string;
   onResolveApproval: (requestId: string, decision: ApprovalDecision) => void;
   onToggleLock?: () => void;
   activityAlertCount?: number;

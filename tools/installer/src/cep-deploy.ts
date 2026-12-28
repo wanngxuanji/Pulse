@@ -10,6 +10,8 @@ export const CSXS_REGISTRY_KEYS = [
   "HKCU\\Software\\Adobe\\CSXS.12",
 ] as const;
 
+export const CSXS_MACOS_DOMAINS = ["com.adobe.CSXS.11", "com.adobe.CSXS.12"] as const;
+
 export interface ExecFileOptions {
   windowsHide?: boolean;
   timeout?: number;
@@ -263,5 +265,46 @@ export async function enableWindowsCsxsDebugMode(
     applied: true,
     dryRun: false,
     keys: [...CSXS_REGISTRY_KEYS],
+  };
+}
+
+/**
+ * Enables Adobe CEP `PlayerDebugMode = "1"` on macOS for `com.adobe.CSXS.11`
+ * and `com.adobe.CSXS.12` using `defaults write` with `shell: false`.
+ */
+export async function enableMacOsCsxsDebugMode(
+  options: EnableCsxsDebugModeOptions = {},
+): Promise<EnableCsxsDebugModeResult> {
+  const platform = options.platform ?? process.platform;
+  const dryRun = options.dryRun === true;
+
+  if (platform !== "darwin") {
+    return {
+      applied: false,
+      dryRun,
+      keys: [],
+      skippedReason: `CSXS defaults debug mode only applies to macOS (current platform: ${platform})`,
+    };
+  }
+
+  if (dryRun) {
+    return {
+      applied: false,
+      dryRun: true,
+      keys: [...CSXS_MACOS_DOMAINS],
+    };
+  }
+
+  const execImpl = options.execFileImpl ?? defaultExecFile;
+  for (const domain of CSXS_MACOS_DOMAINS) {
+    await execImpl("defaults", ["write", domain, "PlayerDebugMode", "1"], {
+      windowsHide: true,
+    });
+  }
+
+  return {
+    applied: true,
+    dryRun: false,
+    keys: [...CSXS_MACOS_DOMAINS],
   };
 }

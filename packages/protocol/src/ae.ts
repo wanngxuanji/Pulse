@@ -1,4 +1,9 @@
 import { z } from "zod";
+import {
+  CaptureClipFilmstripSchema,
+  CaptureClipModeSchema,
+  CaptureClipQaSummarySchema,
+} from "./live-context.js";
 
 const FFX_EXT_RE = /\.ffx$/i;
 
@@ -20,6 +25,8 @@ export const AE_METHODS = {
   TEXT_ANIMATE: "ae.text_animate",
   MASK_AND_MATTE: "ae.mask_and_matte",
   BATCH_EXECUTE: "ae.batch_execute",
+  GET_LIVE_CONTEXT: "ae.get_live_context",
+  CAPTURE_CLIP: "ae.capture_clip",
 } as const;
 
 export type AeMethod = (typeof AE_METHODS)[keyof typeof AE_METHODS];
@@ -763,3 +770,87 @@ export const AeBatchExecuteResultSchema = z.object({
   reviewFindings: z.array(AeMotionReviewFindingSchema).default([]),
 });
 export type AeBatchExecuteResult = z.infer<typeof AeBatchExecuteResultSchema>;
+
+export const AeSelectedLayerRefSchema = z
+  .object({
+    index: z.number().int().positive(),
+    name: z.string(),
+    layerType: z.string().min(1),
+  })
+  .strict();
+export type AeSelectedLayerRef = z.infer<typeof AeSelectedLayerRefSchema>;
+
+export const AeGetLiveContextParamsSchema = z
+  .object({
+    compId: z.number().int().positive().optional(),
+    compName: z.string().min(1).optional(),
+  })
+  .strict();
+export type AeGetLiveContextParams = z.infer<typeof AeGetLiveContextParamsSchema>;
+
+export const AeGetLiveContextResultSchema = z
+  .object({
+    hasActiveComp: z.boolean(),
+    comp: AeCompSummarySchema.nullable(),
+    projectPath: z.string().nullable().optional(),
+    playheadSec: z.number().finite().nonnegative().nullable(),
+    timecode: z.string().nullable(),
+    workAreaStartSec: z.number().finite().nonnegative().nullable(),
+    workAreaDurationSec: z.number().finite().nonnegative().nullable(),
+    selectedLayers: z.array(AeSelectedLayerRefSchema).default([]),
+  })
+  .strict();
+export type AeGetLiveContextResult = z.infer<typeof AeGetLiveContextResultSchema>;
+
+export const AeCaptureClipParamsSchema = z
+  .object({
+    compId: z.number().int().positive().optional(),
+    compName: z.string().min(1).optional(),
+    startSec: z.number().finite().nonnegative().optional(),
+    endSec: z.number().finite().positive().optional(),
+    durationSec: z.number().finite().positive().max(30).default(5),
+    includeFilmstrip: z.boolean().default(true),
+    filmstripCount: z.number().int().min(2).max(9).default(6),
+    allowFilmstripFallback: z.boolean().default(true),
+    preferSoftwareFallback: z.boolean().default(true),
+    outputPath: z.string().trim().min(1).optional(),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    if (val.startSec !== undefined && val.endSec !== undefined) {
+      if (val.endSec <= val.startSec) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["endSec"],
+          message: "endSec must be greater than startSec",
+        });
+      } else if (val.endSec - val.startSec > 30) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["endSec"],
+          message: "Captured clip duration (endSec - startSec) cannot exceed 30 seconds",
+        });
+      }
+    }
+  });
+export type AeCaptureClipParams = z.infer<typeof AeCaptureClipParamsSchema>;
+
+export const AeCaptureClipResultSchema = z
+  .object({
+    compName: z.string().min(1),
+    mode: CaptureClipModeSchema,
+    startSec: z.number().finite().nonnegative(),
+    endSec: z.number().finite().nonnegative(),
+    durationSec: z.number().finite().nonnegative(),
+    width: z.number().int().positive(),
+    height: z.number().int().positive(),
+    clipPath: z.string().min(1).nullable(),
+    mimeType: z.enum(["video/mp4", "image/png"]),
+    byteLength: z.number().int().positive(),
+    usedSoftwareFallback: z.boolean().default(false),
+    filmstrip: CaptureClipFilmstripSchema.optional(),
+    qa: CaptureClipQaSummarySchema.optional(),
+    warnings: z.array(z.string()).default([]),
+  })
+  .strict();
+export type AeCaptureClipResult = z.infer<typeof AeCaptureClipResultSchema>;

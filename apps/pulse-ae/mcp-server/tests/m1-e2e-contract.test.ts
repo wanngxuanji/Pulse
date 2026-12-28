@@ -985,5 +985,10 @@ describe("M1 end-to-end contract suite", () => {
         `Tier mismatch for ${method} (${JSON.stringify(params)})`,
       ).toBe(resolveAeMethodTier(method, params));
     }
+
+    expect(resolveAeToolTier(AE_METHODS.GET_LIVE_CONTEXT)).toBe("read");
+    expect(resolveAeMethodTier(AE_METHODS.GET_LIVE_CONTEXT)).toBe("read");
+    expect(resolveAeToolTier(AE_METHODS.CAPTURE_CLIP)).toBe("read");
+    expect(resolveAeMethodTier(AE_METHODS.CAPTURE_CLIP)).toBe("read");
   });
 });

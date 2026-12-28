@@ -11,6 +11,7 @@ export {
   type EvalScriptFn,
   type PremiereCepHostAdapterOptions,
 } from "./premiere-host-adapter.js";
+export { stitchPngFilmstrip } from "./png-filmstrip.js";
 export {
   PremierePanelRuntime,
   type PremierePanelRuntimeOptions,

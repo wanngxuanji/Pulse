@@ -44,7 +44,7 @@ function cepAssetsPlugin(): Plugin {
         stdin: {
           contents: [
             'export { PremiereCepHostAdapter, PremierePanelRuntime } from "./src/index.ts";',
-            'export { DEFAULT_PORTS, WindowsDpapiSecretStore } from "@pulse/security";',
+            'export { DEFAULT_PORTS, WindowsDpapiSecretStore, createPlatformSecretStore } from "@pulse/security";',
           ].join("\n"),
           resolveDir: pluginRoot,
           loader: "ts",

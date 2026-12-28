@@ -8,6 +8,8 @@ import {
   AeApplyEffectResultSchema,
   AeBatchExecuteParamsSchema,
   AeBatchExecuteResultSchema,
+  AeCaptureClipParamsSchema,
+  AeCaptureClipResultSchema,
   AeCaptureFrameParamsSchema,
   AeCaptureFrameResultSchema,
   AeCompDetailResultSchema,
@@ -15,6 +17,8 @@ import {
   AeCreateCompResultSchema,
   AeGetCompDetailParamsSchema,
   AeGetLayerPropertiesParamsSchema,
+  AeGetLiveContextParamsSchema,
+  AeGetLiveContextResultSchema,
   AeHealthCheckResultSchema,
   AeLayerPropertiesResultSchema,
   AeListEffectsParamsSchema,
@@ -53,6 +57,7 @@ const EmptyParamsSchema = z.object({});
 
 const READ_TIMEOUT_MS = 30_000;
 const CAPTURE_FRAME_TIMEOUT_MS = 45_000;
+const CAPTURE_CLIP_TIMEOUT_MS = 95_000;
 const MUTATION_TIMEOUT_MS = 75_000;
 
 const AeCaptureFrameMcpParamsSchema = AeCaptureFrameParamsSchema.omit({
@@ -113,7 +118,9 @@ const READ_METHODS = new Set<string>([
   AE_METHODS.LIST_EFFECTS,
   AE_METHODS.GET_COMP_DETAIL,
   AE_METHODS.GET_LAYER_PROPERTIES,
+  AE_METHODS.GET_LIVE_CONTEXT,
   AE_METHODS.CAPTURE_FRAME,
+  AE_METHODS.CAPTURE_CLIP,
 ]);
 
 /**
@@ -274,7 +281,7 @@ function registerJsonTool<TResult>(
   );
 }
 
-/** Registers all 18 dedicated After Effects MCP tools on the provided `McpServer`. */
+/** Registers all 20 dedicated After Effects MCP tools on the provided `McpServer`. */
 export function registerAeTools(server: McpServer, invoker: AeRpcInvoker): void {
   registerJsonTool(server, invoker, {
     name: "ae_health_check",
@@ -324,6 +331,16 @@ export function registerAeTools(server: McpServer, invoker: AeRpcInvoker): void 
     annotations: READ_ANNOTATIONS,
     inputSchema: AeGetLayerPropertiesParamsSchema,
     resultSchema: AeLayerPropertiesResultSchema,
+  });
+
+  registerJsonTool(server, invoker, {
+    name: "ae_get_live_context",
+    description:
+      "Read live After Effects context for the active or targeted composition: playhead timecode, work area bounds, saved project path, and selected layers.",
+    method: AE_METHODS.GET_LIVE_CONTEXT,
+    annotations: READ_ANNOTATIONS,
+    inputSchema: AeGetLiveContextParamsSchema,
+    resultSchema: AeGetLiveContextResultSchema,
   });
 
   server.registerTool(
@@ -376,6 +393,78 @@ export function registerAeTools(server: McpServer, invoker: AeRpcInvoker): void 
             },
           ],
         };
+      } catch (err) {
+        return formatToolError(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    "ae_capture_clip",
+    {
+      description:
+        "Capture a short (<=30s) After Effects composition preview clip via aerender (with automatic GPU OOM software fallback, optional FFmpeg QA, and an opaque PNG filmstrip contact sheet; degrades cleanly to filmstrip_fallback when the project is unsaved or aerender is unavailable).",
+      inputSchema: unwrapEffectsSchema(AeCaptureClipParamsSchema),
+      annotations: READ_ANNOTATIONS,
+    },
+    async (args: unknown) => {
+      try {
+        const parsedParams = AeCaptureClipParamsSchema.safeParse(args ?? {});
+        if (!parsedParams.success) {
+          throw new PulseError(
+            "ERR_INVALID_PARAMS",
+            parsedParams.error.issues.map((i) => i.message).join("; ") || "Invalid tool arguments",
+          );
+        }
+        const raw = await invoker.invoke(AE_METHODS.CAPTURE_CLIP, parsedParams.data, {
+          tier: "read",
+          timeoutMs: CAPTURE_CLIP_TIMEOUT_MS,
+        });
+        const result = validateResult(AE_METHODS.CAPTURE_CLIP, AeCaptureClipResultSchema, raw);
+
+        const metadata: Record<string, unknown> = {
+          compName: result.compName,
+          mode: result.mode,
+          startSec: result.startSec,
+          endSec: result.endSec,
+          durationSec: result.durationSec,
+          width: result.width,
+          height: result.height,
+          clipPath: result.clipPath,
+          mimeType: result.mimeType,
+          byteLength: result.byteLength,
+          usedSoftwareFallback: result.usedSoftwareFallback,
+          ...(result.qa ? { qa: result.qa } : {}),
+          ...(result.filmstrip
+            ? {
+                filmstrip: {
+                  mimeType: result.filmstrip.mimeType,
+                  width: result.filmstrip.width,
+                  height: result.filmstrip.height,
+                  times: result.filmstrip.times,
+                  byteLength: result.filmstrip.byteLength,
+                },
+              }
+            : {}),
+          warnings: result.warnings,
+        };
+
+        const content: CallToolResult["content"] = [
+          {
+            type: "text",
+            text: JSON.stringify(metadata, null, 2),
+          },
+        ];
+
+        if (result.filmstrip) {
+          content.push({
+            type: "image",
+            mimeType: result.filmstrip.mimeType,
+            data: result.filmstrip.base64,
+          });
+        }
+
+        return { content };
       } catch (err) {
         return formatToolError(err);
       }

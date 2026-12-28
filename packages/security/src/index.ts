@@ -22,6 +22,13 @@ export {
   WindowsDpapiSecretStore,
   type WindowsDpapiSecretStoreOptions,
 } from "./keystore/windows-dpapi.js";
+export {
+  MacOsKeychainSecretStore,
+  type MacOsKeychainSecretStoreOptions,
+  type SecurityCommandResult,
+  type SecurityCommandRunner,
+} from "./keystore/macos-keychain.js";
+export { createPlatformSecretStore, type PlatformSecretStoreOptions } from "./keystore/platform.js";
 
 export {
   DEFAULT_PORTS,

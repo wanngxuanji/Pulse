@@ -589,6 +589,7 @@ export async function runCli(argv: string[], deps: CliRuntimeDeps = {}): Promise
           port: command.port,
           secretStore: deps.secretStore,
           secretsDir: deps.secretsDir,
+          platform: deps.platform,
           verifyClientFactory: deps.verifyClientFactory,
         });
         stdout(command.json ? `${JSON.stringify(result, null, 2)}\n` : formatPairResult(result));

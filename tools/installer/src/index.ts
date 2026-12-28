@@ -1,6 +1,8 @@
 export {
   CEP_BUNDLE_IDS,
   CEP_HOST_JSX_FILES,
+  MACOS_ADOBE_APP_BUNDLES,
+  MACOS_ADOBE_APP_DIRS,
   resolveCepExtensionsDir,
   resolveDefaultRepoRoot,
   resolveMcpConfigPath,
@@ -22,9 +24,11 @@ export {
 } from "./mcp-config.js";
 
 export {
+  CSXS_MACOS_DOMAINS,
   CSXS_REGISTRY_KEYS,
   defaultExecFile,
   deployCepExtension,
+  enableMacOsCsxsDebugMode,
   enableWindowsCsxsDebugMode,
   inspectCepBundle,
   type CepBundleValidationResult,
