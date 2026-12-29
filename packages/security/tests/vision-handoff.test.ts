@@ -136,7 +136,7 @@ describe("@pulse/security hardened loopback vision handoff", () => {
   it("rejects path traversal, arbitrary external files, bad filenames, and symlinks without unlinking external targets", async () => {
     const root = await makeTempDir();
     const handoffDir = path.join(root, VISION_HANDOFF_DIR_NAME);
-    await mkdir(handoffDir, { recursive: true });
+    await mkdir(handoffDir, { recursive: true, mode: 0o700 });
 
     const externalPayload = Buffer.from("sensitive-external-data");
     const externalSha = createHash("sha256").update(externalPayload).digest("hex");
@@ -286,7 +286,7 @@ describe("@pulse/security hardened loopback vision handoff", () => {
     expect(await sweepStaleVisionHandoffFiles({ handoffDir: missingDir })).toBe(0);
 
     const handoffDir = path.join(root, VISION_HANDOFF_DIR_NAME);
-    await mkdir(handoffDir, { recursive: true });
+    await mkdir(handoffDir, { recursive: true, mode: 0o700 });
 
     const nowMs = Date.now();
     const oldTime = new Date(nowMs - 10 * 60 * 1000);
@@ -423,7 +423,7 @@ describe("@pulse/security hardened loopback vision handoff", () => {
   it("rejects external and UNC paths lexically before any lstat/SMB syscall", async () => {
     const root = await makeTempDir("pulse-vision-unc-");
     const handoffDir = path.join(root, "handoff");
-    await mkdir(handoffDir, { recursive: true });
+    await mkdir(handoffDir, { recursive: true, mode: 0o700 });
 
     const started = Date.now();
     await expectPulseError(
