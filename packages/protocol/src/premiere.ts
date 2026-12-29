@@ -519,7 +519,7 @@ export const PremiereMotionKeyframeSchema = z
       "volumeDb",
     ]),
     timeOffsetSec: z.number().finite().nonnegative(),
-    value: z.union([z.number().finite(), z.tuple([z.number().finite(), z.number().finite()])]),
+    value: z.union([z.number().finite(), z.array(z.number().finite()).length(2)]),
     interpolation: z.enum(["linear", "bezier", "hold"]).default("linear"),
   })
   .strict();
@@ -528,8 +528,8 @@ export type PremiereMotionKeyframe = z.infer<typeof PremiereMotionKeyframeSchema
 export const PremiereClipMotionItemSchema = z
   .object({
     target: PremiereClipTargetSchema,
-    position: z.tuple([z.number().finite(), z.number().finite()]).optional(),
-    anchorPoint: z.tuple([z.number().finite(), z.number().finite()]).optional(),
+    position: z.array(z.number().finite()).length(2).optional(),
+    anchorPoint: z.array(z.number().finite()).length(2).optional(),
     scale: z.number().finite().positive().optional(),
     scaleWidth: z.number().finite().positive().optional(),
     uniformScale: z.boolean().optional(),

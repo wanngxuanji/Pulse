@@ -1519,4 +1519,22 @@ describe("@pulse/premiere-mcp tools", () => {
     expect(invokeMock).toHaveBeenCalledTimes(callsBeforeMedia);
     expect(mediaServices.probe).toHaveBeenCalledWith("C:\\Media\\interview.mp4");
   });
+
+  it("emits tuple-free JSON Schemas (no prefixItems or array-typed items) for full Gemini/Antigravity MCP compatibility", async () => {
+    const { client } = await createHarness();
+    const { tools } = await client.listTools();
+    expect(tools).toHaveLength(31);
+
+    const hasTupleSchema = (node: unknown): boolean => {
+      if (node === null || typeof node !== "object") return false;
+      if (Array.isArray(node)) return node.some((item) => hasTupleSchema(item));
+      const record = node as Record<string, unknown>;
+      if ("prefixItems" in record) return true;
+      if (Array.isArray(record.items)) return true;
+      return Object.values(record).some((val) => hasTupleSchema(val));
+    };
+
+    const offending = tools.filter((t) => hasTupleSchema(t.inputSchema)).map((t) => t.name);
+    expect(offending).toEqual([]);
+  });
 });

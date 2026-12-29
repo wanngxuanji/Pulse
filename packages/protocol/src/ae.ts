@@ -31,17 +31,14 @@ export const AE_METHODS = {
 
 export type AeMethod = (typeof AE_METHODS)[keyof typeof AE_METHODS];
 
-export const AeColorRgbSchema = z.tuple([
-  z.number().finite().min(0).max(1),
-  z.number().finite().min(0).max(1),
-  z.number().finite().min(0).max(1),
-]);
+export const AeColorRgbSchema = z.array(z.number().finite().min(0).max(1)).length(3);
 export type AeColorRgb = z.infer<typeof AeColorRgbSchema>;
 
-export const AeVec2Or3Schema = z.union([
-  z.tuple([z.number().finite(), z.number().finite()]),
-  z.tuple([z.number().finite(), z.number().finite(), z.number().finite()]),
-]);
+export const AeVec2Schema = z.array(z.number().finite()).length(2);
+export const AeVec2PositiveSchema = z.array(z.number().finite().positive()).length(2);
+export const AeVec2NonNegativeSchema = z.array(z.number().finite().nonnegative()).length(2);
+
+export const AeVec2Or3Schema = z.array(z.number().finite()).min(2).max(3);
 export type AeVec2Or3 = z.infer<typeof AeVec2Or3Schema>;
 
 export const AePropertyPathSegmentSchema = z.union([
@@ -85,16 +82,13 @@ export type AeTextStyleInput = z.infer<typeof AeTextStyleInputSchema>;
 
 export const AeShapeSpecSchema = z.object({
   type: z.enum(["rect", "ellipse", "star", "polygon", "path"]),
-  size: z.tuple([z.number().finite().positive(), z.number().finite().positive()]).optional(),
-  position: z.tuple([z.number().finite(), z.number().finite()]).optional(),
+  size: AeVec2PositiveSchema.optional(),
+  position: AeVec2Schema.optional(),
   roundness: z.number().finite().nonnegative().optional(),
   points: z.number().int().min(3).max(100).optional(),
   outerRadius: z.number().finite().positive().optional(),
   innerRadius: z.number().finite().positive().optional(),
-  vertices: z
-    .array(z.tuple([z.number().finite(), z.number().finite()]))
-    .min(2)
-    .optional(),
+  vertices: z.array(AeVec2Schema).min(2).optional(),
   closed: z.boolean().optional(),
   fillColor: AeColorRgbSchema.optional(),
   fillOpacity: z.number().finite().min(0).max(100).optional(),
@@ -264,7 +258,7 @@ export const AeAddLayerParamsSchema = z.object({
   color: AeColorRgbSchema.optional(),
   text: z.string().optional(),
   duration: z.number().finite().positive().optional(),
-  boxSize: z.tuple([z.number().finite().positive(), z.number().finite().positive()]).optional(),
+  boxSize: AeVec2PositiveSchema.optional(),
   textStyle: AeTextStyleInputSchema.optional(),
   shapeSpec: AeShapeSpecSchema.optional(),
   position: AeVec2Or3Schema.optional(),
@@ -624,7 +618,7 @@ export const AeTextAnimateParamsSchema = z.object({
   opacity: z.number().finite().min(0).max(100).optional(),
   trackingAmount: z.number().finite().optional(),
   characterOffset: z.number().int().optional(),
-  blur: z.tuple([z.number().finite().nonnegative(), z.number().finite().nonnegative()]).optional(),
+  blur: AeVec2NonNegativeSchema.optional(),
   expressionSelector: z.string().min(1).optional(),
   clipToBoundsMask: z.boolean().default(false),
 });
@@ -647,12 +641,9 @@ export const AeMaskShapeSchema = z.object({
   top: z.number().finite().optional(),
   width: z.number().finite().positive().optional(),
   height: z.number().finite().positive().optional(),
-  vertices: z
-    .array(z.tuple([z.number().finite(), z.number().finite()]))
-    .min(3)
-    .optional(),
-  inTangents: z.array(z.tuple([z.number().finite(), z.number().finite()])).optional(),
-  outTangents: z.array(z.tuple([z.number().finite(), z.number().finite()])).optional(),
+  vertices: z.array(AeVec2Schema).min(3).optional(),
+  inTangents: z.array(AeVec2Schema).optional(),
+  outTangents: z.array(AeVec2Schema).optional(),
   closed: z.boolean().default(true),
 });
 export type AeMaskShape = z.infer<typeof AeMaskShapeSchema>;
@@ -680,9 +671,7 @@ export const AeMaskAndMatteParamsSchema = z
           .enum(["add", "subtract", "intersect", "lighten", "darken", "difference", "none"])
           .default("add"),
         inverted: z.boolean().default(false),
-        feather: z
-          .tuple([z.number().finite().nonnegative(), z.number().finite().nonnegative()])
-          .optional(),
+        feather: AeVec2NonNegativeSchema.optional(),
         opacity: z.number().finite().min(0).max(100).optional(),
         expansion: z.number().finite().optional(),
       })
