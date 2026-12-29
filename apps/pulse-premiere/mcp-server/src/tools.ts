@@ -283,11 +283,18 @@ export function resolvePremiereToolTier(method: PremiereMethod, params?: unknown
     case PREMIERE_METHODS.MANAGE_MARKERS:
       return action === "list" ? "read" : "mutate";
     case PREMIERE_METHODS.MANAGE_TRACKS:
-      return action === "delete" ? "destructive" : "mutate";
+      return action === undefined || action === "add" || action === "set_state"
+        ? "mutate"
+        : "destructive";
     case PREMIERE_METHODS.EDIT_CLIPS:
-      return action === "remove" ? "destructive" : "mutate";
+      return action === undefined ||
+        action === "trim" ||
+        action === "move" ||
+        action === "set_enabled"
+        ? "mutate"
+        : "destructive";
     case PREMIERE_METHODS.CHECKPOINT_SEQUENCE:
-      return action === "undo" ? "destructive" : "mutate";
+      return action === undefined || action === "create" ? "mutate" : "destructive";
     case PREMIERE_METHODS.PLACE_MOGRT:
       return "mutate";
     case PREMIERE_METHODS.BATCH_EXECUTE: {

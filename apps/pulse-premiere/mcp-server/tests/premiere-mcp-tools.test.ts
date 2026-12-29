@@ -29,6 +29,7 @@ import {
   createDefaultMediaServices,
   createPremiereAgentInvoker,
   createPremiereMcpServer,
+  resolvePremiereToolTier,
   type PremiereMediaServices,
   type PremiereRpcInvoker,
 } from "../src/index.js";
@@ -738,6 +739,23 @@ describe("@pulse/premiere-mcp tools", () => {
       "cannot nest 'premiere.batch_execute'",
     );
     expect(invokeMock).toHaveBeenCalledTimes(callsBeforeNested);
+
+    // Fail closed to destructive when action uses step-reference indirection ($...)
+    for (const method of [
+      PREMIERE_METHODS.EDIT_CLIPS,
+      PREMIERE_METHODS.MANAGE_TRACKS,
+      PREMIERE_METHODS.CHECKPOINT_SEQUENCE,
+    ]) {
+      expect(resolvePremiereToolTier(method, { action: "$m.marker.name" })).toBe("destructive");
+      expect(
+        resolvePremiereToolTier(PREMIERE_METHODS.BATCH_EXECUTE, {
+          steps: [{ method, params: { action: "$m.marker.name" } }],
+        }),
+      ).toBe("destructive");
+    }
+    expect(resolvePremiereToolTier(PREMIERE_METHODS.EDIT_CLIPS)).toBe("mutate");
+    expect(resolvePremiereToolTier(PREMIERE_METHODS.MANAGE_TRACKS)).toBe("mutate");
+    expect(resolvePremiereToolTier(PREMIERE_METHODS.CHECKPOINT_SEQUENCE)).toBe("mutate");
   });
 
   it("emits native MCP image block and concise JSON metadata for premiere_capture_frame", async () => {

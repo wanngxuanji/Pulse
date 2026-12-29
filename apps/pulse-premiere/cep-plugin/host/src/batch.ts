@@ -353,7 +353,7 @@ function substituteRefsInValue(
     var rec = value as Record<string, unknown>;
     var outObj: Record<string, unknown> = {};
     for (var key in rec) {
-      if (Object.prototype.hasOwnProperty.call(rec, key)) {
+      if (Object.prototype.hasOwnProperty.call(rec, key) && !isForbiddenKey(key)) {
         outObj[key] = substituteRefsInValue(
           rec[key],
           stepResultsByIndex,
@@ -428,7 +428,7 @@ function cloneStepParamsWithSequenceId(
   }
   var copy: Record<string, unknown> = {};
   for (var key in rawParams) {
-    if (Object.prototype.hasOwnProperty.call(rawParams, key)) {
+    if (Object.prototype.hasOwnProperty.call(rawParams, key) && !isForbiddenKey(key)) {
       copy[key] = rawParams[key];
     }
   }
@@ -481,6 +481,12 @@ export function handleBatchExecute(params: Record<string, unknown>): Record<stri
       stepObj.params && typeof stepObj.params === "object"
         ? (stepObj.params as Record<string, unknown>)
         : {};
+    if (typeof stepParams.action === "string" && stepParams.action.charAt(0) === "$") {
+      throw makeHostError(
+        "ERR_INVALID_PARAMS",
+        "Step references are not permitted in 'action' parameter (step index " + String(v) + ")",
+      );
+    }
     validateRefsInValue(stepParams, definedIds, v);
 
     var stepId = typeof stepObj.id === "string" && stepObj.id.length > 0 ? stepObj.id : "";

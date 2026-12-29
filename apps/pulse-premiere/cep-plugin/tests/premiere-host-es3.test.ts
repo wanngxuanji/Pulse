@@ -2257,6 +2257,23 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
           },
         ],
       },
+      {
+        label: "step reference in action parameter blocked upfront",
+        steps: [
+          {
+            id: "m",
+            method: PREMIERE_METHODS.MANAGE_MARKERS,
+            params: { action: "add", timeSec: 1, name: "remove" },
+          },
+          {
+            method: PREMIERE_METHODS.EDIT_CLIPS,
+            params: {
+              action: "$m.marker.name",
+              target: { mediaType: "video", trackIndex: 0, clipIndex: 0 },
+            },
+          },
+        ],
+      },
     ];
 
     for (const tc of badRefCases) {
@@ -2528,6 +2545,23 @@ describe("PremiereCepHostAdapter", () => {
         ],
       }),
     ).toBe("destructive");
+
+    // Fail closed to destructive when action uses step-reference indirection ($...)
+    for (const method of [
+      PREMIERE_METHODS.EDIT_CLIPS,
+      PREMIERE_METHODS.MANAGE_TRACKS,
+      PREMIERE_METHODS.CHECKPOINT_SEQUENCE,
+    ]) {
+      expect(resolvePremiereMethodTier(method, { action: "$m.marker.name" })).toBe("destructive");
+      expect(
+        resolvePremiereMethodTier(PREMIERE_METHODS.BATCH_EXECUTE, {
+          steps: [{ method, params: { action: "$m.marker.name" } }],
+        }),
+      ).toBe("destructive");
+    }
+    expect(resolvePremiereMethodTier(PREMIERE_METHODS.EDIT_CLIPS)).toBe("mutate");
+    expect(resolvePremiereMethodTier(PREMIERE_METHODS.MANAGE_TRACKS)).toBe("mutate");
+    expect(resolvePremiereMethodTier(PREMIERE_METHODS.CHECKPOINT_SEQUENCE)).toBe("mutate");
 
     const evalScript = vi.fn();
     const adapter = new PremiereCepHostAdapter({ evalScript });
