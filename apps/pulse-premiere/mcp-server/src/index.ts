@@ -10,10 +10,12 @@ import {
   detectSilences,
   transcribeAudio,
 } from "@pulse/media-engine";
-import { PulseError, type PermissionTier } from "@pulse/protocol";
+import { PulseError, type PermissionTier, type RpcNotification } from "@pulse/protocol";
 import type { PulseAgentClient } from "@pulse/security";
 import {
+  PREMIERE_LIVE_CONTEXT_RESOURCE_URI,
   formatToolError,
+  registerPremiereResources,
   registerPremiereTools,
   resolvePremiereToolTier,
   type PremiereMediaServices,
@@ -21,7 +23,9 @@ import {
 } from "./tools.js";
 
 export {
+  PREMIERE_LIVE_CONTEXT_RESOURCE_URI,
   formatToolError,
+  registerPremiereResources,
   resolvePremiereToolTier,
   type PremiereMediaServices,
   type PremiereRpcInvoker,
@@ -100,6 +104,9 @@ export function createPremiereAgentInvoker(
         throw err;
       }
     },
+    onNotification(listener: (notification: RpcNotification) => void): () => void {
+      return opts.client.onNotification(listener);
+    },
   };
 }
 
@@ -165,7 +172,8 @@ export interface CreatePremiereMcpServerOptions {
 }
 
 /**
- * Creates an `McpServer` configured with all 30 Premiere Pro & local media/SFX tools.
+ * Creates an `McpServer` configured with all 32 Premiere Pro & local media/SFX tools
+ * plus the live context MCP resource (`pulse://premiere/live-context`).
  */
 export function createPremiereMcpServer(opts: CreatePremiereMcpServerOptions): McpServer {
   const server = new McpServer({
@@ -174,5 +182,6 @@ export function createPremiereMcpServer(opts: CreatePremiereMcpServerOptions): M
   });
   const mediaServices = opts.mediaServices ?? createDefaultMediaServices();
   registerPremiereTools(server, opts.invoker, mediaServices);
+  registerPremiereResources(server, opts.invoker);
   return server;
 }

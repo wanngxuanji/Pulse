@@ -3,11 +3,19 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { AE_METHODS, PulseError, type PermissionTier } from "@pulse/protocol";
+import { ResourceUpdatedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
+import {
+  AE_METHODS,
+  PULSE_EVENTS,
+  PulseError,
+  type PermissionTier,
+  type RpcNotification,
+} from "@pulse/protocol";
 import type { PulseAgentClient } from "@pulse/security";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseCliArgs } from "../src/cli.js";
 import {
+  AE_LIVE_CONTEXT_RESOURCE_URI,
   createAeMcpServer,
   createPulseAgentInvoker,
   resolveAeToolTier,
@@ -25,6 +33,7 @@ const EXPECTED_TOOL_NAMES = [
   "ae_get_comp_detail",
   "ae_get_layer_properties",
   "ae_get_live_context",
+  "ae_get_edit_context",
   "ae_capture_frame",
   "ae_capture_clip",
   "ae_create_comp",
@@ -51,6 +60,7 @@ interface TestHarness {
   client: Client;
   invoker: AeRpcInvoker;
   invokeMock: ReturnType<typeof vi.fn>;
+  emitNotification: (notification: RpcNotification) => void;
   close: () => Promise<void>;
 }
 
@@ -63,6 +73,7 @@ async function createHarness(
     opts: { tier: PermissionTier; timeoutMs?: number },
   ) => Promise<unknown>,
 ): Promise<TestHarness> {
+  const notificationListeners = new Set<(notification: RpcNotification) => void>();
   const invokeMock = vi.fn(
     async (method: string, params: unknown, opts: { tier: PermissionTier; timeoutMs?: number }) => {
       if (handler) {
@@ -73,6 +84,12 @@ async function createHarness(
   );
   const invoker: AeRpcInvoker = {
     invoke: invokeMock as AeRpcInvoker["invoke"],
+    onNotification(listener) {
+      notificationListeners.add(listener);
+      return () => {
+        notificationListeners.delete(listener);
+      };
+    },
   };
 
   const server = createAeMcpServer({ invoker });
@@ -85,6 +102,11 @@ async function createHarness(
     client,
     invoker,
     invokeMock,
+    emitNotification: (notification) => {
+      for (const listener of notificationListeners) {
+        listener(notification);
+      }
+    },
     close: async () => {
       await Promise.all([client.close(), server.close()]);
     },
@@ -111,13 +133,13 @@ function getTextBlock(content: ToolResultContent): string {
 }
 
 describe("@pulse/ae-mcp tools", () => {
-  it("lists all 20 exact AE tools with descriptions and JSON schemas", async () => {
+  it("lists all 21 exact AE tools with descriptions and JSON schemas", async () => {
     const { client } = await createHarness();
     const { tools } = await client.listTools();
 
     const names = tools.map((t) => t.name).sort();
     expect(names).toEqual([...EXPECTED_TOOL_NAMES].sort());
-    expect(tools).toHaveLength(20);
+    expect(tools).toHaveLength(21);
 
     for (const tool of tools) {
       expect(typeof tool.description).toBe("string");
@@ -257,6 +279,16 @@ describe("@pulse/ae-mcp tools", () => {
     expect(Object.keys(liveContext?.inputSchema.properties ?? {}).sort()).toEqual([
       "compId",
       "compName",
+    ]);
+
+    const editContext = tools.find((t) => t.name === "ae_get_edit_context");
+    expect(editContext?.annotations?.readOnlyHint).toBe(true);
+    expect(Object.keys(editContext?.inputSchema.properties ?? {}).sort()).toEqual([
+      "compId",
+      "compName",
+      "includeLayerProperties",
+      "maxLayers",
+      "maxSelectedInspect",
     ]);
 
     const captureClip = tools.find((t) => t.name === "ae_capture_clip");
@@ -665,6 +697,7 @@ describe("@pulse/ae-mcp tools", () => {
     expect(resolveAeToolTier(AE_METHODS.GET_COMP_DETAIL)).toBe("read");
     expect(resolveAeToolTier(AE_METHODS.GET_LAYER_PROPERTIES)).toBe("read");
     expect(resolveAeToolTier(AE_METHODS.GET_LIVE_CONTEXT)).toBe("read");
+    expect(resolveAeToolTier(AE_METHODS.GET_EDIT_CONTEXT)).toBe("read");
     expect(resolveAeToolTier(AE_METHODS.CAPTURE_FRAME)).toBe("read");
     expect(resolveAeToolTier(AE_METHODS.CAPTURE_CLIP)).toBe("read");
 
@@ -730,6 +763,17 @@ describe("@pulse/ae-mcp tools", () => {
       resolveAeToolTier(AE_METHODS.BATCH_EXECUTE, {
         steps: [
           { method: AE_METHODS.MODIFY_LAYER, params: { layerIndex: 1, action: "$s1.action" } },
+        ],
+      }),
+    ).toBe("destructive");
+
+    expect(
+      resolveAeToolTier(AE_METHODS.BATCH_EXECUTE, {
+        steps: [
+          {
+            method: AE_METHODS.MODIFY_LAYER,
+            params: { layerIndex: 1, action: "$steps[0].layer.name" },
+          },
         ],
       }),
     ).toBe("destructive");
@@ -1573,7 +1617,7 @@ describe("@pulse/ae-mcp tools", () => {
   it("emits tuple-free JSON Schemas (no prefixItems or array-typed items) for full Gemini/Antigravity MCP compatibility", async () => {
     const { client } = await createHarness();
     const { tools } = await client.listTools();
-    expect(tools).toHaveLength(20);
+    expect(tools).toHaveLength(21);
 
     const hasTupleSchema = (node: unknown): boolean => {
       if (node === null || typeof node !== "object") return false;
@@ -1586,5 +1630,241 @@ describe("@pulse/ae-mcp tools", () => {
 
     const offending = tools.filter((t) => hasTupleSchema(t.inputSchema)).map((t) => t.name);
     expect(offending).toEqual([]);
+  });
+
+  it("executes ae_get_edit_context as read tier and returns validated compound context", async () => {
+    const { client, invokeMock } = await createHarness(async (method) => {
+      if (method === AE_METHODS.GET_EDIT_CONTEXT) {
+        return {
+          liveContext: {
+            hasActiveComp: true,
+            comp: {
+              id: 1,
+              name: "Main",
+              width: 1920,
+              height: 1080,
+              frameRate: 30,
+              duration: 10,
+              numLayers: 2,
+            },
+            projectPath: "D:\\Projects\\Motion.aep",
+            playheadSec: 2,
+            timecode: "00:00:02:00",
+            workAreaStartSec: 0,
+            workAreaDurationSec: 10,
+            selectedLayers: [{ index: 1, name: "Title", layerType: "text" }],
+          },
+          layers: [
+            {
+              index: 1,
+              name: "Title",
+              layerType: "text",
+              enabled: true,
+              inPoint: 0,
+              outPoint: 10,
+              startTime: 0,
+              parentIndex: null,
+              effectMatchNames: [],
+            },
+          ],
+          selectedLayerDetails: [
+            {
+              compName: "Main",
+              layerIndex: 1,
+              layerName: "Title",
+              properties: [],
+            },
+          ],
+          truncatedLayers: true,
+          truncatedSelectedDetails: false,
+        };
+      }
+      return {};
+    });
+
+    const res = await client.callTool({
+      name: "ae_get_edit_context",
+      arguments: { compName: "Main", maxLayers: 1, maxSelectedInspect: 3 },
+    });
+    expect(res.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenCalledWith(
+      AE_METHODS.GET_EDIT_CONTEXT,
+      {
+        compName: "Main",
+        maxLayers: 1,
+        maxSelectedInspect: 3,
+        includeLayerProperties: true,
+      },
+      { tier: "read", timeoutMs: 30_000 },
+    );
+    const body = JSON.parse(getTextBlock(res.content as ToolResultContent));
+    expect(body).toMatchObject({
+      liveContext: { hasActiveComp: true, timecode: "00:00:02:00" },
+      truncatedLayers: true,
+      truncatedSelectedDetails: false,
+    });
+  });
+
+  it("exposes MCP Resource pulse://ae/live-context and forwards live-context push notifications to notifications/resources/updated", async () => {
+    const { client, invokeMock, emitNotification } = await createHarness(async (method) => {
+      if (method === AE_METHODS.GET_LIVE_CONTEXT) {
+        return {
+          hasActiveComp: true,
+          comp: {
+            id: 1,
+            name: "Main",
+            width: 1920,
+            height: 1080,
+            frameRate: 30,
+            duration: 10,
+            numLayers: 2,
+          },
+          projectPath: "D:\\Projects\\Motion.aep",
+          playheadSec: 4,
+          timecode: "00:00:04:00",
+          workAreaStartSec: 0,
+          workAreaDurationSec: 10,
+          selectedLayers: [],
+        };
+      }
+      return {};
+    });
+
+    const listed = await client.listResources();
+    expect(listed.resources).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          uri: AE_LIVE_CONTEXT_RESOURCE_URI,
+          mimeType: "application/json",
+        }),
+      ]),
+    );
+
+    const readRes = await client.readResource({ uri: AE_LIVE_CONTEXT_RESOURCE_URI });
+    expect(invokeMock).toHaveBeenCalledWith(
+      AE_METHODS.GET_LIVE_CONTEXT,
+      {},
+      { tier: "read", timeoutMs: 30_000 },
+    );
+    expect(readRes.contents).toHaveLength(1);
+    const firstContent = readRes.contents[0] as { uri: string; mimeType?: string; text?: string };
+    expect(firstContent.uri).toBe(AE_LIVE_CONTEXT_RESOURCE_URI);
+    expect(firstContent.mimeType).toBe("application/json");
+    expect(JSON.parse(firstContent.text ?? "{}")).toMatchObject({
+      hasActiveComp: true,
+      timecode: "00:00:04:00",
+    });
+
+    const updatedUris: string[] = [];
+    let markUpdated!: () => void;
+    const gotUpdate = new Promise<void>((resolve) => {
+      markUpdated = resolve;
+    });
+    client.setNotificationHandler(ResourceUpdatedNotificationSchema, (notif) => {
+      updatedUris.push(notif.params.uri);
+      markUpdated();
+    });
+
+    emitNotification({
+      jsonrpc: "2.0",
+      method: PULSE_EVENTS.LIVE_CONTEXT_UPDATED,
+      params: { liveContext: { app: "after-effects", timecode: "00:00:06:00" } },
+    });
+
+    await gotUpdate;
+    expect(updatedUris).toEqual([AE_LIVE_CONTEXT_RESOURCE_URI]);
+
+    // Also verify createPulseAgentInvoker delegates onNotification cleanly
+    const unsubscribeMock = vi.fn();
+    const onNotificationMock = vi.fn(() => unsubscribeMock);
+    const wiredInvoker = createPulseAgentInvoker({
+      client: {
+        connect: vi.fn(async () => {}),
+        request: vi.fn(async () => ({})),
+        onNotification: onNotificationMock,
+      } as unknown as PulseAgentClient,
+    });
+    const cb = vi.fn();
+    const unsub = wiredInvoker.onNotification?.(cb);
+    expect(onNotificationMock).toHaveBeenCalledWith(cb);
+    unsub?.();
+    expect(unsubscribeMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("emits MCP notifications/progress (0 -> 100) for ae_capture_clip and ae_batch_execute when progressToken is provided", async () => {
+    const fakeFilmstripBase64 = Buffer.from("fake-ae-filmstrip").toString("base64");
+    const { client } = await createHarness(async (method) => {
+      if (method === AE_METHODS.CAPTURE_CLIP) {
+        return {
+          compName: "Main",
+          mode: "filmstrip_fallback",
+          startSec: 0,
+          endSec: 5,
+          durationSec: 5,
+          width: 1920,
+          height: 1080,
+          clipPath: null,
+          mimeType: "image/png",
+          byteLength: 17,
+          usedSoftwareFallback: false,
+          filmstrip: {
+            mimeType: "image/png",
+            base64: fakeFilmstripBase64,
+            width: 960,
+            height: 540,
+            times: [0, 2.5, 5],
+            byteLength: 17,
+          },
+          warnings: [],
+        };
+      }
+      if (method === AE_METHODS.BATCH_EXECUTE) {
+        return {
+          ok: true,
+          undoGroupName: "Pulse: batch",
+          totalSteps: 1,
+          completedSteps: 1,
+          failedStepIndex: null,
+          receipts: [{ index: 0, method: AE_METHODS.ADD_LAYER, ok: true }],
+          reviewFindings: [],
+        };
+      }
+      return {};
+    });
+
+    const captureProgress: Array<{ progress: number; total?: number; message?: string }> = [];
+    const captureRes = await client.callTool(
+      { name: "ae_capture_clip", arguments: { startSec: 0, durationSec: 5 } },
+      undefined,
+      {
+        onprogress: (p) => {
+          captureProgress.push({ progress: p.progress, total: p.total, message: p.message });
+        },
+      },
+    );
+    expect(captureRes.isError).toBeFalsy();
+    expect(captureProgress).toHaveLength(2);
+    expect(captureProgress[0]).toMatchObject({ progress: 0, total: 100 });
+    expect(captureProgress[1]).toMatchObject({ progress: 100, total: 100 });
+
+    const batchProgress: Array<{ progress: number; total?: number; message?: string }> = [];
+    const batchRes = await client.callTool(
+      {
+        name: "ae_batch_execute",
+        arguments: {
+          steps: [{ method: AE_METHODS.ADD_LAYER, params: { kind: "solid", name: "BG" } }],
+        },
+      },
+      undefined,
+      {
+        onprogress: (p) => {
+          batchProgress.push({ progress: p.progress, total: p.total, message: p.message });
+        },
+      },
+    );
+    expect(batchRes.isError).toBeFalsy();
+    expect(batchProgress).toHaveLength(2);
+    expect(batchProgress[0]).toMatchObject({ progress: 0, total: 100 });
+    expect(batchProgress[1]).toMatchObject({ progress: 100, total: 100 });
   });
 });

@@ -6,11 +6,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   AE_METHODS,
+  PULSE_EVENTS,
   PulseError,
   type AeEffectInfo,
   type ExecutionContext,
   type HostAdapter,
   type HostCapabilities,
+  type RpcNotification,
 } from "@pulse/protocol";
 import {
   MemorySecretStore,
@@ -644,12 +646,13 @@ describe("AePanelRuntime", () => {
       port,
     });
     clients.push(claudeClient, codexClient);
-    await Promise.all([claudeClient.connect(), codexClient.connect()]);
+    await codexClient.connect();
 
     await codexClient.request(AE_METHODS.LIST_EFFECTS, {}, { tier: "read" });
     await waitFor(() => runtime.getSnapshot().connectionState === "connected");
     expect(runtime.getSnapshot().connectedClients).toEqual(["codex"]);
 
+    await claudeClient.connect();
     const approve5m = claudeClient.request(
       AE_METHODS.CREATE_COMP,
       { name: "Window" },
@@ -1153,6 +1156,199 @@ describe("AePanelRuntime", () => {
     } finally {
       releaseFirstRpc();
     }
+  });
+
+  it("broadcasts PULSE_EVENTS.LIVE_CONTEXT_UPDATED when liveContext changes materially and suppresses duplicate pushes", async () => {
+    const discoveryFilePath = await makeDiscoveryPath();
+    const secretStore = new MemorySecretStore();
+    let currentTime = 1_700_000_000_000;
+    let timecode = "00:00:01:00";
+    let playheadSec = 1;
+    let selectedNames: string[] = ["Headline"];
+
+    const adapter = createMockAdapter({
+      onExecute: async (method) => {
+        if (method === AE_METHODS.LIST_EFFECTS) {
+          return { effects: INITIAL_EFFECTS, totalCount: INITIAL_EFFECTS.length };
+        }
+        if (method === AE_METHODS.GET_LIVE_CONTEXT) {
+          return {
+            hasActiveComp: true,
+            comp: {
+              id: 11,
+              name: "Title Intro",
+              width: 1920,
+              height: 1080,
+              frameRate: 30,
+              duration: 10,
+              numLayers: 2,
+            },
+            projectPath: "D:\\Projects\\intro.aep",
+            playheadSec,
+            timecode,
+            workAreaStartSec: 0,
+            workAreaDurationSec: 10,
+            selectedLayers: selectedNames.map((name, idx) => ({
+              index: idx + 1,
+              name,
+              layerType: "text",
+            })),
+          };
+        }
+        throw new PulseError("ERR_INVALID_PARAMS", `Unhandled method: ${method}`);
+      },
+    });
+
+    const runtime = new AePanelRuntime({
+      adapter,
+      secretStore,
+      port: 0,
+      discoveryFilePath,
+      liveContextPollMs: 0,
+      now: () => {
+        currentTime += 1000;
+        return currentTime;
+      },
+    });
+    runtimes.push(runtime);
+    const { port } = await runtime.start();
+    await runtime.startPairing("claude-code");
+
+    const client = new PulseAgentClient({
+      app: "after-effects",
+      clientId: "claude-code",
+      secretStore,
+      port,
+    });
+    clients.push(client);
+    await client.connect();
+
+    const received: RpcNotification[] = [];
+    const unsubscribe = client.onNotification((notif) => {
+      received.push(notif);
+    });
+
+    // 1. First refresh -> transitions from null to active summary -> broadcasts once
+    await runtime.refreshLiveContext();
+    await waitFor(() => received.length === 1);
+    expect(received[0]?.method).toBe(PULSE_EVENTS.LIVE_CONTEXT_UPDATED);
+    expect(received[0]?.params).toMatchObject({
+      liveContext: {
+        app: "after-effects",
+        hasActiveTarget: true,
+        targetName: "Title Intro",
+        timecode: "00:00:01:00",
+        selectionCount: 1,
+        selectionLabels: ["Headline"],
+      },
+    });
+
+    // 2. Second refresh with identical target/timecode/selection (only updatedAt changes) -> NO duplicate broadcast
+    await runtime.refreshLiveContext();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(received).toHaveLength(1);
+
+    // 3. Playhead moves -> material change -> broadcasts 2nd notification
+    timecode = "00:00:05:15";
+    playheadSec = 5.5;
+    await runtime.refreshLiveContext();
+    await waitFor(() => received.length === 2);
+    expect(received[1]?.method).toBe(PULSE_EVENTS.LIVE_CONTEXT_UPDATED);
+    expect(received[1]?.params).toMatchObject({
+      liveContext: {
+        timecode: "00:00:05:15",
+        selectionCount: 1,
+      },
+    });
+
+    // 4. Selection changes -> material change -> broadcasts 3rd notification
+    selectedNames = ["Headline", "Subhead"];
+    await runtime.refreshLiveContext();
+    await waitFor(() => received.length === 3);
+    expect(received[2]?.params).toMatchObject({
+      liveContext: {
+        selectionCount: 2,
+        selectionLabels: ["Headline", "Subhead"],
+      },
+    });
+
+    unsubscribe();
+  });
+
+  it("blocks ae.batch_execute with $step reference in ae.modify_layer action when allowDestructive is false", async () => {
+    const discoveryFilePath = await makeDiscoveryPath();
+    const secretStore = new MemorySecretStore();
+    const executedMethods: string[] = [];
+    const adapter = createMockAdapter({
+      onExecute: async (method) => {
+        executedMethods.push(method);
+        if (method === AE_METHODS.LIST_EFFECTS) {
+          return { effects: INITIAL_EFFECTS, totalCount: INITIAL_EFFECTS.length };
+        }
+        return { ok: true };
+      },
+    });
+
+    const runtime = new AePanelRuntime({
+      adapter,
+      secretStore,
+      port: 0,
+      discoveryFilePath,
+      liveContextPollMs: 0,
+    });
+    runtimes.push(runtime);
+    const { port } = await runtime.start();
+    await runtime.startPairing("claude-code");
+    expect(runtime.getSnapshot().allowDestructive).toBe(false);
+
+    const client = new PulseAgentClient({
+      app: "after-effects",
+      clientId: "claude-code",
+      secretStore,
+      port,
+    });
+    clients.push(client);
+    await client.connect();
+
+    executedMethods.length = 0;
+
+    await expect(
+      client.request(
+        AE_METHODS.BATCH_EXECUTE,
+        {
+          steps: [
+            { id: "s0", method: AE_METHODS.ADD_LAYER, params: { kind: "solid", name: "delete" } },
+            {
+              method: AE_METHODS.MODIFY_LAYER,
+              params: { layerIndex: 1, action: "$s0.name" },
+            },
+          ],
+        },
+        { tier: "mutate" },
+      ),
+    ).rejects.toSatisfy(
+      (err: unknown) => err instanceof PulseError && err.code === "ERR_PERMISSION_DENIED",
+    );
+
+    await expect(
+      client.request(
+        AE_METHODS.BATCH_EXECUTE,
+        {
+          steps: [
+            { id: "s0", method: AE_METHODS.ADD_LAYER, params: { kind: "solid", name: "delete" } },
+            {
+              method: AE_METHODS.MODIFY_LAYER,
+              params: { layerIndex: 1, action: "$steps[0].layer.name" },
+            },
+          ],
+        },
+        { tier: "mutate" },
+      ),
+    ).rejects.toSatisfy(
+      (err: unknown) => err instanceof PulseError && err.code === "ERR_PERMISSION_DENIED",
+    );
+
+    expect(executedMethods).toEqual([]);
   });
 });
 

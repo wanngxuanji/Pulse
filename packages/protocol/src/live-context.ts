@@ -40,3 +40,20 @@ export type CaptureClipFilmstrip = z.infer<typeof CaptureClipFilmstripSchema>;
 
 export const CaptureClipModeSchema = z.enum(["mp4", "filmstrip_fallback"]);
 export type CaptureClipMode = z.infer<typeof CaptureClipModeSchema>;
+
+export const PULSE_EVENTS = {
+  LIVE_CONTEXT_UPDATED: "pulse.live_context_updated",
+  PROGRESS: "pulse.progress",
+} as const;
+
+export type PulseEvent = (typeof PULSE_EVENTS)[keyof typeof PULSE_EVENTS];
+
+export const PulseProgressNotificationParamsSchema = z
+  .object({
+    operation: z.string().min(1),
+    progress: z.number().finite().nonnegative(),
+    total: z.number().finite().positive().optional(),
+    message: z.string().optional(),
+  })
+  .strict();
+export type PulseProgressNotificationParams = z.infer<typeof PulseProgressNotificationParamsSchema>;

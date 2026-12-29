@@ -10,6 +10,7 @@ import {
   handlePlaceMogrt,
 } from "./effects";
 import {
+  handleGetEditContext,
   handleGetLiveContext,
   handleGetProjectState,
   handleGetTimelineState,
@@ -126,6 +127,9 @@ function dispatch(jsonPayload: string): string {
         break;
       case "premiere.get_live_context":
         data = handleGetLiveContext(params);
+        break;
+      case "premiere.get_edit_context":
+        data = handleGetEditContext(params);
         break;
       case "premiere.place_mogrt":
         data = handlePlaceMogrt(params);

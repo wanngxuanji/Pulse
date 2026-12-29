@@ -174,7 +174,15 @@ describe("MacOsKeychainSecretStore (Review Focus #4)", () => {
     });
 
     // Revoke deletes item and updates index
+    const callsBeforeHas = fake.calls.length;
+    expect(await store.hasAgentSecret("premiere", "claude-main")).toBe(true);
+    expect(await store.hasAgentSecret("premiere", "unknown-client")).toBe(false);
+    expect(await store.hasAgentSecret("after-effects", "claude-main")).toBe(false);
+    // hasAgentSecret must check slot index with zero /usr/bin/security subprocess spawns
+    expect(fake.calls.length).toBe(callsBeforeHas);
+
     expect(await store.revokeAgentSecret("premiere", "claude-main")).toBe(true);
+    expect(await store.hasAgentSecret("premiere", "claude-main")).toBe(false);
     expect(await store.revokeAgentSecret("premiere", "claude-main")).toBe(false);
     expect(await store.getAgentSecret("premiere", "claude-main")).toBeNull();
     expect(await store.listAgentIds("premiere")).toEqual(["antigravity-1"]);

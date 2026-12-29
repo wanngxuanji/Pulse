@@ -5,6 +5,9 @@ import {
   PulseError,
   RpcRequestSchema,
   RpcResponseSchema,
+  SESSION_PROTOCOL_VERSION,
+  SessionChallengeFrameSchema,
+  SessionReadyFrameSchema,
   TransportErrorFrameSchema,
   type ActionLogEntry,
   type ExecutionContext,
@@ -20,10 +23,15 @@ import {
   PulseAgentClient,
   PulsePanelServer,
   ReplayGuard,
+  computeClientHandshakeMac,
+  computeServerHandshakeMac,
   createPairingBundle,
   decryptFrame,
+  deriveSessionKey,
   encryptFrame,
+  generateHandshakeNonce,
   redeemPairingBundle,
+  verifyHandshakeMac,
 } from "../src/index.js";
 
 const APP_ID: PulseAppId = "after-effects";
@@ -220,6 +228,48 @@ function closeRawSocket(ws: WebSocket): Promise<void> {
   });
 }
 
+async function performRawHandshake(
+  ws: WebSocket,
+  app: PulseAppId,
+  clientId: string,
+  masterSecret: Buffer,
+): Promise<Buffer> {
+  const clientNonce = generateHandshakeNonce();
+  const challengePromise = waitForNextJsonMessage(ws);
+  ws.send(
+    JSON.stringify({
+      v: SESSION_PROTOCOL_VERSION,
+      type: "session_hello",
+      clientId,
+      clientNonce,
+    }),
+  );
+  const challenge = SessionChallengeFrameSchema.parse(await challengePromise);
+  expect(challenge.app).toBe(app);
+  expect(challenge.clientId).toBe(clientId);
+
+  const ctx = { app, clientId, clientNonce, serverNonce: challenge.serverNonce };
+  expect(
+    verifyHandshakeMac(computeServerHandshakeMac(masterSecret, ctx), challenge.serverMac),
+  ).toBe(true);
+  const clientMac = computeClientHandshakeMac(masterSecret, ctx);
+  const sessionKey = deriveSessionKey(masterSecret, ctx);
+
+  const readyPromise = waitForNextJsonMessage(ws);
+  ws.send(
+    JSON.stringify({
+      v: SESSION_PROTOCOL_VERSION,
+      type: "session_auth",
+      clientId,
+      clientMac,
+    }),
+  );
+  const ready = SessionReadyFrameSchema.parse(await readyPromise);
+  expect(ready.app).toBe(app);
+  expect(ready.clientId).toBe(clientId);
+  return sessionKey;
+}
+
 describe("@pulse/security end-to-end transport contracts", () => {
   const servers: PulsePanelServer[] = [];
   const clients: PulseAgentClient[] = [];
@@ -407,8 +457,10 @@ describe("@pulse/security end-to-end transport contracts", () => {
     const { port } = await server.start();
 
     const ws = trackRawSocket(new WebSocket(`ws://127.0.0.1:${port}`));
+    let sessionKey: Buffer | null = null;
     try {
       await waitForOpen(ws);
+      sessionKey = await performRawHandshake(ws, APP_ID, paired.clientId, paired.secret);
 
       const rpcReq: RpcRequest = RpcRequestSchema.parse({
         jsonrpc: "2.0",
@@ -418,7 +470,7 @@ describe("@pulse/security end-to-end transport contracts", () => {
         tier: "read",
       });
       const envelope = EncryptedFrameEnvelopeSchema.parse(
-        encryptFrame(rpcReq, { clientId: paired.clientId, secret: paired.secret }),
+        encryptFrame(rpcReq, { clientId: paired.clientId, secret: sessionKey }),
       );
       const rawWireFrame = JSON.stringify(envelope);
 
@@ -428,7 +480,7 @@ describe("@pulse/security end-to-end transport contracts", () => {
       const clientReplayGuard = new ReplayGuard();
       const firstReply = RpcResponseSchema.parse(
         decryptFrame(firstReplyEnvelope, {
-          secret: paired.secret,
+          secret: sessionKey,
           replayGuard: clientReplayGuard,
         }),
       );
@@ -452,6 +504,7 @@ describe("@pulse/security end-to-end transport contracts", () => {
       expect(replayErrorFrame.code).toBe("ERR_REPLAY_DETECTED");
       expect(host.calls).toHaveLength(1);
     } finally {
+      sessionKey?.fill(0);
       paired.secret.fill(0);
     }
   });
@@ -603,7 +656,7 @@ describe("@pulse/security end-to-end transport contracts", () => {
     expect(await serverStore.getAgentSecret(APP_ID, "codex")).toBeNull();
     expect(await serverStore.getAgentSecret(APP_ID, "claude-code")).not.toBeNull();
 
-    // Fresh reconnect using codex's retained pre-revocation secret forces a live server check.
+    // Fresh reconnect using codex's retained pre-revocation secret fails handshake immediately with ERR_AUTH_REVOKED.
     const codexReconnect = trackClient(
       new PulseAgentClient({
         app: APP_ID,
@@ -612,11 +665,7 @@ describe("@pulse/security end-to-end transport contracts", () => {
         port,
       }),
     );
-    await codexReconnect.connect();
-    await expectPulseError(
-      () => codexReconnect.request("ae.list_effects", { phase: "post-revoke" }, { tier: "read" }),
-      "ERR_AUTH_REVOKED",
-    );
+    await expectPulseError(() => codexReconnect.connect(), "ERR_AUTH_REVOKED");
     expect(host.calls).toHaveLength(2);
 
     const claudeAfterRevoke = await claudeClient.request(

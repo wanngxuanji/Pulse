@@ -596,3 +596,93 @@ export function handleGetLiveContext(params: Record<string, unknown>): Record<st
     selectedLayers: selectedLayers,
   };
 }
+
+export function handleGetEditContext(params: Record<string, unknown>): Record<string, unknown> {
+  var liveParams: Record<string, unknown> = {};
+  if (typeof params.compId === "number") {
+    liveParams.compId = params.compId;
+  }
+  if (typeof params.compName === "string" && params.compName.length > 0) {
+    liveParams.compName = params.compName;
+  }
+
+  var liveContext = handleGetLiveContext(liveParams);
+  if (!liveContext.hasActiveComp) {
+    return {
+      liveContext: liveContext,
+      layers: [],
+      selectedLayerDetails: [],
+      truncatedLayers: false,
+      truncatedSelectedDetails: false,
+    };
+  }
+
+  var comp = resolveComp(params as CompSelector);
+
+  var maxLayers = 50;
+  if (typeof params.maxLayers === "number" && isFinite(params.maxLayers)) {
+    maxLayers = Math.floor(params.maxLayers);
+    if (maxLayers < 1) {
+      maxLayers = 1;
+    } else if (maxLayers > 200) {
+      maxLayers = 200;
+    }
+  }
+
+  var totalLayers = typeof comp.numLayers === "number" ? comp.numLayers : 0;
+  var layerLimit = totalLayers < maxLayers ? totalLayers : maxLayers;
+  var layers: Array<Record<string, unknown>> = [];
+  for (var i = 1; i <= layerLimit; i += 1) {
+    layers.push(summarizeLayer(comp.layer(i)));
+  }
+  var truncatedLayers = totalLayers > maxLayers;
+
+  var includeLayerProperties = params.includeLayerProperties !== false;
+  var maxSelectedInspect = 5;
+  if (typeof params.maxSelectedInspect === "number" && isFinite(params.maxSelectedInspect)) {
+    maxSelectedInspect = Math.floor(params.maxSelectedInspect);
+    if (maxSelectedInspect < 0) {
+      maxSelectedInspect = 0;
+    } else if (maxSelectedInspect > 20) {
+      maxSelectedInspect = 20;
+    }
+  }
+
+  var selectedLayerDetails: Array<Record<string, unknown>> = [];
+  var truncatedSelectedDetails = false;
+  var selectedList = isArray(liveContext.selectedLayers) ? liveContext.selectedLayers : [];
+
+  if (includeLayerProperties && maxSelectedInspect > 0) {
+    if (selectedList.length > maxSelectedInspect) {
+      truncatedSelectedDetails = true;
+    }
+    var inspectCount =
+      selectedList.length < maxSelectedInspect ? selectedList.length : maxSelectedInspect;
+    for (var s = 0; s < inspectCount; s += 1) {
+      var sel = selectedList[s] as Record<string, unknown> | undefined;
+      if (!sel || typeof sel.index !== "number") {
+        continue;
+      }
+      var inspectParams: Record<string, unknown> = {
+        layerIndex: sel.index,
+        maxDepth: 4,
+        includeTransform: true,
+        includeEffects: true,
+      };
+      if (typeof params.compId === "number") {
+        inspectParams.compId = params.compId;
+      } else if (typeof params.compName === "string" && params.compName.length > 0) {
+        inspectParams.compName = params.compName;
+      }
+      selectedLayerDetails.push(handleGetLayerProperties(inspectParams));
+    }
+  }
+
+  return {
+    liveContext: liveContext,
+    layers: layers,
+    selectedLayerDetails: selectedLayerDetails,
+    truncatedLayers: truncatedLayers,
+    truncatedSelectedDetails: truncatedSelectedDetails,
+  };
+}

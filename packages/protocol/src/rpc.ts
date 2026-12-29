@@ -86,3 +86,65 @@ export const TransportErrorFrameSchema = z.object({
   message: z.string().min(1),
 });
 export type TransportErrorFrame = z.infer<typeof TransportErrorFrameSchema>;
+
+export const SESSION_PROTOCOL_VERSION = 1 as const;
+
+export const SessionHelloFrameSchema = z
+  .object({
+    v: z.literal(SESSION_PROTOCOL_VERSION),
+    type: z.literal("session_hello"),
+    clientId: ClientIdSchema,
+    clientNonce: z.string().min(16).max(128),
+  })
+  .strict();
+export type SessionHelloFrame = z.infer<typeof SessionHelloFrameSchema>;
+
+export const SessionChallengeFrameSchema = z
+  .object({
+    v: z.literal(SESSION_PROTOCOL_VERSION),
+    type: z.literal("session_challenge"),
+    app: PulseAppIdSchema,
+    clientId: ClientIdSchema,
+    serverNonce: z.string().min(16).max(128),
+    serverMac: z.string().min(16).max(128),
+  })
+  .strict();
+export type SessionChallengeFrame = z.infer<typeof SessionChallengeFrameSchema>;
+
+export const SessionAuthFrameSchema = z
+  .object({
+    v: z.literal(SESSION_PROTOCOL_VERSION),
+    type: z.literal("session_auth"),
+    clientId: ClientIdSchema,
+    clientMac: z.string().min(16).max(128),
+  })
+  .strict();
+export type SessionAuthFrame = z.infer<typeof SessionAuthFrameSchema>;
+
+export const SessionReadyFrameSchema = z
+  .object({
+    v: z.literal(SESSION_PROTOCOL_VERSION),
+    type: z.literal("session_ready"),
+    app: PulseAppIdSchema,
+    clientId: ClientIdSchema,
+    sessionId: z.string().min(1).max(128),
+  })
+  .strict();
+export type SessionReadyFrame = z.infer<typeof SessionReadyFrameSchema>;
+
+export const SessionHandshakeFrameSchema = z.discriminatedUnion("type", [
+  SessionHelloFrameSchema,
+  SessionChallengeFrameSchema,
+  SessionAuthFrameSchema,
+  SessionReadyFrameSchema,
+]);
+export type SessionHandshakeFrame = z.infer<typeof SessionHandshakeFrameSchema>;
+
+export const RpcNotificationSchema = z
+  .object({
+    jsonrpc: z.literal("2.0"),
+    method: z.string().min(1),
+    params: z.record(z.string(), z.unknown()).optional(),
+  })
+  .strict();
+export type RpcNotification = z.infer<typeof RpcNotificationSchema>;

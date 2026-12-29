@@ -5,7 +5,12 @@ import path from "node:path";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 import { deflateSync, inflateSync } from "node:zlib";
-import { AE_METHODS, PulseError, type ExecutionContext } from "@pulse/protocol";
+import {
+  AE_METHODS,
+  AeGetEditContextResultSchema,
+  PulseError,
+  type ExecutionContext,
+} from "@pulse/protocol";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { AeCepHostAdapter, resolveAeMethodTier } from "../src/ae-host-adapter.js";
 
@@ -316,6 +321,18 @@ describe("ExtendScript ES3 host bundle", () => {
     expect(healthRes.ok).toBe(true);
     expect(healthRes.data.appVersion).toBe("25.1.0");
     expect(healthRes.data.scriptingWriteFilesEnabled).toBe(true);
+
+    const idleEditCtxRes = JSON.parse(
+      dispatch(JSON.stringify({ method: AE_METHODS.GET_EDIT_CONTEXT, params: {} })),
+    ) as { ok: boolean; data: unknown };
+    expect(idleEditCtxRes.ok).toBe(true);
+    expect(AeGetEditContextResultSchema.parse(idleEditCtxRes.data)).toMatchObject({
+      liveContext: { hasActiveComp: false, comp: null, selectedLayers: [] },
+      layers: [],
+      selectedLayerDetails: [],
+      truncatedLayers: false,
+      truncatedSelectedDetails: false,
+    });
 
     const badJsonRes = JSON.parse(dispatch("{not-json")) as {
       ok: boolean;
@@ -1421,6 +1438,8 @@ describe("AeCepHostAdapter", () => {
     expect(resolveAeMethodTier(AE_METHODS.LIST_EFFECTS)).toBe("read");
     expect(resolveAeMethodTier(AE_METHODS.GET_COMP_DETAIL)).toBe("read");
     expect(resolveAeMethodTier(AE_METHODS.GET_LAYER_PROPERTIES)).toBe("read");
+    expect(resolveAeMethodTier(AE_METHODS.GET_LIVE_CONTEXT)).toBe("read");
+    expect(resolveAeMethodTier(AE_METHODS.GET_EDIT_CONTEXT)).toBe("read");
     expect(resolveAeMethodTier(AE_METHODS.CAPTURE_FRAME)).toBe("read");
     expect(resolveAeMethodTier(AE_METHODS.CREATE_COMP)).toBe("mutate");
     expect(resolveAeMethodTier(AE_METHODS.ADD_LAYER)).toBe("mutate");

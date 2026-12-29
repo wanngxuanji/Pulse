@@ -1,6 +1,7 @@
 import type { ActivePairingDisplay, ConnectionState } from "@pulse/panel-ui";
 import {
   PREMIERE_METHODS,
+  PULSE_EVENTS,
   PulseError,
   type ActionLogEntry,
   type AeEffectInfo,
@@ -152,6 +153,27 @@ function toPremiereLiveContextSummary(
     selectionLabels,
     updatedAt: Math.max(0, Math.floor(updatedAt)),
   };
+}
+
+function hasLiveContextChanged(prev: LiveContextSummary | null, next: LiveContextSummary): boolean {
+  if (prev === null) {
+    return true;
+  }
+  if (
+    prev.hasActiveTarget !== next.hasActiveTarget ||
+    prev.targetName !== next.targetName ||
+    prev.timecode !== next.timecode ||
+    prev.selectionCount !== next.selectionCount ||
+    prev.selectionLabels.length !== next.selectionLabels.length
+  ) {
+    return true;
+  }
+  for (let i = 0; i < prev.selectionLabels.length; i += 1) {
+    if (prev.selectionLabels[i] !== next.selectionLabels[i]) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function extractUndoStackIndex(result: unknown): number | null {
@@ -480,11 +502,17 @@ export class PremierePanelRuntime {
         return this.snapshot.liveContext;
       }
       this.observeUndoStackIndex(result);
+      const previousLiveContext = this.snapshot.liveContext;
       const summary = toPremiereLiveContextSummary(result, this.now());
       this.updateSnapshot({
         liveContext: summary,
         isRefreshingContext: false,
       });
+      if (hasLiveContextChanged(previousLiveContext, summary)) {
+        void this.server
+          .broadcastNotification(PULSE_EVENTS.LIVE_CONTEXT_UPDATED, { liveContext: summary })
+          .catch(() => undefined);
+      }
       return summary;
     } catch {
       if (epoch === this.lifecycleEpoch && this.snapshot.isRefreshingContext) {

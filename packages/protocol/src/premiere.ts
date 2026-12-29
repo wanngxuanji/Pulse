@@ -35,6 +35,7 @@ export const PREMIERE_METHODS = {
   PLACE_MOGRT: "premiere.place_mogrt",
   BATCH_EXECUTE: "premiere.batch_execute",
   CAPTURE_CLIP: "premiere.capture_clip",
+  GET_EDIT_CONTEXT: "premiere.get_edit_context",
 } as const;
 
 export type PremiereMethod = (typeof PREMIERE_METHODS)[keyof typeof PREMIERE_METHODS];
@@ -1042,3 +1043,26 @@ export const PremiereCaptureClipResultSchema = z
   })
   .strict();
 export type PremiereCaptureClipResult = z.infer<typeof PremiereCaptureClipResultSchema>;
+
+export const PremiereGetEditContextParamsSchema = z
+  .object({
+    sequenceId: z.string().min(1).optional(),
+    windowSec: z.number().finite().positive().max(120).default(10),
+    maxSelectedInspect: z.number().int().min(0).max(20).default(5),
+    includeClipEffects: z.boolean().default(true),
+  })
+  .strict();
+export type PremiereGetEditContextParams = z.infer<typeof PremiereGetEditContextParamsSchema>;
+
+export const PremiereGetEditContextResultSchema = z
+  .object({
+    liveContext: PremiereGetLiveContextResultSchema,
+    windowStartSec: z.number().finite().nonnegative().nullable(),
+    windowEndSec: z.number().finite().nonnegative().nullable(),
+    nearbyClips: z.array(PremiereSelectedClipRefSchema).default([]),
+    selectedClipEffects: z.array(PremiereInspectClipEffectsResultSchema).default([]),
+    truncatedClips: z.boolean().default(false),
+    truncatedEffects: z.boolean().default(false),
+  })
+  .strict();
+export type PremiereGetEditContextResult = z.infer<typeof PremiereGetEditContextResultSchema>;

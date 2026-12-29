@@ -29,6 +29,8 @@ import {
   PremiereEditClipsResultSchema,
   PremiereExportSequenceParamsSchema,
   PremiereExportSequenceResultSchema,
+  PremiereGetEditContextParamsSchema,
+  PremiereGetEditContextResultSchema,
   PremiereGetLiveContextParamsSchema,
   PremiereGetLiveContextResultSchema,
   PremiereGetProjectStateParamsSchema,
@@ -564,6 +566,11 @@ const METHOD_CONTRACTS: Record<string, MethodContract> = {
     resultSchema: PremiereGetLiveContextResultSchema,
     allowUndefinedParams: true,
   },
+  [PREMIERE_METHODS.GET_EDIT_CONTEXT]: {
+    paramsSchema: PremiereGetEditContextParamsSchema,
+    resultSchema: PremiereGetEditContextResultSchema,
+    allowUndefinedParams: true,
+  },
   [PREMIERE_METHODS.PLACE_MOGRT]: {
     paramsSchema: PremierePlaceMogrtParamsSchema,
     resultSchema: PremierePlaceMogrtResultSchema,
@@ -597,15 +604,23 @@ export function resolvePremiereMethodTier(method: string, params?: unknown): Per
     case PREMIERE_METHODS.LIST_INSTALLED_ASSETS:
     case PREMIERE_METHODS.INSPECT_CLIP_EFFECTS:
     case PREMIERE_METHODS.GET_LIVE_CONTEXT:
+    case PREMIERE_METHODS.GET_EDIT_CONTEXT:
       return "read";
     case PREMIERE_METHODS.MANAGE_MARKERS:
       return action === "list" ? "read" : "mutate";
     case PREMIERE_METHODS.MANAGE_TRACKS:
-      return action === "delete" ? "destructive" : "mutate";
+      return action === undefined || action === "add" || action === "set_state"
+        ? "mutate"
+        : "destructive";
     case PREMIERE_METHODS.EDIT_CLIPS:
-      return action === "remove" ? "destructive" : "mutate";
+      return action === undefined ||
+        action === "trim" ||
+        action === "move" ||
+        action === "set_enabled"
+        ? "mutate"
+        : "destructive";
     case PREMIERE_METHODS.CHECKPOINT_SEQUENCE:
-      return action === "undo" ? "destructive" : "mutate";
+      return action === undefined || action === "create" ? "mutate" : "destructive";
     case PREMIERE_METHODS.PLACE_MOGRT:
       return "mutate";
     case PREMIERE_METHODS.BATCH_EXECUTE: {

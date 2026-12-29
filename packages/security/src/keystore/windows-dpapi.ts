@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, open, readdir, readFile, rename, unlink } from "node:fs/promises";
+import { mkdir, open, readdir, readFile, rename, stat, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { ClientIdSchema, PulseAppIdSchema, PulseError, type PulseAppId } from "@pulse/protocol";
@@ -235,6 +235,19 @@ export class WindowsDpapiSecretStore implements SecretStore {
       return await runWindowsDpapi("unprotect", encrypted, this.timeoutMs);
     } finally {
       encrypted.fill(0);
+    }
+  }
+
+  async hasAgentSecret(app: PulseAppId, clientId: string): Promise<boolean> {
+    const filePath = this.resolveSecretPath(app, clientId);
+    try {
+      const info = await stat(filePath);
+      return info.isFile();
+    } catch (err) {
+      if (isEnoent(err)) {
+        return false;
+      }
+      throw new PulseError("ERR_HOST_EXECUTION", "Failed to check DPAPI secret");
     }
   }
 

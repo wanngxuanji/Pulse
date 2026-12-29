@@ -16,6 +16,15 @@ export {
   type EncryptFrameOptions,
 } from "./crypto/frame.js";
 
+export {
+  computeClientHandshakeMac,
+  computeServerHandshakeMac,
+  deriveSessionKey,
+  generateHandshakeNonce,
+  verifyHandshakeMac,
+  type HandshakeContext,
+} from "./crypto/handshake.js";
+
 export { type SecretStore } from "./keystore/types.js";
 export { MemorySecretStore } from "./keystore/memory.js";
 export {

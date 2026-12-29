@@ -1,9 +1,14 @@
+import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server as HttpServer } from "node:http";
 import type { Socket } from "node:net";
 import {
   EncryptedFrameEnvelopeSchema,
   PulseError,
+  RpcNotificationSchema,
   RpcRequestSchema,
+  SESSION_PROTOCOL_VERSION,
+  SessionAuthFrameSchema,
+  SessionHelloFrameSchema,
   type ActionLogEntry,
   type ApprovalDecision,
   type ApprovalRequest,
@@ -11,12 +16,22 @@ import {
   type PermissionTier,
   type PulseAppId,
   type PulseErrorCode,
+  type RpcNotification,
   type RpcRequest,
   type RpcResponse,
+  type SessionChallengeFrame,
+  type SessionReadyFrame,
   type TransportErrorFrame,
 } from "@pulse/protocol";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 import { decryptFrame, encryptFrame } from "../crypto/frame.js";
+import {
+  computeClientHandshakeMac,
+  computeServerHandshakeMac,
+  deriveSessionKey,
+  generateHandshakeNonce,
+  verifyHandshakeMac,
+} from "../crypto/handshake.js";
 import { ReplayGuard } from "../crypto/replay-guard.js";
 import type { SecretStore } from "../keystore/types.js";
 import { DEFAULT_PORTS, writeEndpointDiscovery } from "./discovery.js";
@@ -24,9 +39,12 @@ import { DEFAULT_PORTS, writeEndpointDiscovery } from "./discovery.js";
 const LOOPBACK_HOST = "127.0.0.1" as const;
 const MAX_PAYLOAD_BYTES = 16 * 1024 * 1024;
 const REVOKED_CLOSE_CODE = 4001;
+const AUTH_INVALID_CLOSE_CODE = 4002;
+const HANDSHAKE_TIMEOUT_CLOSE_CODE = 4008;
 const CLOSE_GRACE_MS = 200;
 const FIVE_MINUTES_MS = 5 * 60 * 1000;
 const DEFAULT_APPROVAL_TIMEOUT_MS = 60_000;
+const DEFAULT_HANDSHAKE_TIMEOUT_MS = 10_000;
 const MAX_TIMEOUT_MS = 2_147_483_647;
 const MAX_PARAMS_PREVIEW_CHARS = 500;
 const MAX_PREVIEW_DEPTH = 4;
@@ -53,10 +71,38 @@ export interface PulsePanelServerOptions {
   confirmMutations?: boolean;
   allowDestructive?: boolean;
   approvalTimeoutMs?: number;
+  handshakeTimeoutMs?: number;
   approvalGate?: ApprovalGate;
   resolveMethodTier?: (method: string, params?: unknown) => PermissionTier;
   now?: () => number;
 }
+
+type SocketSessionState =
+  | {
+      phase: "awaiting_hello";
+      handshakeTimer: ReturnType<typeof setTimeout>;
+    }
+  | {
+      phase: "awaiting_auth";
+      handshakeTimer: ReturnType<typeof setTimeout>;
+      clientId: string;
+      observedEpoch: number;
+      expectedClientMac: string;
+      pendingSessionKey: Buffer;
+    }
+  | {
+      phase: "sending_ready";
+      clientId: string;
+      observedEpoch: number;
+      pendingSessionKey: Buffer;
+    }
+  | {
+      phase: "ready";
+      clientId: string;
+      observedEpoch: number;
+      sessionId: string;
+      sessionKey: Buffer;
+    };
 
 interface PendingApprovalEntry {
   ws: WebSocket;
@@ -261,6 +307,19 @@ function normalizeApprovalTimeoutMs(raw: number | undefined): number {
   return Math.min(Math.floor(raw), MAX_TIMEOUT_MS);
 }
 
+function normalizeHandshakeTimeoutMs(raw: number | undefined): number {
+  if (raw === undefined) {
+    return DEFAULT_HANDSHAKE_TIMEOUT_MS;
+  }
+  if (!Number.isFinite(raw) || raw <= 0) {
+    throw new PulseError(
+      "ERR_INVALID_PARAMS",
+      "handshakeTimeoutMs must be a positive finite number",
+    );
+  }
+  return Math.min(Math.floor(raw), MAX_TIMEOUT_MS);
+}
+
 function rawDataToString(data: RawData): string {
   if (typeof data === "string") {
     return data;
@@ -293,9 +352,13 @@ function sendJson(ws: WebSocket, payload: unknown): Promise<void> {
       resolve();
       return;
     }
-    ws.send(JSON.stringify(payload), () => {
+    try {
+      ws.send(JSON.stringify(payload), () => {
+        resolve();
+      });
+    } catch {
       resolve();
-    });
+    }
   });
 }
 
@@ -346,6 +409,7 @@ export class PulsePanelServer {
   private readonly requestedPort: number;
   private readonly discoveryFilePath?: string;
   private readonly approvalTimeoutMs: number;
+  private readonly handshakeTimeoutMs: number;
   private readonly approvalGate?: ApprovalGate;
   private readonly resolveMethodTier?: (method: string, params?: unknown) => PermissionTier;
   private readonly now: () => number;
@@ -353,9 +417,11 @@ export class PulsePanelServer {
   private readonly actionLogListeners = new Set<(entry: ActionLogEntry) => void>();
   private readonly connectedClientsListeners = new Set<(clientIds: string[]) => void>();
   private readonly activeSockets = new Set<WebSocket>();
+  private readonly socketSessions = new Map<WebSocket, SocketSessionState>();
   private readonly socketsByClient = new Map<string, Set<WebSocket>>();
   private readonly clientBySocket = new WeakMap<WebSocket, string>();
   private readonly revokedSockets = new WeakSet<WebSocket>();
+  private readonly revokedNoticeSent = new WeakSet<WebSocket>();
   private readonly revocationEpoch = new Map<string, number>();
   private readonly socketQueues = new WeakMap<WebSocket, Promise<void>>();
   private readonly pendingApprovals = new Set<PendingApprovalEntry>();
@@ -378,6 +444,7 @@ export class PulsePanelServer {
     this.confirmMutations = opts.confirmMutations ?? false;
     this.allowDestructive = opts.allowDestructive ?? false;
     this.approvalTimeoutMs = normalizeApprovalTimeoutMs(opts.approvalTimeoutMs);
+    this.handshakeTimeoutMs = normalizeHandshakeTimeoutMs(opts.handshakeTimeoutMs);
     this.approvalGate = opts.approvalGate;
     this.resolveMethodTier = opts.resolveMethodTier;
     this.now = opts.now ?? (() => Date.now());
@@ -582,13 +649,35 @@ export class PulsePanelServer {
     return false;
   }
 
+  private scrubSocketSession(ws: WebSocket): void {
+    const session = this.socketSessions.get(ws);
+    if (session === undefined) {
+      return;
+    }
+    this.socketSessions.delete(ws);
+    if (session.phase === "awaiting_hello") {
+      clearTimeout(session.handshakeTimer);
+    } else if (session.phase === "awaiting_auth") {
+      clearTimeout(session.handshakeTimer);
+      session.pendingSessionKey.fill(0);
+    } else if (session.phase === "sending_ready") {
+      session.pendingSessionKey.fill(0);
+    } else {
+      session.sessionKey.fill(0);
+    }
+  }
+
   private async closeAsRevoked(ws: WebSocket, message: string): Promise<void> {
     this.revokedSockets.add(ws);
+    this.scrubSocketSession(ws);
     const clientId = this.clientBySocket.get(ws);
     if (clientId !== undefined && this.untrackClientSocket(ws, clientId)) {
       this.emitConnectedClients();
     }
-    await sendTransportError(ws, "ERR_AUTH_REVOKED", message);
+    if (!this.revokedNoticeSent.has(ws)) {
+      this.revokedNoticeSent.add(ws);
+      await sendTransportError(ws, "ERR_AUTH_REVOKED", message);
+    }
     await closeSocketGracefully(ws, REVOKED_CLOSE_CODE, "ERR_AUTH_REVOKED");
   }
 
@@ -596,11 +685,126 @@ export class PulsePanelServer {
     return this.runSerialized(task);
   }
 
+  async sendNotification(
+    ws: WebSocket,
+    method: string,
+    params?: Record<string, unknown>,
+  ): Promise<void> {
+    const notification: RpcNotification = {
+      jsonrpc: "2.0",
+      method,
+      ...(params !== undefined ? { params } : {}),
+    };
+    if (!RpcNotificationSchema.safeParse(notification).success) {
+      throw new PulseError("ERR_INVALID_PARAMS", "Invalid RPC notification");
+    }
+    if (this.stopped || ws.readyState !== WebSocket.OPEN) {
+      return;
+    }
+    const session = this.socketSessions.get(ws);
+    if (session === undefined || session.phase !== "ready") {
+      return;
+    }
+    if (this.isRevoked(ws, session.clientId, session.observedEpoch)) {
+      return;
+    }
+
+    if (typeof this.secretStore.hasAgentSecret === "function") {
+      let exists: boolean;
+      try {
+        exists = await this.secretStore.hasAgentSecret(this.app, session.clientId);
+      } catch {
+        return;
+      }
+      if (
+        this.stopped ||
+        ws.readyState !== WebSocket.OPEN ||
+        this.socketSessions.get(ws) !== session ||
+        this.isRevoked(ws, session.clientId, session.observedEpoch)
+      ) {
+        return;
+      }
+      if (!exists) {
+        await this.closeAsRevoked(ws, "Agent credential is missing or revoked");
+        return;
+      }
+    }
+
+    // Re-verify session identity synchronously before reading sessionKey so a scrubbed buffer is never used.
+    if (
+      this.stopped ||
+      ws.readyState !== WebSocket.OPEN ||
+      this.socketSessions.get(ws) !== session ||
+      this.isRevoked(ws, session.clientId, session.observedEpoch)
+    ) {
+      return;
+    }
+
+    let envelope;
+    try {
+      envelope = encryptFrame(notification, {
+        clientId: session.clientId,
+        secret: session.sessionKey,
+      });
+    } catch {
+      return;
+    }
+
+    if (
+      this.stopped ||
+      ws.readyState !== WebSocket.OPEN ||
+      this.socketSessions.get(ws) !== session ||
+      this.isRevoked(ws, session.clientId, session.observedEpoch)
+    ) {
+      return;
+    }
+    await sendJson(ws, envelope);
+  }
+
+  async broadcastNotification(method: string, params?: Record<string, unknown>): Promise<void> {
+    const notification: RpcNotification = {
+      jsonrpc: "2.0",
+      method,
+      ...(params !== undefined ? { params } : {}),
+    };
+    if (!RpcNotificationSchema.safeParse(notification).success) {
+      throw new PulseError("ERR_INVALID_PARAMS", "Invalid RPC notification");
+    }
+    if (this.stopped) {
+      return;
+    }
+    const targets: WebSocket[] = [];
+    for (const [ws, session] of this.socketSessions) {
+      if (
+        session.phase === "ready" &&
+        ws.readyState === WebSocket.OPEN &&
+        !this.isRevoked(ws, session.clientId, session.observedEpoch)
+      ) {
+        targets.push(ws);
+      }
+    }
+    await Promise.all(targets.map((ws) => this.sendNotification(ws, method, params)));
+  }
+
   private handleConnection(ws: WebSocket): void {
     this.activeSockets.add(ws);
     this.socketQueues.set(ws, Promise.resolve());
 
+    const handshakeTimer = setTimeout(() => {
+      const current = this.socketSessions.get(ws);
+      if (current === undefined || current.phase === "ready") {
+        return;
+      }
+      this.scrubSocketSession(ws);
+      void sendTransportError(ws, "ERR_TIMEOUT", "Session handshake timed out").finally(() =>
+        closeSocketGracefully(ws, HANDSHAKE_TIMEOUT_CLOSE_CODE, "ERR_TIMEOUT"),
+      );
+    }, this.handshakeTimeoutMs);
+    handshakeTimer.unref?.();
+    this.socketSessions.set(ws, { phase: "awaiting_hello", handshakeTimer });
+
     ws.on("close", () => {
+      this.scrubSocketSession(ws);
       this.activeSockets.delete(ws);
       this.cancelPendingApprovals((entry) => entry.ws === ws);
       const clientId = this.clientBySocket.get(ws);
@@ -614,7 +818,8 @@ export class PulsePanelServer {
     });
 
     ws.on("error", () => {
-      // Prevent unhandled socket errors from crashing the host process.
+      // Scrub session key material immediately on fatal socket error and prevent unhandled crashes.
+      this.scrubSocketSession(ws);
     });
 
     ws.on("message", (data) => {
@@ -630,8 +835,202 @@ export class PulsePanelServer {
     });
   }
 
+  private async failHandshake(
+    ws: WebSocket,
+    code: PulseErrorCode,
+    message: string,
+    closeCode = AUTH_INVALID_CLOSE_CODE,
+  ): Promise<void> {
+    this.scrubSocketSession(ws);
+    await sendTransportError(ws, code, message);
+    await closeSocketGracefully(ws, closeCode, code);
+  }
+
+  private async handleHandshakeHello(
+    ws: WebSocket,
+    session: Extract<SocketSessionState, { phase: "awaiting_hello" }>,
+    parsedJson: unknown,
+  ): Promise<void> {
+    const helloResult = SessionHelloFrameSchema.safeParse(parsedJson);
+    if (!helloResult.success) {
+      await this.failHandshake(ws, "ERR_AUTH_INVALID", "Session handshake required");
+      return;
+    }
+
+    const { clientId, clientNonce } = helloResult.data;
+    const observedEpoch = this.getRevocationEpoch(clientId);
+
+    let masterSecret: Buffer | null;
+    try {
+      masterSecret = await this.secretStore.getAgentSecret(this.app, clientId);
+    } catch (err) {
+      if (
+        this.stopped ||
+        ws.readyState !== WebSocket.OPEN ||
+        this.socketSessions.get(ws) !== session
+      ) {
+        if (this.socketSessions.get(ws) === session) {
+          this.scrubSocketSession(ws);
+        }
+        return;
+      }
+      const code = err instanceof PulseError ? err.code : "ERR_HOST_EXECUTION";
+      await this.failHandshake(ws, code, "Failed to load agent credential", 1011);
+      return;
+    }
+
+    if (
+      this.stopped ||
+      ws.readyState !== WebSocket.OPEN ||
+      this.socketSessions.get(ws) !== session
+    ) {
+      masterSecret?.fill(0);
+      if (this.socketSessions.get(ws) === session) {
+        this.scrubSocketSession(ws);
+      }
+      return;
+    }
+
+    if (this.isRevoked(ws, clientId, observedEpoch) || masterSecret === null) {
+      masterSecret?.fill(0);
+      await this.closeAsRevoked(ws, "Agent credential is missing or revoked");
+      return;
+    }
+
+    let serverNonce: string;
+    let serverMac: string;
+    let expectedClientMac: string;
+    let pendingSessionKey: Buffer;
+    try {
+      serverNonce = generateHandshakeNonce();
+      const ctx = { app: this.app, clientId, clientNonce, serverNonce };
+      serverMac = computeServerHandshakeMac(masterSecret, ctx);
+      expectedClientMac = computeClientHandshakeMac(masterSecret, ctx);
+      pendingSessionKey = deriveSessionKey(masterSecret, ctx);
+    } catch {
+      await this.failHandshake(ws, "ERR_AUTH_INVALID", "Session handshake failed");
+      return;
+    } finally {
+      masterSecret.fill(0);
+    }
+
+    if (
+      this.stopped ||
+      ws.readyState !== WebSocket.OPEN ||
+      this.socketSessions.get(ws) !== session
+    ) {
+      pendingSessionKey.fill(0);
+      return;
+    }
+
+    if (this.isRevoked(ws, clientId, observedEpoch)) {
+      pendingSessionKey.fill(0);
+      await this.closeAsRevoked(ws, "Client revoked");
+      return;
+    }
+
+    this.socketSessions.set(ws, {
+      phase: "awaiting_auth",
+      handshakeTimer: session.handshakeTimer,
+      clientId,
+      observedEpoch,
+      expectedClientMac,
+      pendingSessionKey,
+    });
+
+    const challenge: SessionChallengeFrame = {
+      v: SESSION_PROTOCOL_VERSION,
+      type: "session_challenge",
+      app: this.app,
+      clientId,
+      serverNonce,
+      serverMac,
+    };
+    await sendJson(ws, challenge);
+  }
+
+  private async handleHandshakeAuth(
+    ws: WebSocket,
+    session: Extract<SocketSessionState, { phase: "awaiting_auth" }>,
+    parsedJson: unknown,
+  ): Promise<void> {
+    const authResult = SessionAuthFrameSchema.safeParse(parsedJson);
+    if (
+      !authResult.success ||
+      authResult.data.clientId !== session.clientId ||
+      !verifyHandshakeMac(session.expectedClientMac, authResult.data.clientMac)
+    ) {
+      await this.failHandshake(ws, "ERR_AUTH_INVALID", "Session handshake authentication failed");
+      return;
+    }
+
+    if (!(await this.verifyActiveCredential(ws, session.clientId, session.observedEpoch))) {
+      if (this.socketSessions.get(ws) === session) {
+        this.scrubSocketSession(ws);
+        await closeSocketGracefully(ws, 1011, "ERR_HOST_EXECUTION");
+      }
+      return;
+    }
+
+    if (
+      this.stopped ||
+      ws.readyState !== WebSocket.OPEN ||
+      this.socketSessions.get(ws) !== session
+    ) {
+      if (this.socketSessions.get(ws) === session) {
+        this.scrubSocketSession(ws);
+      }
+      return;
+    }
+
+    clearTimeout(session.handshakeTimer);
+    const sessionId = randomUUID();
+    const sendingState: Extract<SocketSessionState, { phase: "sending_ready" }> = {
+      phase: "sending_ready",
+      clientId: session.clientId,
+      observedEpoch: session.observedEpoch,
+      pendingSessionKey: session.pendingSessionKey,
+    };
+    this.socketSessions.set(ws, sendingState);
+
+    const ready: SessionReadyFrame = {
+      v: SESSION_PROTOCOL_VERSION,
+      type: "session_ready",
+      app: this.app,
+      clientId: session.clientId,
+      sessionId,
+    };
+    await sendJson(ws, ready);
+
+    if (
+      this.stopped ||
+      ws.readyState !== WebSocket.OPEN ||
+      this.socketSessions.get(ws) !== sendingState ||
+      this.isRevoked(ws, session.clientId, session.observedEpoch)
+    ) {
+      if (this.socketSessions.get(ws) === sendingState) {
+        this.scrubSocketSession(ws);
+      }
+      return;
+    }
+
+    this.socketSessions.set(ws, {
+      phase: "ready",
+      clientId: session.clientId,
+      observedEpoch: session.observedEpoch,
+      sessionId,
+      sessionKey: sendingState.pendingSessionKey,
+    });
+    this.trackAuthenticatedSocket(ws, session.clientId);
+  }
+
   private async handleMessage(ws: WebSocket, data: RawData): Promise<void> {
     if (this.stopped || ws.readyState !== WebSocket.OPEN || this.revokedSockets.has(ws)) {
+      return;
+    }
+
+    const session = this.socketSessions.get(ws);
+    if (session === undefined) {
       return;
     }
 
@@ -639,7 +1038,26 @@ export class PulsePanelServer {
     try {
       parsedJson = JSON.parse(rawDataToString(data));
     } catch {
+      if (session.phase !== "ready") {
+        await this.failHandshake(ws, "ERR_AUTH_INVALID", "Malformed handshake frame");
+        return;
+      }
       await sendTransportError(ws, "ERR_AUTH_INVALID", "Malformed encrypted frame envelope");
+      return;
+    }
+
+    if (session.phase === "awaiting_hello") {
+      await this.handleHandshakeHello(ws, session, parsedJson);
+      return;
+    }
+
+    if (session.phase === "awaiting_auth") {
+      await this.handleHandshakeAuth(ws, session, parsedJson);
+      return;
+    }
+
+    if (session.phase !== "ready") {
+      await this.failHandshake(ws, "ERR_AUTH_INVALID", "Session handshake not complete");
       return;
     }
 
@@ -650,31 +1068,22 @@ export class PulsePanelServer {
     }
     const envelope = envResult.data;
 
-    const boundClient = this.clientBySocket.get(ws);
-    if (boundClient !== undefined && boundClient !== envelope.clientId) {
+    if (envelope.clientId !== session.clientId) {
       await sendTransportError(ws, "ERR_AUTH_INVALID", "Frame clientId does not match session");
       return;
     }
 
-    const observedEpoch = this.getRevocationEpoch(envelope.clientId);
-    let secret: Buffer | null;
-    try {
-      secret = await this.secretStore.getAgentSecret(this.app, envelope.clientId);
-    } catch (err) {
-      const code = err instanceof PulseError ? err.code : "ERR_HOST_EXECUTION";
-      await sendTransportError(ws, code, "Failed to load agent credential");
-      return;
-    }
-
-    if (this.isRevoked(ws, envelope.clientId, observedEpoch) || secret === null) {
-      secret?.fill(0);
-      await this.closeAsRevoked(ws, "Agent credential is missing or revoked");
+    if (this.isRevoked(ws, session.clientId, session.observedEpoch)) {
+      await this.closeAsRevoked(ws, "Client revoked");
       return;
     }
 
     let decrypted: unknown;
     try {
-      decrypted = decryptFrame(envelope, { secret, replayGuard: this.replayGuard });
+      decrypted = decryptFrame(envelope, {
+        secret: session.sessionKey,
+        replayGuard: this.replayGuard,
+      });
     } catch (err) {
       if (err instanceof PulseError) {
         await sendTransportError(ws, err.code, err.message);
@@ -682,11 +1091,9 @@ export class PulsePanelServer {
         await sendTransportError(ws, "ERR_AUTH_INVALID", "Frame authentication failed");
       }
       return;
-    } finally {
-      secret.fill(0);
     }
 
-    if (this.isRevoked(ws, envelope.clientId, observedEpoch)) {
+    if (this.isRevoked(ws, session.clientId, session.observedEpoch)) {
       await this.closeAsRevoked(ws, "Client revoked");
       return;
     }
@@ -698,10 +1105,8 @@ export class PulsePanelServer {
     }
     const rpcRequest: RpcRequest = reqResult.data;
 
-    this.trackAuthenticatedSocket(ws, envelope.clientId);
-
     await this.enqueueFifo(() =>
-      this.executeRequest(ws, envelope.clientId, rpcRequest, observedEpoch),
+      this.executeRequest(ws, session.clientId, rpcRequest, session.observedEpoch),
     );
   }
 
@@ -720,29 +1125,17 @@ export class PulsePanelServer {
       return;
     }
 
-    let replySecret: Buffer | null;
-    try {
-      replySecret = await this.secretStore.getAgentSecret(this.app, clientId);
-    } catch (err) {
-      const code = err instanceof PulseError ? err.code : "ERR_HOST_EXECUTION";
-      await sendTransportError(ws, code, "Failed to load agent credential");
-      return;
-    }
-
-    if (this.isRevoked(ws, clientId, observedEpoch) || replySecret === null) {
-      replySecret?.fill(0);
-      await this.closeAsRevoked(ws, "Agent credential is missing or revoked");
+    const session = this.socketSessions.get(ws);
+    if (session === undefined || session.phase !== "ready" || session.clientId !== clientId) {
       return;
     }
 
     let encryptedResponse;
     try {
-      encryptedResponse = encryptFrame(response, { clientId, secret: replySecret });
+      encryptedResponse = encryptFrame(response, { clientId, secret: session.sessionKey });
     } catch {
       await sendTransportError(ws, "ERR_HOST_EXECUTION", "Failed to encrypt response frame");
       return;
-    } finally {
-      replySecret.fill(0);
     }
 
     await sendJson(ws, encryptedResponse);
@@ -756,6 +1149,22 @@ export class PulsePanelServer {
     if (this.isRevoked(ws, clientId, observedEpoch)) {
       await this.closeAsRevoked(ws, "Client revoked");
       return false;
+    }
+
+    if (typeof this.secretStore.hasAgentSecret === "function") {
+      let exists: boolean;
+      try {
+        exists = await this.secretStore.hasAgentSecret(this.app, clientId);
+      } catch (err) {
+        const code = err instanceof PulseError ? err.code : "ERR_HOST_EXECUTION";
+        await sendTransportError(ws, code, "Failed to verify agent credential");
+        return false;
+      }
+      if (this.isRevoked(ws, clientId, observedEpoch) || !exists) {
+        await this.closeAsRevoked(ws, "Agent credential is missing or revoked");
+        return false;
+      }
+      return true;
     }
 
     let activeSecretCheck: Buffer | null;
@@ -1066,10 +1475,22 @@ export class PulsePanelServer {
   async revokeClient(clientId: string): Promise<void> {
     this.revocationEpoch.set(clientId, this.getRevocationEpoch(clientId) + 1);
     this.clearFiveMinuteApproval();
+    const targetSet = new Set<WebSocket>();
     const sockets = this.socketsByClient.get(clientId);
-    const targets = sockets === undefined ? [] : [...sockets];
+    if (sockets !== undefined) {
+      for (const ws of sockets) {
+        targetSet.add(ws);
+      }
+    }
+    for (const [ws, session] of this.socketSessions) {
+      if (session.phase !== "awaiting_hello" && session.clientId === clientId) {
+        targetSet.add(ws);
+      }
+    }
+    const targets = [...targetSet];
     for (const ws of targets) {
       this.revokedSockets.add(ws);
+      this.scrubSocketSession(ws);
     }
     const hadClient = this.socketsByClient.delete(clientId);
     if (hadClient) {
@@ -1084,6 +1505,9 @@ export class PulsePanelServer {
   async stop(): Promise<void> {
     this.stopped = true;
     this.cancelPendingApprovals(() => true);
+    for (const ws of [...this.socketSessions.keys()]) {
+      this.scrubSocketSession(ws);
+    }
     const sockets = [...this.activeSockets];
     this.activeSockets.clear();
     const hadClients = this.socketsByClient.size > 0;

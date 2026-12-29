@@ -1,6 +1,7 @@
 import type { ActivePairingDisplay, ConnectionState } from "@pulse/panel-ui";
 import {
   AE_METHODS,
+  PULSE_EVENTS,
   type ActionLogEntry,
   type AeEffectInfo,
   type AeGetLiveContextResult,
@@ -107,6 +108,27 @@ function toAeLiveContextSummary(
     selectionLabels,
     updatedAt: Math.max(0, Math.floor(updatedAt)),
   };
+}
+
+function hasLiveContextChanged(prev: LiveContextSummary | null, next: LiveContextSummary): boolean {
+  if (prev === null) {
+    return true;
+  }
+  if (
+    prev.hasActiveTarget !== next.hasActiveTarget ||
+    prev.targetName !== next.targetName ||
+    prev.timecode !== next.timecode ||
+    prev.selectionCount !== next.selectionCount ||
+    prev.selectionLabels.length !== next.selectionLabels.length
+  ) {
+    return true;
+  }
+  for (let i = 0; i < prev.selectionLabels.length; i += 1) {
+    if (prev.selectionLabels[i] !== next.selectionLabels[i]) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -387,11 +409,17 @@ export class AePanelRuntime {
       if (result === null || epoch !== this.lifecycleEpoch || !this.running || this.locked) {
         return this.snapshot.liveContext;
       }
+      const previousLiveContext = this.snapshot.liveContext;
       const summary = toAeLiveContextSummary(result, this.now());
       this.updateSnapshot({
         liveContext: summary,
         isRefreshingContext: false,
       });
+      if (hasLiveContextChanged(previousLiveContext, summary)) {
+        void this.server
+          .broadcastNotification(PULSE_EVENTS.LIVE_CONTEXT_UPDATED, { liveContext: summary })
+          .catch(() => undefined);
+      }
       return summary;
     } catch {
       if (epoch === this.lifecycleEpoch && this.snapshot.isRefreshingContext) {

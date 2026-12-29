@@ -4,14 +4,17 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { ResourceUpdatedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 import {
   PREMIERE_METHODS,
+  PULSE_EVENTS,
   PulseError,
   type BeatGridAnalysis,
   type LoudnessReport,
   type MediaProbeResult,
   type MediaProvenance,
   type PermissionTier,
+  type RpcNotification,
   type SceneAnalysis,
   type SfxItem,
   type SfxSearchResult,
@@ -22,9 +25,11 @@ import type { PulseAgentClient } from "@pulse/security";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseCliArgs } from "../src/cli.js";
 import {
+  PREMIERE_LIVE_CONTEXT_RESOURCE_URI,
   createDefaultMediaServices,
   createPremiereAgentInvoker,
   createPremiereMcpServer,
+  resolvePremiereToolTier,
   type PremiereMediaServices,
   type PremiereRpcInvoker,
 } from "../src/index.js";
@@ -53,6 +58,7 @@ const EXPECTED_TOOL_NAMES = [
   "premiere_export_sequence",
   "premiere_list_installed_assets",
   "premiere_get_live_context",
+  "premiere_get_edit_context",
   "premiere_inspect_clip_effects",
   "premiere_place_mogrt",
   "premiere_batch_execute",
@@ -206,6 +212,7 @@ interface TestHarness {
   client: Client;
   invoker: PremiereRpcInvoker;
   invokeMock: ReturnType<typeof vi.fn>;
+  emitNotification: (notification: RpcNotification) => void;
   mediaServices: PremiereMediaServices;
   close: () => Promise<void>;
 }
@@ -220,6 +227,7 @@ async function createHarness(
   ) => Promise<unknown>,
   mediaOverrides?: Partial<PremiereMediaServices>,
 ): Promise<TestHarness> {
+  const notificationListeners = new Set<(notification: RpcNotification) => void>();
   const invokeMock = vi.fn(
     async (method: string, params: unknown, opts: { tier: PermissionTier; timeoutMs?: number }) => {
       if (handler) {
@@ -230,6 +238,12 @@ async function createHarness(
   );
   const invoker: PremiereRpcInvoker = {
     invoke: invokeMock as PremiereRpcInvoker["invoke"],
+    onNotification(listener) {
+      notificationListeners.add(listener);
+      return () => {
+        notificationListeners.delete(listener);
+      };
+    },
   };
   const mediaServices = createMockMediaServices(mediaOverrides);
 
@@ -243,6 +257,11 @@ async function createHarness(
     client,
     invoker,
     invokeMock,
+    emitNotification: (notification) => {
+      for (const listener of notificationListeners) {
+        listener(notification);
+      }
+    },
     mediaServices,
     close: async () => {
       await Promise.all([client.close(), server.close()]);
@@ -270,13 +289,13 @@ function getTextBlock(content: ToolResultContent): string {
 }
 
 describe("@pulse/premiere-mcp tools", () => {
-  it("registers all 31 exact tools with schemas and accurate MCP annotations", async () => {
+  it("registers all 32 exact tools with schemas and accurate MCP annotations", async () => {
     const { client } = await createHarness();
     const { tools } = await client.listTools();
 
     const names = tools.map((t) => t.name).sort();
     expect(names).toEqual([...EXPECTED_TOOL_NAMES].sort());
-    expect(tools).toHaveLength(31);
+    expect(tools).toHaveLength(32);
 
     const byName = new Map(tools.map((t) => [t.name, t]));
 
@@ -322,6 +341,7 @@ describe("@pulse/premiere-mcp tools", () => {
       "premiere_capture_clip",
       "premiere_list_installed_assets",
       "premiere_get_live_context",
+      "premiere_get_edit_context",
       "premiere_inspect_clip_effects",
       "premiere_extract_project_style",
       "media_probe",
@@ -719,6 +739,23 @@ describe("@pulse/premiere-mcp tools", () => {
       "cannot nest 'premiere.batch_execute'",
     );
     expect(invokeMock).toHaveBeenCalledTimes(callsBeforeNested);
+
+    // Fail closed to destructive when action uses step-reference indirection ($...)
+    for (const method of [
+      PREMIERE_METHODS.EDIT_CLIPS,
+      PREMIERE_METHODS.MANAGE_TRACKS,
+      PREMIERE_METHODS.CHECKPOINT_SEQUENCE,
+    ]) {
+      expect(resolvePremiereToolTier(method, { action: "$m.marker.name" })).toBe("destructive");
+      expect(
+        resolvePremiereToolTier(PREMIERE_METHODS.BATCH_EXECUTE, {
+          steps: [{ method, params: { action: "$m.marker.name" } }],
+        }),
+      ).toBe("destructive");
+    }
+    expect(resolvePremiereToolTier(PREMIERE_METHODS.EDIT_CLIPS)).toBe("mutate");
+    expect(resolvePremiereToolTier(PREMIERE_METHODS.MANAGE_TRACKS)).toBe("mutate");
+    expect(resolvePremiereToolTier(PREMIERE_METHODS.CHECKPOINT_SEQUENCE)).toBe("mutate");
   });
 
   it("emits native MCP image block and concise JSON metadata for premiere_capture_frame", async () => {
@@ -1523,7 +1560,15 @@ describe("@pulse/premiere-mcp tools", () => {
   it("emits tuple-free JSON Schemas (no prefixItems or array-typed items) for full Gemini/Antigravity MCP compatibility", async () => {
     const { client } = await createHarness();
     const { tools } = await client.listTools();
-    expect(tools).toHaveLength(31);
+    expect(tools).toHaveLength(32);
+
+    const editCtxTool = tools.find((t) => t.name === "premiere_get_edit_context");
+    expect(Object.keys(editCtxTool?.inputSchema.properties ?? {}).sort()).toEqual([
+      "includeClipEffects",
+      "maxSelectedInspect",
+      "sequenceId",
+      "windowSec",
+    ]);
 
     const hasTupleSchema = (node: unknown): boolean => {
       if (node === null || typeof node !== "object") return false;
@@ -1536,5 +1581,224 @@ describe("@pulse/premiere-mcp tools", () => {
 
     const offending = tools.filter((t) => hasTupleSchema(t.inputSchema)).map((t) => t.name);
     expect(offending).toEqual([]);
+  });
+
+  it("executes premiere_get_edit_context as read tier and returns validated compound context", async () => {
+    const { client, invokeMock } = await createHarness(async (method) => {
+      if (method === PREMIERE_METHODS.GET_EDIT_CONTEXT) {
+        return {
+          liveContext: {
+            hasActiveSequence: true,
+            sequence: {
+              sequenceId: "seq-1",
+              name: "Main Edit",
+              width: 1920,
+              height: 1080,
+              frameRate: 30,
+              timebaseTicks: "8467200000",
+              durationSec: 20,
+              videoTrackCount: 1,
+              audioTrackCount: 1,
+            },
+            playheadSec: 5,
+            playheadTicks: "1270080000000",
+            timecode: "00:00:05:00",
+            selectedVideoClips: [],
+            selectedAudioClips: [],
+            undoStackIndex: 3,
+          },
+          windowStartSec: 0,
+          windowEndSec: 10,
+          nearbyClips: [],
+          selectedClipEffects: [],
+          truncatedClips: false,
+          truncatedEffects: false,
+        };
+      }
+      return {};
+    });
+
+    const res = await client.callTool({
+      name: "premiere_get_edit_context",
+      arguments: { windowSec: 5, maxSelectedInspect: 3 },
+    });
+    expect(res.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenCalledWith(
+      PREMIERE_METHODS.GET_EDIT_CONTEXT,
+      { windowSec: 5, maxSelectedInspect: 3, includeClipEffects: true },
+      { tier: "read", timeoutMs: 30_000 },
+    );
+    const body = JSON.parse(getTextBlock(res.content as ToolResultContent));
+    expect(body).toMatchObject({
+      windowStartSec: 0,
+      windowEndSec: 10,
+      truncatedClips: false,
+      truncatedEffects: false,
+    });
+  });
+
+  it("exposes MCP Resource pulse://premiere/live-context and forwards live-context push notifications to notifications/resources/updated", async () => {
+    const { client, invokeMock, emitNotification } = await createHarness(async (method) => {
+      if (method === PREMIERE_METHODS.GET_LIVE_CONTEXT) {
+        return {
+          hasActiveSequence: true,
+          sequence: {
+            sequenceId: "seq-1",
+            name: "Main Edit",
+            width: 1920,
+            height: 1080,
+            frameRate: 30,
+            timebaseTicks: "8467200000",
+            durationSec: 15,
+            videoTrackCount: 1,
+            audioTrackCount: 1,
+          },
+          playheadSec: 4,
+          playheadTicks: "1016064000000",
+          timecode: "00:00:04:00",
+          selectedVideoClips: [],
+          selectedAudioClips: [],
+          undoStackIndex: 7,
+        };
+      }
+      return {};
+    });
+
+    const listed = await client.listResources();
+    expect(listed.resources).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          uri: PREMIERE_LIVE_CONTEXT_RESOURCE_URI,
+          mimeType: "application/json",
+        }),
+      ]),
+    );
+
+    const readRes = await client.readResource({ uri: PREMIERE_LIVE_CONTEXT_RESOURCE_URI });
+    expect(invokeMock).toHaveBeenCalledWith(
+      PREMIERE_METHODS.GET_LIVE_CONTEXT,
+      { includeEffects: true },
+      { tier: "read", timeoutMs: 30_000 },
+    );
+    expect(readRes.contents).toHaveLength(1);
+    const firstContent = readRes.contents[0] as { uri: string; mimeType?: string; text?: string };
+    expect(firstContent.uri).toBe(PREMIERE_LIVE_CONTEXT_RESOURCE_URI);
+    expect(firstContent.mimeType).toBe("application/json");
+    expect(JSON.parse(firstContent.text ?? "{}")).toMatchObject({
+      hasActiveSequence: true,
+      timecode: "00:00:04:00",
+    });
+
+    const updatedUris: string[] = [];
+    let markUpdated!: () => void;
+    const gotUpdate = new Promise<void>((resolve) => {
+      markUpdated = resolve;
+    });
+    client.setNotificationHandler(ResourceUpdatedNotificationSchema, (notif) => {
+      updatedUris.push(notif.params.uri);
+      markUpdated();
+    });
+
+    emitNotification({
+      jsonrpc: "2.0",
+      method: PULSE_EVENTS.LIVE_CONTEXT_UPDATED,
+      params: { liveContext: { app: "premiere", timecode: "00:00:06:00" } },
+    });
+
+    await gotUpdate;
+    expect(updatedUris).toEqual([PREMIERE_LIVE_CONTEXT_RESOURCE_URI]);
+
+    // Also verify createPremiereAgentInvoker delegates onNotification cleanly
+    const unsubscribeMock = vi.fn();
+    const onNotificationMock = vi.fn(() => unsubscribeMock);
+    const wiredInvoker = createPremiereAgentInvoker({
+      client: {
+        connect: vi.fn(async () => {}),
+        request: vi.fn(async () => ({})),
+        onNotification: onNotificationMock,
+      } as unknown as PulseAgentClient,
+    });
+    const cb = vi.fn();
+    const unsub = wiredInvoker.onNotification?.(cb);
+    expect(onNotificationMock).toHaveBeenCalledWith(cb);
+    unsub?.();
+    expect(unsubscribeMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("emits MCP notifications/progress (0 -> 100) for premiere_capture_clip and premiere_batch_execute when progressToken is provided", async () => {
+    const fakeFilmstripBase64 = Buffer.from("fake-filmstrip").toString("base64");
+    const { client } = await createHarness(async (method) => {
+      if (method === PREMIERE_METHODS.CAPTURE_CLIP) {
+        return {
+          sequenceName: "Main Edit",
+          mode: "filmstrip_fallback",
+          startSec: 0,
+          endSec: 5,
+          durationSec: 5,
+          width: 1920,
+          height: 1080,
+          clipPath: null,
+          mimeType: "image/png",
+          byteLength: 14,
+          filmstrip: {
+            mimeType: "image/png",
+            base64: fakeFilmstripBase64,
+            width: 960,
+            height: 540,
+            times: [0, 2.5, 5],
+            byteLength: 14,
+          },
+          warnings: [],
+        };
+      }
+      if (method === PREMIERE_METHODS.BATCH_EXECUTE) {
+        return {
+          sequenceId: "seq-1",
+          ok: true,
+          checkpointSequenceId: null,
+          totalSteps: 1,
+          completedSteps: 1,
+          failedStepIndex: null,
+          receipts: [{ index: 0, method: PREMIERE_METHODS.MANAGE_MARKERS, ok: true }],
+          warnings: [],
+        };
+      }
+      return {};
+    });
+
+    const captureProgress: Array<{ progress: number; total?: number; message?: string }> = [];
+    const captureRes = await client.callTool(
+      { name: "premiere_capture_clip", arguments: { startSec: 0, durationSec: 5 } },
+      undefined,
+      {
+        onprogress: (p) => {
+          captureProgress.push({ progress: p.progress, total: p.total, message: p.message });
+        },
+      },
+    );
+    expect(captureRes.isError).toBeFalsy();
+    expect(captureProgress).toHaveLength(2);
+    expect(captureProgress[0]).toMatchObject({ progress: 0, total: 100 });
+    expect(captureProgress[1]).toMatchObject({ progress: 100, total: 100 });
+
+    const batchProgress: Array<{ progress: number; total?: number; message?: string }> = [];
+    const batchRes = await client.callTool(
+      {
+        name: "premiere_batch_execute",
+        arguments: {
+          steps: [{ method: PREMIERE_METHODS.MANAGE_MARKERS, params: { action: "list" } }],
+        },
+      },
+      undefined,
+      {
+        onprogress: (p) => {
+          batchProgress.push({ progress: p.progress, total: p.total, message: p.message });
+        },
+      },
+    );
+    expect(batchRes.isError).toBeFalsy();
+    expect(batchProgress).toHaveLength(2);
+    expect(batchProgress[0]).toMatchObject({ progress: 0, total: 100 });
+    expect(batchProgress[1]).toMatchObject({ progress: 100, total: 100 });
   });
 });

@@ -1,9 +1,22 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { PulseError, type PermissionTier } from "@pulse/protocol";
+import { PulseError, type PermissionTier, type RpcNotification } from "@pulse/protocol";
 import type { PulseAgentClient } from "@pulse/security";
-import { formatToolError, registerAeTools, resolveAeToolTier, type AeRpcInvoker } from "./tools.js";
+import {
+  AE_LIVE_CONTEXT_RESOURCE_URI,
+  formatToolError,
+  registerAeResources,
+  registerAeTools,
+  resolveAeToolTier,
+  type AeRpcInvoker,
+} from "./tools.js";
 
-export { formatToolError, resolveAeToolTier, type AeRpcInvoker };
+export {
+  AE_LIVE_CONTEXT_RESOURCE_URI,
+  formatToolError,
+  registerAeResources,
+  resolveAeToolTier,
+  type AeRpcInvoker,
+};
 
 export interface CreatePulseAgentInvokerOptions {
   client: PulseAgentClient;
@@ -75,6 +88,9 @@ export function createPulseAgentInvoker(opts: CreatePulseAgentInvokerOptions): A
         throw err;
       }
     },
+    onNotification(listener: (notification: RpcNotification) => void): () => void {
+      return opts.client.onNotification(listener);
+    },
   };
 }
 
@@ -84,12 +100,16 @@ export interface CreateAeMcpServerOptions {
   version?: string;
 }
 
-/** Creates an `McpServer` configured with all 18 dedicated After Effects and vision tools. */
+/**
+ * Creates an `McpServer` configured with all 21 dedicated After Effects and vision tools
+ * plus the live context MCP resource (`pulse://ae/live-context`).
+ */
 export function createAeMcpServer(opts: CreateAeMcpServerOptions): McpServer {
   const server = new McpServer({
     name: opts.name ?? "pulse-ae-mcp",
     version: opts.version ?? "1.0.0",
   });
   registerAeTools(server, opts.invoker);
+  registerAeResources(server, opts.invoker);
   return server;
 }

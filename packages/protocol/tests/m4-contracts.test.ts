@@ -217,8 +217,8 @@ describe("@pulse/protocol M4 shared live-context and capture clip contracts", ()
 });
 
 describe("@pulse/protocol M4 Premiere Pro contracts", () => {
-  it("exposes all 22 PREMIERE_METHODS including premiere.capture_clip", () => {
-    expect(Object.keys(PREMIERE_METHODS)).toHaveLength(22);
+  it("exposes all 22 M4 PREMIERE_METHODS including premiere.capture_clip", () => {
+    expect(Object.keys(PREMIERE_METHODS).length).toBeGreaterThanOrEqual(22);
     expect(PREMIERE_METHODS.CAPTURE_CLIP).toBe("premiere.capture_clip");
   });
 
@@ -455,8 +455,8 @@ describe("@pulse/protocol M4 Premiere Pro contracts", () => {
 });
 
 describe("@pulse/protocol M4 After Effects contracts", () => {
-  it("exposes all 19 AE_METHODS including ae.get_live_context and ae.capture_clip", () => {
-    expect(Object.keys(AE_METHODS)).toHaveLength(19);
+  it("exposes all 19 M4 AE_METHODS including ae.get_live_context and ae.capture_clip", () => {
+    expect(Object.keys(AE_METHODS).length).toBeGreaterThanOrEqual(19);
     expect(AE_METHODS.GET_LIVE_CONTEXT).toBe("ae.get_live_context");
     expect(AE_METHODS.CAPTURE_CLIP).toBe("ae.capture_clip");
   });

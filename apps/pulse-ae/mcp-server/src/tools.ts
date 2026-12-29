@@ -16,6 +16,8 @@ import {
   AeCreateCompParamsSchema,
   AeCreateCompResultSchema,
   AeGetCompDetailParamsSchema,
+  AeGetEditContextParamsSchema,
+  AeGetEditContextResultSchema,
   AeGetLayerPropertiesParamsSchema,
   AeGetLiveContextParamsSchema,
   AeGetLiveContextResultSchema,
@@ -37,13 +39,17 @@ import {
   AeTextAnimateParamsSchema,
   AeTextAnimateResultSchema,
   AeUndoLastResultSchema,
+  PULSE_EVENTS,
   PulseError,
   type AeLayerPropertiesResult,
   type AeMethod,
   type PermissionTier,
+  type RpcNotification,
 } from "@pulse/protocol";
 import { extractAeProjectStyle } from "@pulse/skill-manager";
 import { z } from "zod";
+
+export const AE_LIVE_CONTEXT_RESOURCE_URI = "pulse://ae/live-context";
 
 export interface AeRpcInvoker {
   invoke<TParams, TResult>(
@@ -51,6 +57,7 @@ export interface AeRpcInvoker {
     params: TParams,
     opts: { tier: PermissionTier; timeoutMs?: number },
   ): Promise<TResult>;
+  onNotification?(listener: (notification: RpcNotification) => void): () => void;
 }
 
 const EmptyParamsSchema = z.object({});
@@ -119,6 +126,7 @@ const READ_METHODS = new Set<string>([
   AE_METHODS.GET_COMP_DETAIL,
   AE_METHODS.GET_LAYER_PROPERTIES,
   AE_METHODS.GET_LIVE_CONTEXT,
+  AE_METHODS.GET_EDIT_CONTEXT,
   AE_METHODS.CAPTURE_FRAME,
   AE_METHODS.CAPTURE_CLIP,
 ]);
@@ -232,13 +240,58 @@ function unwrapEffectsSchema(schema: z.ZodTypeAny): z.ZodTypeAny {
   return current;
 }
 
+interface ToolProgressExtra {
+  _meta?: {
+    progressToken?: string | number;
+  };
+  sendNotification?: (notification: {
+    method: "notifications/progress";
+    params: {
+      progressToken: string | number;
+      progress: number;
+      total?: number;
+      message?: string;
+    };
+  }) => Promise<void>;
+}
+
+async function emitProgressNotification(
+  extra: ToolProgressExtra | undefined,
+  progress: number,
+  total: number,
+  message: string,
+): Promise<void> {
+  const progressToken = extra?._meta?.progressToken;
+  if (progressToken === undefined || typeof extra?.sendNotification !== "function") {
+    return;
+  }
+  try {
+    await extra.sendNotification({
+      method: "notifications/progress",
+      params: {
+        progressToken,
+        progress,
+        total,
+        message,
+      },
+    });
+  } catch {
+    // Ignore progress delivery errors so clients that ignore progress never break tool calls.
+  }
+}
+
 interface JsonToolSpec<TResult> {
   name: string;
   description: string;
   method: AeMethod;
   annotations: typeof READ_ANNOTATIONS | typeof MUTATE_ANNOTATIONS | typeof DESTRUCTIVE_ANNOTATIONS;
   inputSchema: z.ZodTypeAny;
+  advertisedSchema?: z.ZodTypeAny | z.ZodRawShape;
   resultSchema: z.ZodType<TResult>;
+  progressMessages?: {
+    start: string;
+    complete: string;
+  };
 }
 
 function registerJsonTool<TResult>(
@@ -248,15 +301,15 @@ function registerJsonTool<TResult>(
 ): void {
   // Unwrap ZodEffects so MCP SDK exposes full JSON Schema properties in tools/list,
   // while still validating against the full refined schema in the handler below.
-  const advertisedSchema = unwrapEffectsSchema(spec.inputSchema);
+  const advertisedSchema = spec.advertisedSchema ?? unwrapEffectsSchema(spec.inputSchema);
   server.registerTool(
     spec.name,
     {
       description: spec.description,
-      inputSchema: advertisedSchema,
+      inputSchema: advertisedSchema as z.ZodTypeAny,
       annotations: spec.annotations,
     },
-    async (args: unknown) => {
+    async (args: unknown, extra: unknown) => {
       try {
         const parsedParams = spec.inputSchema.safeParse(args ?? {});
         if (!parsedParams.success) {
@@ -265,12 +318,19 @@ function registerJsonTool<TResult>(
             parsedParams.error.issues.map((i) => i.message).join("; ") || "Invalid tool arguments",
           );
         }
+        const progressExtra = extra as ToolProgressExtra | undefined;
+        if (spec.progressMessages) {
+          await emitProgressNotification(progressExtra, 0, 100, spec.progressMessages.start);
+        }
         const tier = resolveAeToolTier(spec.method, parsedParams.data);
         const raw = await invoker.invoke<unknown, unknown>(spec.method, parsedParams.data, {
           tier,
           timeoutMs: timeoutMsForTier(tier),
         });
         const validated = validateResult(spec.method, spec.resultSchema, raw);
+        if (spec.progressMessages) {
+          await emitProgressNotification(progressExtra, 100, 100, spec.progressMessages.complete);
+        }
         return {
           content: [{ type: "text", text: JSON.stringify(validated, null, 2) }],
         };
@@ -281,7 +341,60 @@ function registerJsonTool<TResult>(
   );
 }
 
-/** Registers all 20 dedicated After Effects MCP tools on the provided `McpServer`. */
+/**
+ * Registers After Effects MCP resources (live context) and forwards CEP push notifications
+ * into MCP `notifications/resources/updated` events.
+ */
+export function registerAeResources(server: McpServer, invoker: AeRpcInvoker): void {
+  server.registerResource(
+    "ae_live_context",
+    AE_LIVE_CONTEXT_RESOURCE_URI,
+    {
+      title: "After Effects Live Context",
+      description:
+        "Live Adobe After Effects active composition, playhead timecode, work area bounds, and currently selected layers.",
+      mimeType: "application/json",
+    },
+    async () => {
+      const raw = await invoker.invoke(
+        AE_METHODS.GET_LIVE_CONTEXT,
+        {},
+        { tier: "read", timeoutMs: READ_TIMEOUT_MS },
+      );
+      const validated = validateResult(
+        AE_METHODS.GET_LIVE_CONTEXT,
+        AeGetLiveContextResultSchema,
+        raw,
+      );
+      return {
+        contents: [
+          {
+            uri: AE_LIVE_CONTEXT_RESOURCE_URI,
+            mimeType: "application/json",
+            text: JSON.stringify(validated, null, 2),
+          },
+        ],
+      };
+    },
+  );
+
+  if (typeof invoker.onNotification === "function") {
+    const unsubscribe = invoker.onNotification((notification) => {
+      if (notification.method === PULSE_EVENTS.LIVE_CONTEXT_UPDATED && server.isConnected()) {
+        void server.server
+          .sendResourceUpdated({ uri: AE_LIVE_CONTEXT_RESOURCE_URI })
+          .catch(() => undefined);
+      }
+    });
+    const previousOnClose = server.server.onclose;
+    server.server.onclose = () => {
+      unsubscribe();
+      previousOnClose?.();
+    };
+  }
+}
+
+/** Registers all 21 dedicated After Effects MCP tools on the provided `McpServer`. */
 export function registerAeTools(server: McpServer, invoker: AeRpcInvoker): void {
   registerJsonTool(server, invoker, {
     name: "ae_health_check",
@@ -341,6 +454,17 @@ export function registerAeTools(server: McpServer, invoker: AeRpcInvoker): void 
     annotations: READ_ANNOTATIONS,
     inputSchema: AeGetLiveContextParamsSchema,
     resultSchema: AeGetLiveContextResultSchema,
+  });
+
+  registerJsonTool(server, invoker, {
+    name: "ae_get_edit_context",
+    description:
+      "Compound read-only edit context for the active or targeted After Effects composition in a single round-trip: live context, capped layer summaries, and detailed layer properties for selected layers.",
+    method: AE_METHODS.GET_EDIT_CONTEXT,
+    annotations: READ_ANNOTATIONS,
+    inputSchema: AeGetEditContextParamsSchema,
+    advertisedSchema: AeGetEditContextParamsSchema.shape,
+    resultSchema: AeGetEditContextResultSchema,
   });
 
   server.registerTool(
@@ -407,7 +531,7 @@ export function registerAeTools(server: McpServer, invoker: AeRpcInvoker): void 
       inputSchema: unwrapEffectsSchema(AeCaptureClipParamsSchema),
       annotations: READ_ANNOTATIONS,
     },
-    async (args: unknown) => {
+    async (args: unknown, extra: unknown) => {
       try {
         const parsedParams = AeCaptureClipParamsSchema.safeParse(args ?? {});
         if (!parsedParams.success) {
@@ -416,11 +540,24 @@ export function registerAeTools(server: McpServer, invoker: AeRpcInvoker): void 
             parsedParams.error.issues.map((i) => i.message).join("; ") || "Invalid tool arguments",
           );
         }
+        const progressExtra = extra as ToolProgressExtra | undefined;
+        await emitProgressNotification(
+          progressExtra,
+          0,
+          100,
+          "Starting After Effects clip preview capture...",
+        );
         const raw = await invoker.invoke(AE_METHODS.CAPTURE_CLIP, parsedParams.data, {
           tier: "read",
           timeoutMs: CAPTURE_CLIP_TIMEOUT_MS,
         });
         const result = validateResult(AE_METHODS.CAPTURE_CLIP, AeCaptureClipResultSchema, raw);
+        await emitProgressNotification(
+          progressExtra,
+          100,
+          100,
+          "After Effects clip preview capture complete.",
+        );
 
         const metadata: Record<string, unknown> = {
           compName: result.compName,
@@ -573,11 +710,15 @@ export function registerAeTools(server: McpServer, invoker: AeRpcInvoker): void 
   registerJsonTool(server, invoker, {
     name: "ae_batch_execute",
     description:
-      "Execute up to 50 ordered After Effects steps inside one atomic undo group with $stepId references and optional reviewMotion checks (fails closed to destructive tier if any step is destructive or uses dynamic action indirection).",
+      "Execute up to 50 ordered After Effects steps inside one atomic undo group with step-output chaining ($steps[0].field, $steps.<id>.field, $<id>.field) and optional reviewMotion checks (fails closed to destructive tier if any step is destructive or uses dynamic action indirection).",
     method: AE_METHODS.BATCH_EXECUTE,
     annotations: DESTRUCTIVE_ANNOTATIONS,
     inputSchema: AeBatchExecuteParamsSchema,
     resultSchema: AeBatchExecuteResultSchema,
+    progressMessages: {
+      start: "Executing After Effects batch...",
+      complete: "After Effects batch execution complete.",
+    },
   });
 
   server.registerTool(
