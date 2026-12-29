@@ -555,10 +555,19 @@ export class PremierePanelRuntime {
 
   private startLiveContextPoller(epoch: number): void {
     this.stopLiveContextPoller();
+    this.unsubscribeVisibility?.();
+    this.unsubscribeVisibility = null;
     this.consecutiveUnchangedPolls = 0;
     this.resetBackoffAfterActivePoll = false;
+    if (
+      this.liveContextPollMs <= 0 ||
+      !this.running ||
+      this.locked ||
+      epoch !== this.lifecycleEpoch
+    ) {
+      return;
+    }
     this.lastVisibilityState = this.visibilitySource.getVisibilityState();
-    this.unsubscribeVisibility?.();
     this.unsubscribeVisibility = this.visibilitySource.subscribe(() => {
       this.handleVisibilityChange();
     });

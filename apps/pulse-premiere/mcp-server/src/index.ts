@@ -20,6 +20,7 @@ import {
   resolvePremiereToolTier,
   type PremiereMediaServices,
   type PremiereRpcInvoker,
+  type RegisterPremiereToolsOptions,
 } from "./tools.js";
 
 export {
@@ -29,6 +30,7 @@ export {
   resolvePremiereToolTier,
   type PremiereMediaServices,
   type PremiereRpcInvoker,
+  type RegisterPremiereToolsOptions,
 };
 
 export interface CreatePremiereAgentInvokerOptions {

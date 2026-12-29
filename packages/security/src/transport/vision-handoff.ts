@@ -241,20 +241,19 @@ export async function writeVisionHandoffFile(
   const tmpPath = path.join(dirReal, `pulse-frame-${id}.tmp`);
   const finalPath = path.join(dirReal, `pulse-frame-${id}.${extension}`);
 
+  let renamed = false;
   try {
     const handle = await open(tmpPath, "wx", 0o600);
     try {
       await handle.writeFile(bytes);
+      if (process.platform !== "win32") {
+        await handle.chmod(0o600);
+      }
     } finally {
       await handle.close();
     }
-    if (process.platform !== "win32") {
-      await chmod(tmpPath, 0o600);
-    }
     await renameWithRetry(tmpPath, finalPath);
-    if (process.platform !== "win32") {
-      await chmod(finalPath, 0o600);
-    }
+    renamed = true;
     const canonicalPath = await realpath(finalPath);
     const sha256 = createHash("sha256").update(bytes).digest("hex");
     return {
@@ -264,6 +263,9 @@ export async function writeVisionHandoffFile(
     };
   } catch (err) {
     await unlink(tmpPath).catch(() => undefined);
+    if (renamed) {
+      await unlink(finalPath).catch(() => undefined);
+    }
     if (err instanceof PulseError) {
       throw err;
     }
@@ -313,6 +315,12 @@ export async function readAndConsumeVisionHandoffFile(
     throw new PulseError("ERR_HOST_EXECUTION", "Vision handoff directory not found");
   }
 
+  // Enforce lexical containment BEFORE issuing any lstat/realpath syscall on framePath
+  // (prevents Windows UNC/SMB probes and external path existence/error-code leaks).
+  if (!isStrictlyInsideDir(dirReal, framePath) && !isStrictlyInsideDir(handoffDir, framePath)) {
+    throw new PulseError("ERR_PERMISSION_DENIED", "Vision handoff path escapes handoff directory");
+  }
+
   let lst;
   try {
     lst = await lstat(framePath);
@@ -325,12 +333,6 @@ export async function readAndConsumeVisionHandoffFile(
       );
     }
     if (code === "ENOENT") {
-      if (!isStrictlyInsideDir(dirReal, framePath) && !isStrictlyInsideDir(handoffDir, framePath)) {
-        throw new PulseError(
-          "ERR_PERMISSION_DENIED",
-          "Vision handoff path escapes handoff directory",
-        );
-      }
       throw new PulseError("ERR_HOST_EXECUTION", "Vision handoff file not found");
     }
     throw new PulseError("ERR_HOST_EXECUTION", "Failed to inspect vision handoff file");

@@ -419,4 +419,23 @@ describe("@pulse/security hardened loopback vision handoff", () => {
       );
     }
   });
+
+  it("rejects external and UNC paths lexically before any lstat/SMB syscall", async () => {
+    const root = await makeTempDir("pulse-vision-unc-");
+    const handoffDir = path.join(root, "handoff");
+    await mkdir(handoffDir, { recursive: true });
+
+    const started = Date.now();
+    await expectPulseError(
+      () =>
+        readAndConsumeVisionHandoffFile(
+          "\\\\192.0.2.1\\share\\pulse-frame-88888888-8888-4888-8888-888888888888.png",
+          "a".repeat(64),
+          { handoffDir },
+        ),
+      "ERR_PERMISSION_DENIED",
+    );
+    // Must reject immediately without waiting for any network/SMB timeout.
+    expect(Date.now() - started).toBeLessThan(1_000);
+  });
 });
