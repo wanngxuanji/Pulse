@@ -546,6 +546,25 @@ describe("@pulse/protocol v1.1 loopback vision transfer schemas", () => {
         sha256: "not-a-sha256",
       }),
     ).toThrow();
+
+    // Mutually exclusive: providing both base64 and framePath/sha256 -> invalid
+    expect(
+      PremiereCaptureFrameResultSchema.safeParse({
+        ...baseResult,
+        base64: "iVBORw0KGgo=",
+        framePath: "/tmp/pulse-vision-handoff/pulse-frame-1234.png",
+        sha256: VALID_SHA256,
+      }).success,
+    ).toBe(false);
+
+    // Extra keys rejected (.strict())
+    expect(() =>
+      PremiereCaptureFrameResultSchema.parse({
+        ...baseResult,
+        base64: "iVBORw0KGgo=",
+        extra: true,
+      }),
+    ).toThrow();
   });
 
   it("validates AeCaptureFrameParamsSchema and ResultSchema for inline and file handoff", () => {
@@ -559,6 +578,7 @@ describe("@pulse/protocol v1.1 loopback vision transfer schemas", () => {
       "inline",
     );
     expect(() => AeCaptureFrameParamsSchema.parse({ transferMode: "shared_mem" })).toThrow();
+    expect(() => AeCaptureFrameParamsSchema.parse({ extra: true })).toThrow();
 
     const baseResult = {
       mimeType: "image/jpeg" as const,
@@ -616,6 +636,25 @@ describe("@pulse/protocol v1.1 loopback vision transfer schemas", () => {
         ...baseResult,
         framePath: "/tmp/pulse-vision-handoff/pulse-frame-abcd.jpeg",
         sha256: "Z".repeat(64),
+      }),
+    ).toThrow();
+
+    // Mutually exclusive: providing both base64 and framePath/sha256 -> invalid
+    expect(
+      AeCaptureFrameResultSchema.safeParse({
+        ...baseResult,
+        base64: "/9j/4AAQSkZJRg==",
+        framePath: "/tmp/pulse-vision-handoff/pulse-frame-abcd.jpeg",
+        sha256: VALID_SHA256,
+      }).success,
+    ).toBe(false);
+
+    // Extra keys rejected (.strict())
+    expect(() =>
+      AeCaptureFrameResultSchema.parse({
+        ...baseResult,
+        base64: "/9j/4AAQSkZJRg==",
+        extra: true,
       }),
     ).toThrow();
   });

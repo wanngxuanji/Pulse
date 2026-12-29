@@ -725,6 +725,13 @@ export const PremiereCaptureFrameResultSchema = z
     const hasFramePath = val.framePath !== undefined;
     const hasSha256 = val.sha256 !== undefined;
 
+    if (hasInline && (hasFramePath || hasSha256)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Provide either base64 or framePath with sha256, not both",
+      });
+      return;
+    }
     if (hasFramePath && !hasSha256) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,

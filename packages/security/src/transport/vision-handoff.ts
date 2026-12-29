@@ -1,16 +1,6 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
-import {
-  chmod,
-  lstat,
-  mkdir,
-  open,
-  readdir,
-  readFile,
-  realpath,
-  rename,
-  stat,
-  unlink,
-} from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
+import { chmod, lstat, mkdir, open, readdir, realpath, rename, unlink } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { PulseError, Sha256HexSchema, VISION_HANDOFF_DIR_NAME } from "@pulse/protocol";
@@ -101,6 +91,95 @@ function isStrictlyInsideDir(parentDir: string, candidatePath: string): boolean 
   return true;
 }
 
+/**
+ * Verifies that `handoffDir` is a real non-symlink directory, and on POSIX enforces/checks
+ * current-user ownership and owner-only (`0o700`, no group/world bits) permissions.
+ */
+async function assertSafeHandoffDir(
+  handoffDir: string,
+  opts?: { enforceMode?: boolean; allowMissing?: boolean },
+): Promise<string | null> {
+  let st;
+  try {
+    st = await lstat(handoffDir);
+  } catch (err) {
+    if (getErrorCode(err) === "ENOENT") {
+      if (opts?.allowMissing) {
+        return null;
+      }
+      throw new PulseError("ERR_HOST_EXECUTION", "Vision handoff directory not found");
+    }
+    throw new PulseError("ERR_HOST_EXECUTION", "Failed to inspect vision handoff directory");
+  }
+
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    throw new PulseError(
+      "ERR_PERMISSION_DENIED",
+      "Vision handoff directory must be a real non-symlink directory",
+    );
+  }
+
+  if (process.platform !== "win32") {
+    const currentUid = process.getuid?.();
+    if (currentUid !== undefined && st.uid !== currentUid) {
+      throw new PulseError(
+        "ERR_PERMISSION_DENIED",
+        "Vision handoff directory is not owned by the current user",
+      );
+    }
+
+    if (opts?.enforceMode) {
+      try {
+        await chmod(handoffDir, 0o700);
+      } catch (err) {
+        const code = getErrorCode(err);
+        if (code === "EPERM" || code === "EACCES") {
+          throw new PulseError(
+            "ERR_PERMISSION_DENIED",
+            "Failed to enforce 0700 permissions on vision handoff directory",
+          );
+        }
+        throw new PulseError(
+          "ERR_HOST_EXECUTION",
+          "Failed to set permissions on vision handoff directory",
+        );
+      }
+
+      try {
+        st = await lstat(handoffDir);
+      } catch {
+        throw new PulseError("ERR_HOST_EXECUTION", "Failed to re-inspect vision handoff directory");
+      }
+
+      if (st.isSymbolicLink() || !st.isDirectory()) {
+        throw new PulseError(
+          "ERR_PERMISSION_DENIED",
+          "Vision handoff directory must be a real non-symlink directory",
+        );
+      }
+      if (currentUid !== undefined && st.uid !== currentUid) {
+        throw new PulseError(
+          "ERR_PERMISSION_DENIED",
+          "Vision handoff directory is not owned by the current user",
+        );
+      }
+    }
+
+    if ((st.mode & 0o077) !== 0) {
+      throw new PulseError(
+        "ERR_PERMISSION_DENIED",
+        "Vision handoff directory must not be group- or world-accessible",
+      );
+    }
+  }
+
+  try {
+    return await realpath(handoffDir);
+  } catch {
+    throw new PulseError("ERR_HOST_EXECUTION", "Failed to resolve vision handoff directory");
+  }
+}
+
 /** Returns the default loopback vision handoff directory under the system temp dir. */
 export function getDefaultVisionHandoffDir(baseTempDir?: string): string {
   return path.join(baseTempDir ?? os.tmpdir(), VISION_HANDOFF_DIR_NAME);
@@ -138,15 +217,17 @@ export async function writeVisionHandoffFile(
     throw new PulseError("ERR_INVALID_PARAMS", "Invalid vision handoff directory");
   }
 
-  let dirReal: string;
   try {
     await mkdir(handoffDir, { recursive: true, mode: 0o700 });
-    if (process.platform !== "win32") {
-      await chmod(handoffDir, 0o700).catch(() => undefined);
+  } catch (err) {
+    if (getErrorCode(err) !== "EEXIST") {
+      throw new PulseError("ERR_HOST_EXECUTION", "Failed to prepare vision handoff directory");
     }
-    dirReal = await realpath(handoffDir);
-  } catch {
-    throw new PulseError("ERR_HOST_EXECUTION", "Failed to prepare vision handoff directory");
+  }
+
+  const dirReal = await assertSafeHandoffDir(handoffDir, { enforceMode: true });
+  if (dirReal === null) {
+    throw new PulseError("ERR_HOST_EXECUTION", "Vision handoff directory not found");
   }
 
   if (opts?.sweepStale !== false) {
@@ -191,9 +272,9 @@ export async function writeVisionHandoffFile(
 }
 
 /**
- * Verifies strict handoff-directory containment, non-symlink regular file status,
- * size bounds, and constant-time SHA-256 integrity, then unlinks the handoff file.
- * Paths failing containment/symlink/filename checks are rejected without unlinking.
+ * Verifies strict handoff-directory safety and containment, non-symlink regular file status,
+ * `O_NOFOLLOW` descriptor-bound size bounds, and constant-time SHA-256 integrity, then unlinks
+ * the handoff file. Paths failing containment/symlink/filename checks are rejected without unlinking.
  */
 export async function readAndConsumeVisionHandoffFile(
   framePath: string,
@@ -217,10 +298,12 @@ export async function readAndConsumeVisionHandoffFile(
     throw new PulseError("ERR_INVALID_PARAMS", "Invalid vision handoff directory");
   }
 
-  let dirReal: string;
-  try {
-    dirReal = await realpath(handoffDir);
-  } catch {
+  if (!VISION_FRAME_FILE_RE.test(path.basename(framePath))) {
+    throw new PulseError("ERR_PERMISSION_DENIED", "Vision handoff filename is not permitted");
+  }
+
+  const dirReal = await assertSafeHandoffDir(handoffDir, { allowMissing: true });
+  if (dirReal === null) {
     if (!isStrictlyInsideDir(handoffDir, framePath)) {
       throw new PulseError(
         "ERR_PERMISSION_DENIED",
@@ -234,7 +317,14 @@ export async function readAndConsumeVisionHandoffFile(
   try {
     lst = await lstat(framePath);
   } catch (err) {
-    if (getErrorCode(err) === "ENOENT") {
+    const code = getErrorCode(err);
+    if (code === "ELOOP") {
+      throw new PulseError(
+        "ERR_PERMISSION_DENIED",
+        "Vision handoff target must be a regular non-symlink file",
+      );
+    }
+    if (code === "ENOENT") {
       if (!isStrictlyInsideDir(dirReal, framePath) && !isStrictlyInsideDir(handoffDir, framePath)) {
         throw new PulseError(
           "ERR_PERMISSION_DENIED",
@@ -265,25 +355,31 @@ export async function readAndConsumeVisionHandoffFile(
   }
 
   const baseName = path.basename(fileReal);
-  if (
-    !VISION_FRAME_FILE_RE.test(baseName) ||
-    !VISION_FRAME_FILE_RE.test(path.basename(framePath))
-  ) {
+  if (!VISION_FRAME_FILE_RE.test(baseName)) {
     throw new PulseError("ERR_PERMISSION_DENIED", "Vision handoff filename is not permitted");
   }
 
+  let shouldUnlink = true;
   try {
-    const st = await stat(fileReal);
-    if (!st.isFile() || st.size <= 0 || st.size > maxBytes) {
-      throw new PulseError(
-        "ERR_HOST_EXECUTION",
-        st.size <= 0
-          ? "Vision handoff file is empty"
-          : `Vision handoff file exceeds maxBytes (${maxBytes})`,
-      );
+    const openFlags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+    const handle = await open(fileReal, openFlags);
+    let bytes: Buffer;
+    try {
+      const st = await handle.stat();
+      if (!st.isFile() || st.size <= 0 || st.size > maxBytes) {
+        throw new PulseError(
+          "ERR_HOST_EXECUTION",
+          st.size <= 0
+            ? "Vision handoff file is empty"
+            : `Vision handoff file exceeds maxBytes (${maxBytes})`,
+        );
+      }
+
+      bytes = await handle.readFile();
+    } finally {
+      await handle.close().catch(() => undefined);
     }
 
-    const bytes = await readFile(fileReal);
     if (bytes.byteLength <= 0 || bytes.byteLength > maxBytes) {
       throw new PulseError(
         "ERR_HOST_EXECUTION",
@@ -305,9 +401,18 @@ export async function readAndConsumeVisionHandoffFile(
     if (err instanceof PulseError) {
       throw err;
     }
+    if (getErrorCode(err) === "ELOOP") {
+      shouldUnlink = false;
+      throw new PulseError(
+        "ERR_PERMISSION_DENIED",
+        "Vision handoff target must be a regular non-symlink file",
+      );
+    }
     throw new PulseError("ERR_HOST_EXECUTION", "Failed to read vision handoff file");
   } finally {
-    await unlink(fileReal).catch(() => undefined);
+    if (shouldUnlink) {
+      await unlink(fileReal).catch(() => undefined);
+    }
   }
 }
 
@@ -322,6 +427,9 @@ export async function sweepStaleVisionHandoffFiles(
   const maxAgeMs = opts?.maxAgeMs ?? DEFAULT_VISION_HANDOFF_TTL_MS;
   const nowMs = opts?.nowMs ?? Date.now();
 
+  if (handoffDir.trim().length === 0 || handoffDir.includes("\0")) {
+    throw new PulseError("ERR_INVALID_PARAMS", "Invalid vision handoff directory");
+  }
   if (!Number.isFinite(maxAgeMs) || maxAgeMs < 0) {
     throw new PulseError("ERR_INVALID_PARAMS", "maxAgeMs must be a non-negative finite number");
   }
@@ -329,9 +437,14 @@ export async function sweepStaleVisionHandoffFiles(
     throw new PulseError("ERR_INVALID_PARAMS", "nowMs must be a finite number");
   }
 
+  const dirReal = await assertSafeHandoffDir(handoffDir, { allowMissing: true });
+  if (dirReal === null) {
+    return 0;
+  }
+
   let entries: string[];
   try {
-    entries = await readdir(handoffDir);
+    entries = await readdir(dirReal);
   } catch (err) {
     if (getErrorCode(err) === "ENOENT") {
       return 0;
@@ -344,7 +457,7 @@ export async function sweepStaleVisionHandoffFiles(
     if (!VISION_SWEEP_FILE_RE.test(entry)) {
       continue;
     }
-    const fullPath = path.join(handoffDir, entry);
+    const fullPath = path.join(dirReal, entry);
     let st;
     try {
       st = await lstat(fullPath);

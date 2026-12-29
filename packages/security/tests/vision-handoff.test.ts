@@ -1,5 +1,15 @@
 import { createHash } from "node:crypto";
-import { access, mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import {
+  access,
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  symlink,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { PulseError, VISION_HANDOFF_DIR_NAME } from "@pulse/protocol";
@@ -308,5 +318,105 @@ describe("@pulse/security hardened loopback vision handoff", () => {
     expect(await fileExists(staleTmp)).toBe(false);
     expect(await fileExists(freshPng)).toBe(true);
     expect(await fileExists(nonPulseOld)).toBe(true);
+  });
+
+  it("skips symlinked entries in sweepStaleVisionHandoffFiles and rejects symlinked or lax handoffDir", async () => {
+    const root = await makeTempDir();
+    const handoffDir = path.join(root, VISION_HANDOFF_DIR_NAME);
+    await mkdir(handoffDir, { recursive: true, mode: 0o700 });
+
+    const externalTarget = path.join(root, "external-target.png");
+    const externalDir = path.join(root, "external-dir");
+    await writeFile(externalTarget, Buffer.from("do-not-delete"));
+    await mkdir(externalDir, { recursive: true });
+
+    const nowMs = Date.now();
+    const oldTime = new Date(nowMs - 10 * 60 * 1000);
+    await utimes(externalTarget, oldTime, oldTime);
+
+    // Directory junction / symlink named like a stale pulse-frame file inside handoffDir
+    const dirLinkEntry = path.join(
+      handoffDir,
+      "pulse-frame-44444444-4444-4444-8444-444444444444.png",
+    );
+    await symlink(externalDir, dirLinkEntry, process.platform === "win32" ? "junction" : "dir");
+
+    // File symlink named like a stale pulse-frame file inside handoffDir (when OS permits)
+    const fileLinkEntry = path.join(
+      handoffDir,
+      "pulse-frame-55555555-5555-4555-8555-555555555555.png",
+    );
+    let fileSymlinkCreated = false;
+    try {
+      await symlink(externalTarget, fileLinkEntry, "file");
+      fileSymlinkCreated = true;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (process.platform !== "win32" || (code !== "EPERM" && code !== "EACCES")) {
+        throw err;
+      }
+    }
+
+    // Use maxAgeMs: 0 so any non-symlink regular file would be swept immediately
+    const swept = await sweepStaleVisionHandoffFiles({
+      handoffDir,
+      maxAgeMs: 0,
+      nowMs: nowMs + 60_000,
+    });
+    expect(swept).toBe(0);
+    expect(await fileExists(externalTarget)).toBe(true);
+    expect(await fileExists(externalDir)).toBe(true);
+    expect(await fileExists(dirLinkEntry)).toBe(true);
+    if (fileSymlinkCreated) {
+      expect(await fileExists(fileLinkEntry)).toBe(true);
+    }
+
+    // Symlinked/junctioned handoffDir itself must be rejected with ERR_PERMISSION_DENIED
+    const symlinkedHandoffDir = path.join(root, "symlink-handoff-dir");
+    await symlink(
+      externalDir,
+      symlinkedHandoffDir,
+      process.platform === "win32" ? "junction" : "dir",
+    );
+
+    await expectPulseError(
+      () => writeVisionHandoffFile(Buffer.from("payload"), { handoffDir: symlinkedHandoffDir }),
+      "ERR_PERMISSION_DENIED",
+    );
+
+    const fakeFrameInLinkedDir = path.join(
+      symlinkedHandoffDir,
+      "pulse-frame-66666666-6666-4666-8666-666666666666.png",
+    );
+    await expectPulseError(
+      () =>
+        readAndConsumeVisionHandoffFile(fakeFrameInLinkedDir, "a".repeat(64), {
+          handoffDir: symlinkedHandoffDir,
+        }),
+      "ERR_PERMISSION_DENIED",
+    );
+
+    await expectPulseError(
+      () => sweepStaleVisionHandoffFiles({ handoffDir: symlinkedHandoffDir }),
+      "ERR_PERMISSION_DENIED",
+    );
+
+    // On POSIX, group/world-accessible handoffDir must be rejected by read and sweep
+    if (process.platform !== "win32") {
+      await chmod(handoffDir, 0o755);
+      const dummyFrame = path.join(
+        handoffDir,
+        "pulse-frame-77777777-7777-4777-8777-777777777777.png",
+      );
+      await writeFile(dummyFrame, Buffer.from("abc"));
+      await expectPulseError(
+        () => readAndConsumeVisionHandoffFile(dummyFrame, "a".repeat(64), { handoffDir }),
+        "ERR_PERMISSION_DENIED",
+      );
+      await expectPulseError(
+        () => sweepStaleVisionHandoffFiles({ handoffDir }),
+        "ERR_PERMISSION_DENIED",
+      );
+    }
   });
 });
