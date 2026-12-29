@@ -27,6 +27,7 @@ export const AE_METHODS = {
   BATCH_EXECUTE: "ae.batch_execute",
   GET_LIVE_CONTEXT: "ae.get_live_context",
   CAPTURE_CLIP: "ae.capture_clip",
+  GET_EDIT_CONTEXT: "ae.get_edit_context",
 } as const;
 
 export type AeMethod = (typeof AE_METHODS)[keyof typeof AE_METHODS];
@@ -843,3 +844,25 @@ export const AeCaptureClipResultSchema = z
   })
   .strict();
 export type AeCaptureClipResult = z.infer<typeof AeCaptureClipResultSchema>;
+
+export const AeGetEditContextParamsSchema = z
+  .object({
+    compId: z.number().int().positive().optional(),
+    compName: z.string().min(1).optional(),
+    maxLayers: z.number().int().min(1).max(200).default(50),
+    maxSelectedInspect: z.number().int().min(0).max(20).default(5),
+    includeLayerProperties: z.boolean().default(true),
+  })
+  .strict();
+export type AeGetEditContextParams = z.infer<typeof AeGetEditContextParamsSchema>;
+
+export const AeGetEditContextResultSchema = z
+  .object({
+    liveContext: AeGetLiveContextResultSchema,
+    layers: z.array(AeLayerSummarySchema).default([]),
+    selectedLayerDetails: z.array(AeLayerPropertiesResultSchema).default([]),
+    truncatedLayers: z.boolean().default(false),
+    truncatedSelectedDetails: z.boolean().default(false),
+  })
+  .strict();
+export type AeGetEditContextResult = z.infer<typeof AeGetEditContextResultSchema>;
