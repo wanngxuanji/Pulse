@@ -2,6 +2,7 @@
 import { handleBatchExecute } from "./batch";
 import {
   handleGetCompDetail,
+  handleGetEditContext,
   handleGetLayerProperties,
   handleGetLiveContext,
   handleGetProjectState,
@@ -83,6 +84,9 @@ function dispatch(jsonPayload: string): string {
         break;
       case "ae.get_live_context":
         data = handleGetLiveContext(params);
+        break;
+      case "ae.get_edit_context":
+        data = handleGetEditContext(params);
         break;
       case "ae.create_comp":
         data = handleCreateComp(params);

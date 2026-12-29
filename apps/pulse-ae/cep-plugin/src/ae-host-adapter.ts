@@ -24,6 +24,8 @@ import {
   AeCreateCompParamsSchema,
   AeCreateCompResultSchema,
   AeGetCompDetailParamsSchema,
+  AeGetEditContextParamsSchema,
+  AeGetEditContextResultSchema,
   AeGetLayerPropertiesParamsSchema,
   AeGetLiveContextParamsSchema,
   AeGetLiveContextResultSchema,
@@ -249,6 +251,12 @@ const METHOD_CONTRACTS: Record<string, MethodContract> = {
   [AE_METHODS.GET_LIVE_CONTEXT]: {
     paramsSchema: AeGetLiveContextParamsSchema,
     resultSchema: AeGetLiveContextResultSchema,
+    tier: "read",
+    allowUndefinedParams: true,
+  },
+  [AE_METHODS.GET_EDIT_CONTEXT]: {
+    paramsSchema: AeGetEditContextParamsSchema,
+    resultSchema: AeGetEditContextResultSchema,
     tier: "read",
     allowUndefinedParams: true,
   },

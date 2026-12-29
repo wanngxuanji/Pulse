@@ -5,7 +5,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import { deflateSync, inflateSync } from "node:zlib";
-import { AE_METHODS, PulseError, type ExecutionContext } from "@pulse/protocol";
+import {
+  AE_METHODS,
+  AeGetEditContextResultSchema,
+  PulseError,
+  type ExecutionContext,
+} from "@pulse/protocol";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { AeCepHostAdapter, resolveAeMethodTier } from "../src/ae-host-adapter.js";
 import { stitchPngContactSheet } from "../src/png-contact-sheet.js";
@@ -1102,6 +1107,8 @@ function createRichAeVm(bundle: string) {
   return {
     dispatch,
     call,
+    vmCtx,
+    project,
     mainComp,
     subComp,
     undoEvents,
@@ -1796,6 +1803,425 @@ describe("AE 2025 Pro Motion ES3 host handlers", () => {
         .map((f) => f.layerName);
       expect(offscreenNames).toEqual(["SeparatedLayer"]);
     }
+  });
+
+  it("supports ES3 batch step-output chaining ($steps[i], $steps.<id>, $<id>, nested arrays) and blocks unsafe/forward refs upfront", () => {
+    const env = createRichAeVm(bundle);
+    vm.runInContext(
+      [
+        "delete Array.prototype.indexOf;",
+        "delete Array.prototype.forEach;",
+        "delete Array.prototype.map;",
+        "delete Array.prototype.filter;",
+        "delete Array.isArray;",
+        "delete Object.keys;",
+      ].join("\n"),
+      env.vmCtx,
+    );
+
+    // 1. Chain across $steps[0].layerIndex, $steps.<id>.<field>, $<id>.<field>, array brackets [0], dot-index .0., and read-only get_live_context / get_edit_context
+    const chainRes = env.call<{
+      ok: boolean;
+      completedSteps: number;
+      receipts: Array<{
+        index: number;
+        id?: string;
+        method: string;
+        ok: boolean;
+        result?: Record<string, unknown>;
+      }>;
+    }>(AE_METHODS.BATCH_EXECUTE, {
+      undoGroupName: "Pulse: chain test",
+      steps: [
+        {
+          id: "hero",
+          method: AE_METHODS.ADD_LAYER,
+          params: { kind: "solid", name: "HeroCard" },
+        },
+        {
+          id: "blur",
+          method: AE_METHODS.APPLY_EFFECT,
+          params: {
+            layerIndex: "$steps[0].layerIndex",
+            matchName: "ADBE Gaussian Blur 2",
+          },
+        },
+        {
+          id: "detail",
+          method: AE_METHODS.GET_COMP_DETAIL,
+          params: { compName: "$steps[0].compName" },
+        },
+        {
+          id: "mod_bracket",
+          method: AE_METHODS.MODIFY_LAYER,
+          params: {
+            layerIndex: "$steps[2].layers[0].index",
+            action: "update",
+            motionBlur: true,
+          },
+        },
+        {
+          id: "mod_named",
+          method: AE_METHODS.MODIFY_LAYER,
+          params: {
+            layerIndex: "$steps.hero.layerIndex",
+            action: "update",
+            solo: true,
+          },
+        },
+        {
+          id: "mod_dot_idx",
+          method: AE_METHODS.MODIFY_LAYER,
+          params: {
+            layerIndex: "$steps.detail.layers.0.index",
+            action: "update",
+            shy: true,
+          },
+        },
+        {
+          id: "mod_short",
+          method: AE_METHODS.SET_PROPERTY,
+          params: {
+            layerIndex: "$hero.layer.index",
+            propertyPath: ["ADBE Effect Parade", "$steps.blur.effectMatchName", "Blurriness"],
+            value: 15,
+          },
+        },
+        {
+          id: "live",
+          method: AE_METHODS.GET_LIVE_CONTEXT,
+          params: {},
+        },
+        {
+          id: "edit",
+          method: AE_METHODS.GET_EDIT_CONTEXT,
+          params: { maxLayers: 10 },
+        },
+      ],
+    });
+    expect(chainRes.ok).toBe(true);
+    if (chainRes.ok) {
+      expect(chainRes.data.ok).toBe(true);
+      expect(chainRes.data.completedSteps).toBe(9);
+      expect(chainRes.data.receipts.every((r) => r.ok)).toBe(true);
+      expect(chainRes.data.receipts[7]?.result).toMatchObject({ hasActiveComp: true });
+      expect(chainRes.data.receipts[8]?.result).toMatchObject({
+        liveContext: { hasActiveComp: true },
+        truncatedLayers: false,
+      });
+    }
+
+    // 2. Upfront rejection BEFORE opening any undo group (forward, self, unknown, negative, non-int, malformed, prototype keys)
+    const invalidCases: Array<{
+      label: string;
+      steps: Array<{ id?: string; method: string; params: Record<string, unknown> }>;
+    }> = [
+      {
+        label: "forward indexed ref",
+        steps: [
+          {
+            method: AE_METHODS.MODIFY_LAYER,
+            params: { layerIndex: "$steps[1].layerIndex", action: "update", solo: true },
+          },
+          { method: AE_METHODS.ADD_LAYER, params: { kind: "solid", name: "Later" } },
+        ],
+      },
+      {
+        label: "self indexed ref",
+        steps: [
+          {
+            method: AE_METHODS.MODIFY_LAYER,
+            params: { layerIndex: "$steps[0].layerIndex", action: "update", solo: true },
+          },
+        ],
+      },
+      {
+        label: "self named ref",
+        steps: [
+          {
+            id: "self",
+            method: AE_METHODS.MODIFY_LAYER,
+            params: { layerIndex: "$self.layerIndex", action: "update", solo: true },
+          },
+        ],
+      },
+      {
+        label: "unknown named ref via $steps",
+        steps: [
+          {
+            method: AE_METHODS.MODIFY_LAYER,
+            params: { layerIndex: "$steps.missing.layerIndex", action: "update", solo: true },
+          },
+        ],
+      },
+      {
+        label: "negative step index",
+        steps: [
+          {
+            method: AE_METHODS.MODIFY_LAYER,
+            params: { layerIndex: "$steps[-1].layerIndex", action: "update", solo: true },
+          },
+        ],
+      },
+      {
+        label: "non-integer step index",
+        steps: [
+          {
+            method: AE_METHODS.MODIFY_LAYER,
+            params: { layerIndex: "$steps[1.5].layerIndex", action: "update", solo: true },
+          },
+        ],
+      },
+      {
+        label: "malformed $steps bare",
+        steps: [
+          {
+            method: AE_METHODS.MODIFY_LAYER,
+            params: { layerIndex: "$steps", action: "update", solo: true },
+          },
+        ],
+      },
+      {
+        label: "malformed $steps[0] without field",
+        steps: [
+          { method: AE_METHODS.ADD_LAYER, params: { kind: "solid", name: "S" } },
+          {
+            method: AE_METHODS.MODIFY_LAYER,
+            params: { layerIndex: "$steps[0]", action: "update", solo: true },
+          },
+        ],
+      },
+      {
+        label: "malformed array index",
+        steps: [
+          { id: "s0", method: AE_METHODS.GET_COMP_DETAIL, params: {} },
+          {
+            method: AE_METHODS.MODIFY_LAYER,
+            params: { layerIndex: "$steps[0].layers[-1].index", action: "update", solo: true },
+          },
+        ],
+      },
+      {
+        label: "forbidden __proto__ key",
+        steps: [
+          { id: "s0", method: AE_METHODS.ADD_LAYER, params: { kind: "solid", name: "S" } },
+          {
+            method: AE_METHODS.MODIFY_LAYER,
+            params: { layerIndex: "$steps[0].__proto__.polluted", action: "update", solo: true },
+          },
+        ],
+      },
+      {
+        label: "forbidden constructor key",
+        steps: [
+          { id: "s0", method: AE_METHODS.ADD_LAYER, params: { kind: "solid", name: "S" } },
+          {
+            method: AE_METHODS.MODIFY_LAYER,
+            params: {
+              layerIndex: "$steps.s0.layer.constructor.name",
+              action: "update",
+              solo: true,
+            },
+          },
+        ],
+      },
+      {
+        label: "forbidden prototype key",
+        steps: [
+          { id: "s0", method: AE_METHODS.ADD_LAYER, params: { kind: "solid", name: "S" } },
+          {
+            method: AE_METHODS.MODIFY_LAYER,
+            params: { layerIndex: "$s0.prototype.foo", action: "update", solo: true },
+          },
+        ],
+      },
+      {
+        label: "reserved step id 'steps'",
+        steps: [
+          { id: "steps", method: AE_METHODS.ADD_LAYER, params: { kind: "solid", name: "S" } },
+        ],
+      },
+      {
+        label: "step reference in action parameter (shorthand)",
+        steps: [
+          { id: "s0", method: AE_METHODS.ADD_LAYER, params: { kind: "solid", name: "delete" } },
+          {
+            method: AE_METHODS.MODIFY_LAYER,
+            params: { layerIndex: 1, action: "$s0.layer.name" },
+          },
+        ],
+      },
+      {
+        label: "step reference in action parameter ($steps[0])",
+        steps: [
+          { id: "s0", method: AE_METHODS.ADD_LAYER, params: { kind: "solid", name: "delete" } },
+          {
+            method: AE_METHODS.MODIFY_LAYER,
+            params: { layerIndex: 1, action: "$steps[0].layer.name" },
+          },
+        ],
+      },
+    ];
+
+    for (const tc of invalidCases) {
+      env.undoEvents.length = 0;
+      const res = env.call(AE_METHODS.BATCH_EXECUTE, { steps: tc.steps });
+      expect(res.ok, tc.label).toBe(false);
+      if (!res.ok) {
+        expect(res.error.code, tc.label).toBe("ERR_INVALID_PARAMS");
+      }
+      expect(env.undoEvents, `${tc.label} must not open undo group`).toEqual([]);
+    }
+
+    // 3. Runtime resolution errors under stopOnError: false fail cleanly in step receipts
+    const runtimeFailRes = env.call<{
+      ok: boolean;
+      completedSteps: number;
+      failedStepIndex: number | null;
+      receipts: Array<{ index: number; ok: boolean; errorCode?: string }>;
+    }>(AE_METHODS.BATCH_EXECUTE, {
+      stopOnError: false,
+      steps: [
+        {
+          id: "bad",
+          method: AE_METHODS.MODIFY_LAYER,
+          params: { layerIndex: 999, action: "update", solo: true },
+        },
+        {
+          id: "uses_failed",
+          method: AE_METHODS.MODIFY_LAYER,
+          params: { layerIndex: "$steps[0].layerIndex", action: "update", solo: true },
+        },
+        {
+          id: "ok_detail",
+          method: AE_METHODS.GET_COMP_DETAIL,
+          params: {},
+        },
+        {
+          id: "oob_index",
+          method: AE_METHODS.MODIFY_LAYER,
+          params: { layerIndex: "$steps.ok_detail.layers[99].index", action: "update", solo: true },
+        },
+        {
+          id: "missing_field",
+          method: AE_METHODS.MODIFY_LAYER,
+          params: { layerIndex: "$steps.ok_detail.doesNotExist", action: "update", solo: true },
+        },
+      ],
+    });
+    expect(runtimeFailRes.ok).toBe(true);
+    if (runtimeFailRes.ok) {
+      expect(runtimeFailRes.data.ok).toBe(false);
+      expect(runtimeFailRes.data.completedSteps).toBe(1);
+      expect(runtimeFailRes.data.failedStepIndex).toBe(0);
+      expect(runtimeFailRes.data.receipts[0]).toMatchObject({ ok: false });
+      expect(runtimeFailRes.data.receipts[1]).toMatchObject({
+        ok: false,
+        errorCode: "ERR_HOST_EXECUTION",
+      });
+      expect(runtimeFailRes.data.receipts[2]).toMatchObject({ ok: true });
+      expect(runtimeFailRes.data.receipts[3]).toMatchObject({
+        ok: false,
+        errorCode: "ERR_INVALID_PARAMS",
+      });
+      expect(runtimeFailRes.data.receipts[4]).toMatchObject({
+        ok: false,
+        errorCode: "ERR_INVALID_PARAMS",
+      });
+    }
+  });
+
+  it("handles ae.get_edit_context across idle state, maxLayers truncation, maxSelectedInspect truncation, includeLayerProperties: false, and AeCepHostAdapter", async () => {
+    const env = createRichAeVm(bundle);
+
+    // 1. Idle state (no active comp)
+    env.project.activeItem = null as unknown as typeof env.mainComp;
+    const idleRes = env.call(AE_METHODS.GET_EDIT_CONTEXT, {});
+    expect(idleRes.ok).toBe(true);
+    if (idleRes.ok) {
+      const parsed = AeGetEditContextResultSchema.parse(idleRes.data);
+      expect(parsed).toMatchObject({
+        liveContext: { hasActiveComp: false, comp: null, selectedLayers: [] },
+        layers: [],
+        selectedLayerDetails: [],
+        truncatedLayers: false,
+        truncatedSelectedDetails: false,
+      });
+    }
+
+    // 2. Active comp with 5 layers and 3 selected layers
+    env.project.activeItem = env.mainComp;
+    for (let i = 1; i <= 5; i += 1) {
+      env.call(AE_METHODS.ADD_LAYER, { kind: "solid", name: `Layer ${i}` });
+    }
+    env.mainComp.selectedLayers = [
+      env.mainComp.layer(1)!,
+      env.mainComp.layer(2)!,
+      env.mainComp.layer(3)!,
+    ];
+
+    const fullRes = env.call(AE_METHODS.GET_EDIT_CONTEXT, {});
+    expect(fullRes.ok).toBe(true);
+    if (fullRes.ok) {
+      const parsed = AeGetEditContextResultSchema.parse(fullRes.data);
+      expect(parsed.liveContext.hasActiveComp).toBe(true);
+      expect(parsed.liveContext.selectedLayers).toHaveLength(3);
+      expect(parsed.layers).toHaveLength(5);
+      expect(parsed.selectedLayerDetails).toHaveLength(3);
+      expect(parsed.truncatedLayers).toBe(false);
+      expect(parsed.truncatedSelectedDetails).toBe(false);
+    }
+
+    // 3. maxLayers truncation
+    const truncLayersRes = env.call(AE_METHODS.GET_EDIT_CONTEXT, { maxLayers: 2 });
+    expect(truncLayersRes.ok).toBe(true);
+    if (truncLayersRes.ok) {
+      const parsed = AeGetEditContextResultSchema.parse(truncLayersRes.data);
+      expect(parsed.layers).toHaveLength(2);
+      expect(parsed.truncatedLayers).toBe(true);
+      expect(parsed.selectedLayerDetails).toHaveLength(3);
+      expect(parsed.truncatedSelectedDetails).toBe(false);
+    }
+
+    // 4. maxSelectedInspect truncation
+    const truncSelectedRes = env.call(AE_METHODS.GET_EDIT_CONTEXT, { maxSelectedInspect: 2 });
+    expect(truncSelectedRes.ok).toBe(true);
+    if (truncSelectedRes.ok) {
+      const parsed = AeGetEditContextResultSchema.parse(truncSelectedRes.data);
+      expect(parsed.layers).toHaveLength(5);
+      expect(parsed.truncatedLayers).toBe(false);
+      expect(parsed.selectedLayerDetails).toHaveLength(2);
+      expect(parsed.truncatedSelectedDetails).toBe(true);
+    }
+
+    // 5. includeLayerProperties: false skips layer property inspection
+    const noPropsRes = env.call(AE_METHODS.GET_EDIT_CONTEXT, { includeLayerProperties: false });
+    expect(noPropsRes.ok).toBe(true);
+    if (noPropsRes.ok) {
+      const parsed = AeGetEditContextResultSchema.parse(noPropsRes.data);
+      expect(parsed.layers).toHaveLength(5);
+      expect(parsed.selectedLayerDetails).toEqual([]);
+      expect(parsed.truncatedSelectedDetails).toBe(false);
+    }
+
+    // 6. End-to-end through AeCepHostAdapter (tier: "read", allowUndefinedParams: true)
+    const adapter = new AeCepHostAdapter({
+      evalScript: async (script) => {
+        const argLiteral = script.slice("__pulseAeDispatch(".length, -1);
+        const payload = vm.runInNewContext(argLiteral) as string;
+        return env.dispatch(payload);
+      },
+    });
+    const adapterResult = await adapter.execute(AE_METHODS.GET_EDIT_CONTEXT, undefined, {
+      requestId: "edit-ctx-1",
+      clientId: "test",
+      tier: "read",
+    });
+    expect(adapterResult).toMatchObject({
+      liveContext: { hasActiveComp: true },
+      truncatedLayers: false,
+      truncatedSelectedDetails: false,
+    });
   });
 });
 
