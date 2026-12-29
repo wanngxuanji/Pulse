@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer as createNetServer, type Server as NetServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -7,6 +8,7 @@ import {
   PULSE_EVENTS,
   PulseError,
   SESSION_PROTOCOL_VERSION,
+  SessionAuthFrameSchema,
   SessionChallengeFrameSchema,
   SessionHelloFrameSchema,
   TransportErrorFrameSchema,
@@ -18,6 +20,7 @@ import {
 import { afterEach, describe, expect, it } from "vitest";
 import WebSocket, { WebSocketServer, type RawData } from "ws";
 import {
+  MacOsKeychainSecretStore,
   MemorySecretStore,
   PulseAgentClient,
   PulsePanelServer,
@@ -170,6 +173,7 @@ describe("@pulse/security mutual session handshake, HKDF session key, fast revoc
   const clients: PulseAgentClient[] = [];
   const rawSockets: WebSocket[] = [];
   const mockWssList: WebSocketServer[] = [];
+  const netServers: NetServer[] = [];
   const tempDirs: string[] = [];
 
   afterEach(async () => {
@@ -183,6 +187,9 @@ describe("@pulse/security mutual session handshake, HKDF session key, fast revoc
       mockWssList
         .splice(0)
         .map((wss) => new Promise<void>((resolve) => wss.close(() => resolve()))),
+    );
+    await Promise.allSettled(
+      netServers.splice(0).map((srv) => new Promise<void>((resolve) => srv.close(() => resolve()))),
     );
     while (tempDirs.length > 0) {
       const dir = tempDirs.pop();
@@ -709,5 +716,343 @@ describe("@pulse/security mutual session handshake, HKDF session key, fast revoc
 
     expect(events.code).toBe(4008);
     expect(TransportErrorFrameSchema.parse(events.frame).code).toBe("ERR_TIMEOUT");
+  });
+
+  it("delivers broadcastNotification triggered synchronously inside onConnectedClientsChange AFTER session_ready without breaking connect()", async () => {
+    const store = new MemorySecretStore();
+    await store.saveAgentSecret(APP_ID, "agent-welcome", randomBytes(32));
+
+    const { adapter } = createAdapter();
+    const server = new PulsePanelServer({
+      app: APP_ID,
+      adapter,
+      secretStore: store,
+      port: 0,
+    });
+    servers.push(server);
+
+    const welcomeParams = { event: "welcome", connected: true };
+    const unsubClients = server.onConnectedClientsChange((ids) => {
+      if (ids.includes("agent-welcome")) {
+        void server.broadcastNotification(PULSE_EVENTS.LIVE_CONTEXT_UPDATED, welcomeParams);
+      }
+    });
+
+    try {
+      const { port } = await server.start();
+      const client = new PulseAgentClient({
+        app: APP_ID,
+        clientId: "agent-welcome",
+        secretStore: store,
+        port,
+      });
+      clients.push(client);
+
+      const received: RpcNotification[] = [];
+      const unsubNotif = client.onNotification((n) => received.push(n));
+      try {
+        await client.connect();
+        // Wait briefly for the push notification dispatched right after session_ready.
+        const deadline = Date.now() + 1_000;
+        while (received.length === 0 && Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 15));
+        }
+
+        expect(received).toEqual([
+          {
+            jsonrpc: "2.0",
+            method: PULSE_EVENTS.LIVE_CONTEXT_UPDATED,
+            params: welcomeParams,
+          },
+        ]);
+
+        // Also verify external credential removal stops broadcastNotification and closes with 4001.
+        const clientWs = (client as unknown as { ws: WebSocket | null }).ws;
+        const closePromise = new Promise<number>((resolve) => {
+          clientWs?.once("close", (code) => resolve(code));
+        });
+        await store.revokeAgentSecret(APP_ID, "agent-welcome");
+        await server.broadcastNotification(PULSE_EVENTS.LIVE_CONTEXT_UPDATED, {
+          event: "should-not-arrive",
+        });
+        expect(await closePromise).toBe(4001);
+        expect(received).toHaveLength(1);
+      } finally {
+        unsubNotif();
+      }
+    } finally {
+      unsubClients();
+    }
+  });
+
+  it("preserves encrypted notification arriving immediately in the same chunk as session_ready", async () => {
+    const store = new MemorySecretStore();
+    const secret = randomBytes(32);
+    await store.saveAgentSecret(APP_ID, "agent-coalesced", secret);
+
+    const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    mockWssList.push(wss);
+    await new Promise<void>((resolve) => wss.once("listening", () => resolve()));
+    const addr = wss.address();
+    if (addr === null || typeof addr === "string") {
+      throw new Error("Expected TCP address");
+    }
+
+    wss.on("connection", (sock) => {
+      let phase: "hello" | "auth" = "hello";
+      let sessionKey: Buffer | null = null;
+      sock.on("close", () => {
+        sessionKey?.fill(0);
+        sessionKey = null;
+      });
+      sock.on("message", (raw) => {
+        const parsed = JSON.parse(rawDataToString(raw));
+        if (phase === "hello") {
+          const hello = SessionHelloFrameSchema.parse(parsed);
+          const serverNonce = generateHandshakeNonce();
+          const ctx = {
+            app: APP_ID,
+            clientId: hello.clientId,
+            clientNonce: hello.clientNonce,
+            serverNonce,
+          };
+          sessionKey = deriveSessionKey(secret, ctx);
+          phase = "auth";
+          sock.send(
+            JSON.stringify({
+              v: SESSION_PROTOCOL_VERSION,
+              type: "session_challenge",
+              app: APP_ID,
+              clientId: hello.clientId,
+              serverNonce,
+              serverMac: computeServerHandshakeMac(secret, ctx),
+            }),
+          );
+          return;
+        }
+        const auth = SessionAuthFrameSchema.parse(parsed);
+        // Send session_ready and an encrypted push notification back-to-back without yielding.
+        sock.send(
+          JSON.stringify({
+            v: SESSION_PROTOCOL_VERSION,
+            type: "session_ready",
+            app: APP_ID,
+            clientId: auth.clientId,
+            sessionId: "back-to-back-session",
+          }),
+        );
+        if (sessionKey !== null) {
+          sock.send(
+            JSON.stringify(
+              encryptFrame(
+                {
+                  jsonrpc: "2.0",
+                  method: PULSE_EVENTS.PROGRESS,
+                  params: { stage: "immediate" },
+                },
+                { clientId: auth.clientId, secret: sessionKey },
+              ),
+            ),
+          );
+        }
+      });
+    });
+
+    const client = new PulseAgentClient({
+      app: APP_ID,
+      clientId: "agent-coalesced",
+      secretStore: store,
+      port: addr.port,
+    });
+    clients.push(client);
+
+    const received: RpcNotification[] = [];
+    const unsub = client.onNotification((n) => received.push(n));
+    try {
+      await client.connect();
+      const deadline = Date.now() + 1_000;
+      while (received.length === 0 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      expect(received).toEqual([
+        {
+          jsonrpc: "2.0",
+          method: PULSE_EVENTS.PROGRESS,
+          params: { stage: "immediate" },
+        },
+      ]);
+    } finally {
+      unsub();
+    }
+  });
+
+  it("coalesces concurrent connect() calls without leaking sockets and cancels in-flight connect() cleanly on disconnect()", async () => {
+    const serverBase = new MemorySecretStore();
+    const clientBase = new MemorySecretStore();
+    const secret = randomBytes(32);
+    await serverBase.saveAgentSecret(APP_ID, "agent-concurrent", secret);
+    await clientBase.saveAgentSecret(APP_ID, "agent-concurrent", secret);
+
+    const serverCounting = createCountingStore(serverBase);
+    const { adapter } = createAdapter();
+    const server = new PulsePanelServer({
+      app: APP_ID,
+      adapter,
+      secretStore: serverCounting.store,
+      port: 0,
+    });
+    servers.push(server);
+    const { port } = await server.start();
+
+    // (a) Concurrent connect() calls coalesce to one socket and one server handshake.
+    const client = new PulseAgentClient({
+      app: APP_ID,
+      clientId: "agent-concurrent",
+      secretStore: clientBase,
+      port,
+    });
+    clients.push(client);
+    await Promise.all([client.connect(), client.connect(), client.connect()]);
+    expect(serverCounting.getCounts.getAgentSecret).toBe(1);
+    expect((server as unknown as { activeSockets: Set<WebSocket> }).activeSockets.size).toBe(1);
+    await client.disconnect();
+
+    // (b) disconnect() during an in-flight connect() rejects connect() with ERR_HOST_UNREACHABLE and retains no socket/key.
+    let lookupStarted!: () => void;
+    const lookupEntered = new Promise<void>((resolve) => {
+      lookupStarted = resolve;
+    });
+    let releaseLookup!: () => void;
+    const lookupGate = new Promise<void>((resolve) => {
+      releaseLookup = resolve;
+    });
+
+    const slowClientStore: SecretStore = {
+      saveAgentSecret: clientBase.saveAgentSecret.bind(clientBase),
+      listAgentIds: clientBase.listAgentIds.bind(clientBase),
+      revokeAgentSecret: clientBase.revokeAgentSecret.bind(clientBase),
+      async getAgentSecret(app, clientId) {
+        lookupStarted();
+        await lookupGate;
+        return await clientBase.getAgentSecret(app, clientId);
+      },
+    };
+
+    const abortedClient = new PulseAgentClient({
+      app: APP_ID,
+      clientId: "agent-concurrent",
+      secretStore: slowClientStore,
+      port,
+    });
+    clients.push(abortedClient);
+
+    const connectAttempt = expectPulseError(() => abortedClient.connect(), "ERR_HOST_UNREACHABLE");
+    await lookupEntered;
+    await abortedClient.disconnect();
+    releaseLookup();
+    await connectAttempt;
+
+    expect((abortedClient as unknown as { ws: WebSocket | null }).ws).toBeNull();
+    expect((abortedClient as unknown as { sessionKey: Buffer | null }).sessionKey).toBeNull();
+  });
+
+  it("enforces client handshakeTimeoutMs on stalled servers both before and after WebSocket open", async () => {
+    const store = new MemorySecretStore();
+    await store.saveAgentSecret(APP_ID, "agent-timeout", randomBytes(32));
+
+    // (a) Stalled BEFORE open: raw TCP server accepts connection and never responds to HTTP 101 upgrade.
+    const stalledTcpSockets: Array<{ destroy(): void }> = [];
+    const stalledTcpServer = createNetServer((sock) => {
+      stalledTcpSockets.push(sock);
+    });
+    netServers.push(stalledTcpServer);
+    await new Promise<void>((resolve) => stalledTcpServer.listen(0, "127.0.0.1", () => resolve()));
+    const tcpAddr = stalledTcpServer.address();
+    if (tcpAddr === null || typeof tcpAddr === "string") {
+      throw new Error("Expected TCP address");
+    }
+
+    const preOpenClient = new PulseAgentClient({
+      app: APP_ID,
+      clientId: "agent-timeout",
+      secretStore: store,
+      port: tcpAddr.port,
+      handshakeTimeoutMs: 75,
+    });
+    clients.push(preOpenClient);
+    await expectPulseError(() => preOpenClient.connect(), "ERR_TIMEOUT");
+    for (const s of stalledTcpSockets) {
+      s.destroy();
+    }
+
+    // (b) Stalled AFTER open: WebSocket server accepts upgrade and never sends session_challenge.
+    const stalledWss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    mockWssList.push(stalledWss);
+    await new Promise<void>((resolve) => stalledWss.once("listening", () => resolve()));
+    const wsAddr = stalledWss.address();
+    if (wsAddr === null || typeof wsAddr === "string") {
+      throw new Error("Expected TCP address");
+    }
+    stalledWss.on("connection", () => {
+      // Intentionally ignore session_hello.
+    });
+
+    const postOpenClient = new PulseAgentClient({
+      app: APP_ID,
+      clientId: "agent-timeout",
+      secretStore: store,
+      port: wsAddr.port,
+      handshakeTimeoutMs: 75,
+    });
+    clients.push(postOpenClient);
+    await expectPulseError(() => postOpenClient.connect(), "ERR_TIMEOUT");
+  });
+
+  it("validates hasAgentSecret edge cases on WindowsDpapiSecretStore and MacOsKeychainSecretStore", async () => {
+    const dpapiDir = await mkdtemp(path.join(tmpdir(), "pulse-dpapi-edge-"));
+    tempDirs.push(dpapiDir);
+    const dpapiStore = new WindowsDpapiSecretStore({ storageDir: dpapiDir, timeoutMs: 1 });
+
+    // Rejects invalid / path-traversal clientIds.
+    for (const badId of ["../escape", "..\\escape", "a/b", ".", "..", "", "bad id"]) {
+      await expectPulseError(
+        () => dpapiStore.hasAgentSecret("premiere", badId),
+        "ERR_INVALID_PARAMS",
+      );
+    }
+
+    // Returns false if a directory exists at the secret path instead of a regular file.
+    await mkdir(path.join(dpapiDir, "premiere__dir-entry.dpapi"));
+    expect(await dpapiStore.hasAgentSecret("premiere", "dir-entry")).toBe(false);
+
+    // MacOsKeychainSecretStore.hasAgentSecret: missing index, corrupt index, and invalid clientId with zero subprocess calls.
+    const macDir = await mkdtemp(path.join(tmpdir(), "pulse-mac-edge-"));
+    tempDirs.push(macDir);
+    let securityCalls = 0;
+    const macStore = new MacOsKeychainSecretStore({
+      indexDir: macDir,
+      platform: "darwin",
+      runSecurity: async () => {
+        securityCalls += 1;
+        return { stdout: "", stderr: "", exitCode: 0 };
+      },
+    });
+
+    // Missing index.json -> false.
+    expect(await macStore.hasAgentSecret("premiere", "missing-agent")).toBe(false);
+
+    // Corrupt index.json -> false.
+    await writeFile(path.join(macDir, "index.json"), "{corrupt-json", "utf8");
+    expect(await macStore.hasAgentSecret("premiere", "missing-agent")).toBe(false);
+
+    // Invalid / traversal clientIds -> ERR_INVALID_PARAMS.
+    for (const badId of ["../escape", "bad id", "", "..", 'a"b']) {
+      await expectPulseError(
+        () => macStore.hasAgentSecret("premiere", badId),
+        "ERR_INVALID_PARAMS",
+      );
+    }
+
+    expect(securityCalls).toBe(0);
   });
 });

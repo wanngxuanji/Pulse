@@ -83,6 +83,9 @@ export class PulseAgentClient {
   private sessionKey: Buffer | null = null;
   private sessionId: string | null = null;
   private messageQueue: Promise<void> = Promise.resolve();
+  private connectingPromise: Promise<void> | null = null;
+  private abortInFlightConnect: (() => void) | null = null;
+  private connectGeneration = 0;
 
   constructor(opts: PulseAgentClientOptions) {
     const handshakeTimeoutMs = opts.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS;
@@ -154,6 +157,44 @@ export class PulseAgentClient {
     return DEFAULT_PORTS[this.app];
   }
 
+  private handleRuntimeMessage(socket: WebSocket, data: RawData): void {
+    if (this.ws !== socket) {
+      return;
+    }
+
+    const rawText = rawDataToString(data);
+    let parsedJson: unknown;
+    try {
+      parsedJson = JSON.parse(rawText);
+    } catch {
+      this.messageQueue = this.messageQueue
+        .then(() => {
+          if (this.ws !== socket) {
+            return;
+          }
+          this.rejectAllPending(new PulseError("ERR_AUTH_INVALID", "Malformed response frame"));
+        })
+        .catch(() => {});
+      return;
+    }
+
+    const transportErrResult = TransportErrorFrameSchema.safeParse(parsedJson);
+    if (transportErrResult.success) {
+      if (this.ws !== socket) {
+        return;
+      }
+      const { code, message } = transportErrResult.data;
+      this.rejectAllPending(new PulseError(code, message));
+      return;
+    }
+
+    this.messageQueue = this.messageQueue
+      .then(() => this.handleEncryptedMessage(socket, parsedJson))
+      .catch(() => {
+        // Errors reject pending requests inside handleEncryptedMessage.
+      });
+  }
+
   private attachRuntimeHandlers(socket: WebSocket, sessionKey: Buffer, sessionId: string): void {
     this.scrubSessionKey();
     this.ws = socket;
@@ -162,31 +203,7 @@ export class PulseAgentClient {
     this.messageQueue = Promise.resolve();
 
     socket.on("message", (data) => {
-      const rawText = rawDataToString(data);
-      let parsedJson: unknown;
-      try {
-        parsedJson = JSON.parse(rawText);
-      } catch {
-        this.messageQueue = this.messageQueue
-          .then(() => {
-            this.rejectAllPending(new PulseError("ERR_AUTH_INVALID", "Malformed response frame"));
-          })
-          .catch(() => {});
-        return;
-      }
-
-      const transportErrResult = TransportErrorFrameSchema.safeParse(parsedJson);
-      if (transportErrResult.success) {
-        const { code, message } = transportErrResult.data;
-        this.rejectAllPending(new PulseError(code, message));
-        return;
-      }
-
-      this.messageQueue = this.messageQueue
-        .then(() => this.handleEncryptedMessage(socket, parsedJson))
-        .catch(() => {
-          // Errors reject pending requests inside handleEncryptedMessage.
-        });
+      this.handleRuntimeMessage(socket, data);
     });
 
     socket.on("error", () => {
@@ -197,10 +214,11 @@ export class PulseAgentClient {
     });
 
     socket.on("close", (code) => {
-      if (this.ws === socket) {
-        this.ws = null;
-        this.scrubSessionKey();
+      if (this.ws !== socket) {
+        return;
       }
+      this.ws = null;
+      this.scrubSessionKey();
       if (code === 4001) {
         this.rejectAllPending(
           new PulseError("ERR_AUTH_REVOKED", "Agent credential is missing or revoked"),
@@ -217,13 +235,32 @@ export class PulseAgentClient {
     if (this.ws !== null && this.ws.readyState === WebSocket.OPEN && this.sessionKey !== null) {
       return;
     }
+    if (this.connectingPromise !== null) {
+      return this.connectingPromise;
+    }
 
+    const generation = ++this.connectGeneration;
+    const connectPromise = this.performConnect(generation).finally(() => {
+      if (this.connectingPromise === connectPromise) {
+        this.connectingPromise = null;
+      }
+    });
+    this.connectingPromise = connectPromise;
+    return connectPromise;
+  }
+
+  private async performConnect(generation: number): Promise<void> {
     const port = await this.resolvePort();
+    if (this.connectGeneration !== generation) {
+      throw new PulseError("ERR_HOST_UNREACHABLE", "Client disconnected");
+    }
+
     const url = `ws://${LOOPBACK_HOST}:${port}`;
     const socket = new WebSocket(url);
 
     await new Promise<void>((resolve, reject) => {
       let settled = false;
+      let promotedToRuntime = false;
       let handshakePhase: "connecting" | "awaiting_challenge" | "awaiting_ready" = "connecting";
       let clientNonce = "";
       let derivedSessionKey: Buffer | null = null;
@@ -245,12 +282,19 @@ export class PulseAgentClient {
         socket.removeListener("close", onHandshakeClose);
       };
 
+      const clearAbortHook = () => {
+        if (this.abortInFlightConnect === abortThisConnect) {
+          this.abortInFlightConnect = null;
+        }
+      };
+
       const failHandshake = (err: PulseError) => {
         if (settled) {
           return;
         }
         settled = true;
         clearTimer();
+        clearAbortHook();
         removeHandshakeListeners();
         if (derivedSessionKey !== null) {
           derivedSessionKey.fill(0);
@@ -266,6 +310,17 @@ export class PulseAgentClient {
         reject(err);
       };
 
+      const abortThisConnect = () => {
+        failHandshake(new PulseError("ERR_HOST_UNREACHABLE", "Client disconnected"));
+      };
+      this.abortInFlightConnect = abortThisConnect;
+
+      // Arm handshake timeout immediately before TCP/HTTP upgrade completes so stalled servers never hang connect().
+      handshakeTimer = setTimeout(() => {
+        failHandshake(new PulseError("ERR_TIMEOUT", "Session handshake timed out"));
+      }, this.handshakeTimeoutMs);
+      handshakeTimer.unref?.();
+
       const failUnreachable = () => {
         failHandshake(
           new PulseError(
@@ -276,6 +331,11 @@ export class PulseAgentClient {
       };
 
       const processHandshakeMessage = async (data: RawData): Promise<void> => {
+        // Route any frames that arrived in the same TCP chunk immediately after session_ready into runtime handling.
+        if (promotedToRuntime) {
+          this.handleRuntimeMessage(socket, data);
+          return;
+        }
         if (settled) {
           return;
         }
@@ -319,8 +379,11 @@ export class PulseAgentClient {
             return;
           }
 
-          if (settled) {
+          if (settled || this.connectGeneration !== generation) {
             masterSecret?.fill(0);
+            if (!settled) {
+              failHandshake(new PulseError("ERR_HOST_UNREACHABLE", "Client disconnected"));
+            }
             return;
           }
 
@@ -356,8 +419,15 @@ export class PulseAgentClient {
             masterSecret.fill(0);
           }
 
-          if (settled || socket.readyState !== WebSocket.OPEN) {
+          if (
+            settled ||
+            this.connectGeneration !== generation ||
+            socket.readyState !== WebSocket.OPEN
+          ) {
             sessionKey.fill(0);
+            if (!settled) {
+              failHandshake(new PulseError("ERR_HOST_UNREACHABLE", "Client disconnected"));
+            }
             return;
           }
 
@@ -390,8 +460,15 @@ export class PulseAgentClient {
             return;
           }
 
+          if (this.connectGeneration !== generation) {
+            failHandshake(new PulseError("ERR_HOST_UNREACHABLE", "Client disconnected"));
+            return;
+          }
+
           settled = true;
+          promotedToRuntime = true;
           clearTimer();
+          clearAbortHook();
           removeHandshakeListeners();
           const finalSessionKey = derivedSessionKey;
           derivedSessionKey = null;
@@ -413,17 +490,13 @@ export class PulseAgentClient {
       };
 
       const onOpen = () => {
-        if (settled) {
-          socket.close();
+        if (settled || this.connectGeneration !== generation) {
+          failHandshake(new PulseError("ERR_HOST_UNREACHABLE", "Client disconnected"));
           return;
         }
 
         handshakePhase = "awaiting_challenge";
         clientNonce = generateHandshakeNonce();
-        handshakeTimer = setTimeout(() => {
-          failHandshake(new PulseError("ERR_TIMEOUT", "Session handshake timed out"));
-        }, this.handshakeTimeoutMs);
-        handshakeTimer.unref?.();
 
         const helloFrame: SessionHelloFrame = {
           v: SESSION_PROTOCOL_VERSION,
@@ -601,6 +674,14 @@ export class PulseAgentClient {
   }
 
   async disconnect(): Promise<void> {
+    this.connectGeneration += 1;
+    const abortConnect = this.abortInFlightConnect;
+    this.abortInFlightConnect = null;
+    this.connectingPromise = null;
+    if (abortConnect !== null) {
+      abortConnect();
+    }
+
     const socket = this.ws;
     this.ws = null;
     this.scrubSessionKey();

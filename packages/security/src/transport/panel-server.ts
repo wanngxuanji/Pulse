@@ -91,6 +91,12 @@ type SocketSessionState =
       pendingSessionKey: Buffer;
     }
   | {
+      phase: "sending_ready";
+      clientId: string;
+      observedEpoch: number;
+      pendingSessionKey: Buffer;
+    }
+  | {
       phase: "ready";
       clientId: string;
       observedEpoch: number;
@@ -654,6 +660,8 @@ export class PulsePanelServer {
     } else if (session.phase === "awaiting_auth") {
       clearTimeout(session.handshakeTimer);
       session.pendingSessionKey.fill(0);
+    } else if (session.phase === "sending_ready") {
+      session.pendingSessionKey.fill(0);
     } else {
       session.sessionKey.fill(0);
     }
@@ -701,6 +709,37 @@ export class PulsePanelServer {
       return;
     }
 
+    if (typeof this.secretStore.hasAgentSecret === "function") {
+      let exists: boolean;
+      try {
+        exists = await this.secretStore.hasAgentSecret(this.app, session.clientId);
+      } catch {
+        return;
+      }
+      if (
+        this.stopped ||
+        ws.readyState !== WebSocket.OPEN ||
+        this.socketSessions.get(ws) !== session ||
+        this.isRevoked(ws, session.clientId, session.observedEpoch)
+      ) {
+        return;
+      }
+      if (!exists) {
+        await this.closeAsRevoked(ws, "Agent credential is missing or revoked");
+        return;
+      }
+    }
+
+    // Re-verify session identity synchronously before reading sessionKey so a scrubbed buffer is never used.
+    if (
+      this.stopped ||
+      ws.readyState !== WebSocket.OPEN ||
+      this.socketSessions.get(ws) !== session ||
+      this.isRevoked(ws, session.clientId, session.observedEpoch)
+    ) {
+      return;
+    }
+
     let envelope;
     try {
       envelope = encryptFrame(notification, {
@@ -714,6 +753,7 @@ export class PulsePanelServer {
     if (
       this.stopped ||
       ws.readyState !== WebSocket.OPEN ||
+      this.socketSessions.get(ws) !== session ||
       this.isRevoked(ws, session.clientId, session.observedEpoch)
     ) {
       return;
@@ -824,14 +864,30 @@ export class PulsePanelServer {
     try {
       masterSecret = await this.secretStore.getAgentSecret(this.app, clientId);
     } catch (err) {
+      if (
+        this.stopped ||
+        ws.readyState !== WebSocket.OPEN ||
+        this.socketSessions.get(ws) !== session
+      ) {
+        if (this.socketSessions.get(ws) === session) {
+          this.scrubSocketSession(ws);
+        }
+        return;
+      }
       const code = err instanceof PulseError ? err.code : "ERR_HOST_EXECUTION";
       await this.failHandshake(ws, code, "Failed to load agent credential", 1011);
       return;
     }
 
-    if (this.stopped || ws.readyState !== WebSocket.OPEN) {
+    if (
+      this.stopped ||
+      ws.readyState !== WebSocket.OPEN ||
+      this.socketSessions.get(ws) !== session
+    ) {
       masterSecret?.fill(0);
-      this.scrubSocketSession(ws);
+      if (this.socketSessions.get(ws) === session) {
+        this.scrubSocketSession(ws);
+      }
       return;
     }
 
@@ -921,19 +977,21 @@ export class PulsePanelServer {
       ws.readyState !== WebSocket.OPEN ||
       this.socketSessions.get(ws) !== session
     ) {
+      if (this.socketSessions.get(ws) === session) {
+        this.scrubSocketSession(ws);
+      }
       return;
     }
 
     clearTimeout(session.handshakeTimer);
     const sessionId = randomUUID();
-    this.socketSessions.set(ws, {
-      phase: "ready",
+    const sendingState: Extract<SocketSessionState, { phase: "sending_ready" }> = {
+      phase: "sending_ready",
       clientId: session.clientId,
       observedEpoch: session.observedEpoch,
-      sessionId,
-      sessionKey: session.pendingSessionKey,
-    });
-    this.trackAuthenticatedSocket(ws, session.clientId);
+      pendingSessionKey: session.pendingSessionKey,
+    };
+    this.socketSessions.set(ws, sendingState);
 
     const ready: SessionReadyFrame = {
       v: SESSION_PROTOCOL_VERSION,
@@ -943,6 +1001,27 @@ export class PulsePanelServer {
       sessionId,
     };
     await sendJson(ws, ready);
+
+    if (
+      this.stopped ||
+      ws.readyState !== WebSocket.OPEN ||
+      this.socketSessions.get(ws) !== sendingState ||
+      this.isRevoked(ws, session.clientId, session.observedEpoch)
+    ) {
+      if (this.socketSessions.get(ws) === sendingState) {
+        this.scrubSocketSession(ws);
+      }
+      return;
+    }
+
+    this.socketSessions.set(ws, {
+      phase: "ready",
+      clientId: session.clientId,
+      observedEpoch: session.observedEpoch,
+      sessionId,
+      sessionKey: sendingState.pendingSessionKey,
+    });
+    this.trackAuthenticatedSocket(ws, session.clientId);
   }
 
   private async handleMessage(ws: WebSocket, data: RawData): Promise<void> {
@@ -974,6 +1053,11 @@ export class PulsePanelServer {
 
     if (session.phase === "awaiting_auth") {
       await this.handleHandshakeAuth(ws, session, parsedJson);
+      return;
+    }
+
+    if (session.phase !== "ready") {
+      await this.failHandshake(ws, "ERR_AUTH_INVALID", "Session handshake not complete");
       return;
     }
 
