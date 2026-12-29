@@ -413,6 +413,14 @@ export class MacOsKeychainSecretStore implements SecretStore {
     return Buffer.from(hexOut, "hex");
   }
 
+  async hasAgentSecret(app: PulseAppId, clientId: string): Promise<boolean> {
+    assertValidApp(app);
+    assertValidClientId(clientId);
+    await this.indexQueue;
+    const index = await this.readIndex();
+    return (index.slots[app] ?? []).includes(clientId);
+  }
+
   async listAgentIds(app: PulseAppId): Promise<string[]> {
     assertValidApp(app);
     await this.indexQueue;

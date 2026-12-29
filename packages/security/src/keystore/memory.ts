@@ -44,6 +44,12 @@ export class MemorySecretStore implements SecretStore {
     return stored === undefined ? null : Buffer.from(stored);
   }
 
+  async hasAgentSecret(app: PulseAppId, clientId: string): Promise<boolean> {
+    assertValidApp(app);
+    assertValidClientId(clientId);
+    return this.secretsByApp.get(app)?.has(clientId) ?? false;
+  }
+
   async listAgentIds(app: PulseAppId): Promise<string[]> {
     assertValidApp(app);
     const appMap = this.secretsByApp.get(app);

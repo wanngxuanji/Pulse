@@ -644,12 +644,13 @@ describe("AePanelRuntime", () => {
       port,
     });
     clients.push(claudeClient, codexClient);
-    await Promise.all([claudeClient.connect(), codexClient.connect()]);
+    await codexClient.connect();
 
     await codexClient.request(AE_METHODS.LIST_EFFECTS, {}, { tier: "read" });
     await waitFor(() => runtime.getSnapshot().connectionState === "connected");
     expect(runtime.getSnapshot().connectedClients).toEqual(["codex"]);
 
+    await claudeClient.connect();
     const approve5m = claudeClient.request(
       AE_METHODS.CREATE_COMP,
       { name: "Window" },

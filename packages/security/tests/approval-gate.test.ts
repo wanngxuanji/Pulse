@@ -586,15 +586,15 @@ describe("PulsePanelServer Confirm Mode and destructive gate", () => {
       },
     });
 
-    const origGet = h.secretStore.getAgentSecret.bind(h.secretStore);
-    h.secretStore.getAgentSecret = async (app, clientId) => {
-      const secret = await origGet(app, clientId);
+    const origHas = h.secretStore.hasAgentSecret.bind(h.secretStore);
+    h.secretStore.hasAgentSecret = async (app, clientId) => {
+      const exists = await origHas(app, clientId);
       // Toggle allowDestructive off during the post-approval credential verification step.
       if (gateOpened && !toggled) {
         toggled = true;
         h.server.setAllowDestructive(false);
       }
-      return secret;
+      return exists;
     };
 
     const pendingAssertion = expectPulseError(
@@ -841,7 +841,7 @@ describe("PulsePanelServer Confirm Mode and destructive gate", () => {
     const snapshots: string[][] = [];
     unsubscribers.push(h.server.onConnectedClientsChange((ids) => snapshots.push(ids)));
 
-    expect(h.server.getConnectedClientIds()).toEqual([]);
+    expect(h.server.getConnectedClientIds()).toEqual(["claude-code"]);
 
     const codexBundle = await createPairingBundle({ app: APP_ID, clientId: "codex" });
     const codexRedeemed = await redeemPairingBundle({
@@ -872,7 +872,7 @@ describe("PulsePanelServer Confirm Mode and destructive gate", () => {
     await claudeDup.request("ae.get_project_state", {}, { tier: "read" });
 
     expect(h.server.getConnectedClientIds()).toEqual(["claude-code", "codex"]);
-    expect(snapshots).toEqual([["codex"], ["claude-code", "codex"]]);
+    expect(snapshots).toEqual([["claude-code", "codex"]]);
 
     // Verify runSerialized shares FIFO queue with RPC calls and recovers after rejection.
     const order: string[] = [];

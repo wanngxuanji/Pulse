@@ -5,6 +5,9 @@ import {
   PulseError,
   RpcRequestSchema,
   RpcResponseSchema,
+  SESSION_PROTOCOL_VERSION,
+  SessionChallengeFrameSchema,
+  SessionReadyFrameSchema,
   TransportErrorFrameSchema,
   type ActionLogEntry,
   type ApprovalDecision,
@@ -21,10 +24,15 @@ import {
   PulseAgentClient,
   PulsePanelServer,
   ReplayGuard,
+  computeClientHandshakeMac,
+  computeServerHandshakeMac,
   createPairingBundle,
   decryptFrame,
+  deriveSessionKey,
   encryptFrame,
+  generateHandshakeNonce,
   redeemPairingBundle,
+  verifyHandshakeMac,
 } from "../src/index.js";
 
 const APP_ID: PulseAppId = "premiere";
@@ -118,6 +126,9 @@ async function expectPulseError(
 }
 
 function waitForOpen(ws: WebSocket): Promise<void> {
+  if (ws.readyState === WebSocket.OPEN) {
+    return Promise.resolve();
+  }
   return new Promise<void>((resolve, reject) => {
     const onOpen = () => {
       ws.off("error", onError);
@@ -179,6 +190,48 @@ function closeRawSocket(ws: WebSocket): Promise<void> {
     ws.on("error", () => {});
     ws.terminate();
   });
+}
+
+async function performRawHandshake(
+  ws: WebSocket,
+  app: PulseAppId,
+  clientId: string,
+  masterSecret: Buffer,
+): Promise<Buffer> {
+  const clientNonce = generateHandshakeNonce();
+  const challengePromise = waitForNextJsonMessage(ws);
+  ws.send(
+    JSON.stringify({
+      v: SESSION_PROTOCOL_VERSION,
+      type: "session_hello",
+      clientId,
+      clientNonce,
+    }),
+  );
+  const challenge = SessionChallengeFrameSchema.parse(await challengePromise);
+  expect(challenge.app).toBe(app);
+  expect(challenge.clientId).toBe(clientId);
+
+  const ctx = { app, clientId, clientNonce, serverNonce: challenge.serverNonce };
+  expect(
+    verifyHandshakeMac(computeServerHandshakeMac(masterSecret, ctx), challenge.serverMac),
+  ).toBe(true);
+  const clientMac = computeClientHandshakeMac(masterSecret, ctx);
+  const sessionKey = deriveSessionKey(masterSecret, ctx);
+
+  const readyPromise = waitForNextJsonMessage(ws);
+  ws.send(
+    JSON.stringify({
+      v: SESSION_PROTOCOL_VERSION,
+      type: "session_auth",
+      clientId,
+      clientMac,
+    }),
+  );
+  const ready = SessionReadyFrameSchema.parse(await readyPromise);
+  expect(ready.app).toBe(app);
+  expect(ready.clientId).toBe(clientId);
+  return sessionKey;
 }
 
 async function pairClientIntoStores(
@@ -308,10 +361,32 @@ describe("Pulse v1.0.0 threat-model security audit suite", () => {
       }),
     );
     const { port } = await server.start();
-    const ws = trackRawSocket(new WebSocket(`ws://127.0.0.1:${port}`));
+    const preHandshakeWs = trackRawSocket(new WebSocket(`ws://127.0.0.1:${port}`));
+    let sessionKey: Buffer | null = null;
 
     try {
+      // Unauthenticated encrypted frame sent before handshake must be rejected with ERR_AUTH_INVALID.
+      await waitForOpen(preHandshakeWs);
+      const preHandshakeFrame = encryptFrame(
+        RpcRequestSchema.parse({
+          jsonrpc: "2.0",
+          id: "pre-handshake-1",
+          method: "premiere.edit_clips",
+          params: { action: "trim" },
+          tier: "mutate",
+        }),
+        { clientId: "audit-client", secret },
+      );
+      const preHandshakeReply = waitForNextJsonMessage(preHandshakeWs);
+      preHandshakeWs.send(JSON.stringify(preHandshakeFrame));
+      expect(TransportErrorFrameSchema.parse(await preHandshakeReply).code).toBe(
+        "ERR_AUTH_INVALID",
+      );
+      expect(host.calls).toHaveLength(0);
+
+      const ws = trackRawSocket(new WebSocket(`ws://127.0.0.1:${port}`));
       await waitForOpen(ws);
+      sessionKey = await performRawHandshake(ws, APP_ID, "audit-client", secret);
 
       const rpcReq: RpcRequest = RpcRequestSchema.parse({
         jsonrpc: "2.0",
@@ -322,7 +397,7 @@ describe("Pulse v1.0.0 threat-model security audit suite", () => {
       });
 
       const validEnvelope = EncryptedFrameEnvelopeSchema.parse(
-        encryptFrame(rpcReq, { clientId: "audit-client", secret }),
+        encryptFrame(rpcReq, { clientId: "audit-client", secret: sessionKey }),
       );
 
       const tamperedVariants = [
@@ -365,11 +440,12 @@ describe("Pulse v1.0.0 threat-model security audit suite", () => {
       ws.send(JSON.stringify(validEnvelope));
       const okEnvelope = EncryptedFrameEnvelopeSchema.parse(await okPromise);
       const reply = RpcResponseSchema.parse(
-        decryptFrame(okEnvelope, { secret, replayGuard: new ReplayGuard() }),
+        decryptFrame(okEnvelope, { secret: sessionKey, replayGuard: new ReplayGuard() }),
       );
       expect("result" in reply).toBe(true);
       expect(host.calls).toHaveLength(1);
     } finally {
+      sessionKey?.fill(0);
       secret.fill(0);
     }
   });
@@ -407,9 +483,11 @@ describe("Pulse v1.0.0 threat-model security audit suite", () => {
     );
     const { port } = await server.start();
     const ws = trackRawSocket(new WebSocket(`ws://127.0.0.1:${port}`));
+    let sessionKey: Buffer | null = null;
 
     try {
       await waitForOpen(ws);
+      sessionKey = await performRawHandshake(ws, APP_ID, "audit-client", secret);
       const liveNow = Date.now();
 
       // Stale past timestamp (> 30s skew)
@@ -421,7 +499,7 @@ describe("Pulse v1.0.0 threat-model security audit suite", () => {
           params: {},
           tier: "read",
         }),
-        { clientId: "audit-client", secret, nowMs: liveNow - 31_000 },
+        { clientId: "audit-client", secret: sessionKey, nowMs: liveNow - 31_000 },
       );
       const pastReplyPromise = waitForNextJsonMessage(ws);
       ws.send(JSON.stringify(stalePast));
@@ -437,7 +515,7 @@ describe("Pulse v1.0.0 threat-model security audit suite", () => {
           params: {},
           tier: "read",
         }),
-        { clientId: "audit-client", secret, nowMs: liveNow + 31_000 },
+        { clientId: "audit-client", secret: sessionKey, nowMs: liveNow + 31_000 },
       );
       const futureReplyPromise = waitForNextJsonMessage(ws);
       ws.send(JSON.stringify(staleFuture));
@@ -454,14 +532,14 @@ describe("Pulse v1.0.0 threat-model security audit suite", () => {
           params: {},
           tier: "read",
         }),
-        { clientId: "audit-client", secret, nowMs: Date.now() },
+        { clientId: "audit-client", secret: sessionKey, nowMs: Date.now() },
       );
       const firstReplyPromise = waitForNextJsonMessage(ws);
       ws.send(JSON.stringify(validFrame));
       const firstEnvelope = EncryptedFrameEnvelopeSchema.parse(await firstReplyPromise);
       const decoded = RpcResponseSchema.parse(
         decryptFrame(firstEnvelope, {
-          secret,
+          secret: sessionKey,
           replayGuard: new ReplayGuard(),
         }),
       );
@@ -474,6 +552,7 @@ describe("Pulse v1.0.0 threat-model security audit suite", () => {
       expect(replayErr.code).toBe("ERR_REPLAY_DETECTED");
       expect(host.calls).toHaveLength(1);
     } finally {
+      sessionKey?.fill(0);
       secret.fill(0);
     }
   });
@@ -542,7 +621,7 @@ describe("Pulse v1.0.0 threat-model security audit suite", () => {
       (existingSessionError as PulseError).code,
     );
 
-    // Fresh reconnect using client-a's pre-revocation secret also returns ERR_AUTH_REVOKED.
+    // Fresh reconnect using client-a's pre-revocation secret fails handshake immediately with ERR_AUTH_REVOKED.
     const clientAReconnect = trackClient(
       new PulseAgentClient({
         app: APP_ID,
@@ -551,11 +630,7 @@ describe("Pulse v1.0.0 threat-model security audit suite", () => {
         port,
       }),
     );
-    await clientAReconnect.connect();
-    await expectPulseError(
-      () => clientAReconnect.request("premiere.health_check", {}, { tier: "read" }),
-      "ERR_AUTH_REVOKED",
-    );
+    await expectPulseError(() => clientAReconnect.connect(), "ERR_AUTH_REVOKED");
     expect(host.calls).toHaveLength(2);
 
     // Sibling client-b continues operating uninterrupted.

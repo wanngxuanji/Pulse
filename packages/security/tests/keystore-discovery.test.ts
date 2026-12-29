@@ -5,11 +5,17 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   PulseError,
+  SESSION_PROTOCOL_VERSION,
+  SessionAuthFrameSchema,
+  SessionChallengeFrameSchema,
+  SessionHelloFrameSchema,
+  SessionReadyFrameSchema,
   TransportErrorFrameSchema,
   type ActionLogEntry,
   type ExecutionContext,
   type HostAdapter,
   type HostCapabilities,
+  type PulseAppId,
 } from "@pulse/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
@@ -19,8 +25,13 @@ import {
   PulseAgentClient,
   PulsePanelServer,
   WindowsDpapiSecretStore,
+  computeClientHandshakeMac,
+  computeServerHandshakeMac,
+  deriveSessionKey,
   encryptFrame,
+  generateHandshakeNonce,
   readEndpointDiscovery,
+  verifyHandshakeMac,
   writeEndpointDiscovery,
   type EndpointRecord,
 } from "../src/index.js";
@@ -78,6 +89,72 @@ async function getDeadPort(): Promise<number> {
       });
     });
   });
+}
+
+async function performRawHandshake(
+  ws: WebSocket,
+  app: PulseAppId,
+  clientId: string,
+  masterSecret: Buffer,
+): Promise<Buffer> {
+  const nextJson = () =>
+    new Promise<unknown>((resolve, reject) => {
+      const cleanup = () => {
+        ws.off("message", onMsg);
+        ws.off("error", onErr);
+        ws.off("close", onClose);
+      };
+      const onMsg = (data: WebSocket.RawData) => {
+        cleanup();
+        resolve(JSON.parse(String(data)));
+      };
+      const onErr = (err: Error) => {
+        cleanup();
+        reject(err);
+      };
+      const onClose = (code: number) => {
+        cleanup();
+        reject(new Error(`Socket closed during handshake (${code})`));
+      };
+      ws.once("message", onMsg);
+      ws.once("error", onErr);
+      ws.once("close", onClose);
+    });
+
+  const clientNonce = generateHandshakeNonce();
+  const challengePromise = nextJson();
+  ws.send(
+    JSON.stringify({
+      v: SESSION_PROTOCOL_VERSION,
+      type: "session_hello",
+      clientId,
+      clientNonce,
+    }),
+  );
+  const challenge = SessionChallengeFrameSchema.parse(await challengePromise);
+  expect(challenge.app).toBe(app);
+  expect(challenge.clientId).toBe(clientId);
+
+  const ctx = { app, clientId, clientNonce, serverNonce: challenge.serverNonce };
+  expect(
+    verifyHandshakeMac(computeServerHandshakeMac(masterSecret, ctx), challenge.serverMac),
+  ).toBe(true);
+  const clientMac = computeClientHandshakeMac(masterSecret, ctx);
+  const sessionKey = deriveSessionKey(masterSecret, ctx);
+
+  const readyPromise = nextJson();
+  ws.send(
+    JSON.stringify({
+      v: SESSION_PROTOCOL_VERSION,
+      type: "session_auth",
+      clientId,
+      clientMac,
+    }),
+  );
+  const ready = SessionReadyFrameSchema.parse(await readyPromise);
+  expect(ready.app).toBe(app);
+  expect(ready.clientId).toBe(clientId);
+  return sessionKey;
 }
 
 function makeMockAdapter(
@@ -140,7 +217,12 @@ describe("@pulse/security keystore, discovery, and loopback WS transport", () =>
       ]);
       expect(await store.listAgentIds("after-effects")).toEqual(["agent-shared"]);
 
+      expect(await store.hasAgentSecret("premiere", "agent-shared")).toBe(true);
+      expect(await store.hasAgentSecret("after-effects", "agent-shared")).toBe(true);
+      expect(await store.hasAgentSecret("premiere", "missing-agent")).toBe(false);
+
       expect(await store.revokeAgentSecret("premiere", "agent-shared")).toBe(true);
+      expect(await store.hasAgentSecret("premiere", "agent-shared")).toBe(false);
       expect(await store.revokeAgentSecret("premiere", "agent-shared")).toBe(false);
       expect(await store.getAgentSecret("premiere", "agent-shared")).toBeNull();
       expect((await store.getAgentSecret("after-effects", "agent-shared"))?.equals(aeSecret)).toBe(
@@ -168,6 +250,7 @@ describe("@pulse/security keystore, discovery, and loopback WS transport", () =>
           "ERR_INVALID_PARAMS",
         );
         await expectPulseError(() => store.getAgentSecret("premiere", badId), "ERR_INVALID_PARAMS");
+        await expectPulseError(() => store.hasAgentSecret("premiere", badId), "ERR_INVALID_PARAMS");
         await expectPulseError(
           () => store.revokeAgentSecret("premiere", badId),
           "ERR_INVALID_PARAMS",
@@ -201,10 +284,14 @@ describe("@pulse/security keystore, discovery, and loopback WS transport", () =>
         expect(loaded?.length).toBe(32);
         expect(loaded?.equals(secret)).toBe(true);
 
+        expect(await store.hasAgentSecret("after-effects", "agent.ae_1-ok")).toBe(true);
+        expect(await store.hasAgentSecret("premiere", "agent.ae_1-ok")).toBe(false);
+
         expect(await store.listAgentIds("after-effects")).toEqual(["agent.ae_1-ok"]);
         expect(await store.listAgentIds("premiere")).toEqual([]);
 
         expect(await store.revokeAgentSecret("after-effects", "agent.ae_1-ok")).toBe(true);
+        expect(await store.hasAgentSecret("after-effects", "agent.ae_1-ok")).toBe(false);
         expect(await store.revokeAgentSecret("after-effects", "agent.ae_1-ok")).toBe(false);
         expect(await store.getAgentSecret("after-effects", "agent.ae_1-ok")).toBeNull();
         expect(await readdir(storageDir)).toEqual([]);
@@ -233,6 +320,7 @@ describe("@pulse/security keystore, discovery, and loopback WS transport", () =>
           "ERR_INVALID_PARAMS",
         );
         await expectPulseError(() => store.getAgentSecret("premiere", badId), "ERR_INVALID_PARAMS");
+        await expectPulseError(() => store.hasAgentSecret("premiere", badId), "ERR_INVALID_PARAMS");
         await expectPulseError(
           () => store.revokeAgentSecret("premiere", badId),
           "ERR_INVALID_PARAMS",
@@ -557,16 +645,9 @@ describe("@pulse/security keystore, discovery, and loopback WS transport", () =>
       });
 
       try {
-        // Authenticate socket on first valid frame.
-        const initFrame = encryptFrame(
-          { jsonrpc: "2.0", id: "init-1", method: "ping", tier: "read" },
-          { clientId: "agent-revoked", secret },
-        );
-        const firstReply = new Promise<void>((resolve) => {
-          ws.once("message", () => resolve());
-        });
-        ws.send(JSON.stringify(initFrame));
-        await firstReply;
+        // Authenticate socket via mutual session handshake.
+        const sessionKey = await performRawHandshake(ws, "after-effects", "agent-revoked", secret);
+        sessionKey.fill(0);
 
         const revokeEvents = new Promise<{ frame: unknown; code: number }>((resolve) => {
           let receivedFrame: unknown;
@@ -664,11 +745,14 @@ describe("@pulse/security keystore, discovery, and loopback WS transport", () =>
           ws.once("message", (data) => resolve(JSON.parse(String(data))));
         });
 
+      let sessionKey: Buffer | null = null;
       try {
+        sessionKey = await performRawHandshake(ws, "after-effects", "agent-sec", secret);
+
         // Send an encrypted RpcResponse (reflection attack) — server must reject via RpcRequestSchema.
         const reflected = encryptFrame(
           { jsonrpc: "2.0", id: "r1", result: { spoofed: true } },
-          { clientId: "agent-sec", secret },
+          { clientId: "agent-sec", secret: sessionKey },
         );
         const pReflected = nextFrame();
         ws.send(JSON.stringify(reflected));
@@ -679,7 +763,7 @@ describe("@pulse/security keystore, discovery, and loopback WS transport", () =>
         // Send valid request twice — second must fail with ERR_REPLAY_DETECTED.
         const valid = encryptFrame(
           { jsonrpc: "2.0", id: "ok-1", method: "ping", tier: "read" },
-          { clientId: "agent-sec", secret },
+          { clientId: "agent-sec", secret: sessionKey },
         );
         const pFirst = nextFrame();
         ws.send(JSON.stringify(valid));
@@ -692,6 +776,7 @@ describe("@pulse/security keystore, discovery, and loopback WS transport", () =>
         expect(replayErr.code).toBe("ERR_REPLAY_DETECTED");
         expect(executeCalls).toBe(1);
       } finally {
+        sessionKey?.fill(0);
         ws.terminate();
         await server.stop();
       }
@@ -712,12 +797,58 @@ describe("@pulse/security keystore, discovery, and loopback WS transport", () =>
       }
 
       mockWss.on("connection", (socket) => {
-        socket.on("message", () => {
-          const reflectedReq = encryptFrame(
-            { jsonrpc: "2.0", id: "srv-1", method: "evil", tier: "destructive" },
-            { clientId: "agent-c", secret },
-          );
-          socket.send(JSON.stringify(reflectedReq));
+        let phase: "hello" | "auth" | "ready" = "hello";
+        let negotiatedKey: Buffer | null = null;
+        socket.on("close", () => {
+          negotiatedKey?.fill(0);
+          negotiatedKey = null;
+        });
+        socket.on("message", (raw) => {
+          const parsed = JSON.parse(String(raw));
+          if (phase === "hello") {
+            const hello = SessionHelloFrameSchema.parse(parsed);
+            const serverNonce = generateHandshakeNonce();
+            const ctx = {
+              app: "premiere" as const,
+              clientId: hello.clientId,
+              clientNonce: hello.clientNonce,
+              serverNonce,
+            };
+            negotiatedKey = deriveSessionKey(secret, ctx);
+            phase = "auth";
+            socket.send(
+              JSON.stringify({
+                v: SESSION_PROTOCOL_VERSION,
+                type: "session_challenge",
+                app: "premiere",
+                clientId: hello.clientId,
+                serverNonce,
+                serverMac: computeServerHandshakeMac(secret, ctx),
+              }),
+            );
+            return;
+          }
+          if (phase === "auth") {
+            const auth = SessionAuthFrameSchema.parse(parsed);
+            phase = "ready";
+            socket.send(
+              JSON.stringify({
+                v: SESSION_PROTOCOL_VERSION,
+                type: "session_ready",
+                app: "premiere",
+                clientId: auth.clientId,
+                sessionId: "mock-session-1",
+              }),
+            );
+            return;
+          }
+          if (negotiatedKey !== null) {
+            const reflectedReq = encryptFrame(
+              { jsonrpc: "2.0", id: "srv-1", method: "evil", tier: "destructive" },
+              { clientId: "agent-c", secret: negotiatedKey },
+            );
+            socket.send(JSON.stringify(reflectedReq));
+          }
         });
       });
 
@@ -869,11 +1000,14 @@ describe("@pulse/security keystore, discovery, and loopback WS transport", () =>
       });
 
       try {
-        const oldFrame = encryptFrame(
-          { jsonrpc: "2.0", id: "old-1", method: "should_not_run", tier: "mutate" },
-          { clientId: "agent-repair", secret: oldSecret },
+        oldWs.send(
+          JSON.stringify({
+            v: SESSION_PROTOCOL_VERSION,
+            type: "session_hello",
+            clientId: "agent-repair",
+            clientNonce: generateHandshakeNonce(),
+          }),
         );
-        oldWs.send(JSON.stringify(oldFrame));
         await lookupPaused;
 
         // Revoke and immediately re-pair before old getAgentSecret resolves.
@@ -902,10 +1036,10 @@ describe("@pulse/security keystore, discovery, and loopback WS transport", () =>
       }
     });
 
-    it("rejects pending requests immediately when secretStore.getAgentSecret throws during response decryption", async () => {
+    it("rejects connect() immediately when secretStore.getAgentSecret throws during handshake", async () => {
       const serverStore = new MemorySecretStore();
       const secret = randomBytes(32);
-      await serverStore.saveAgentSecret("after-effects", "agent-decrypt-fail", secret);
+      await serverStore.saveAgentSecret("after-effects", "agent-handshake-fail", secret);
 
       const server = new PulsePanelServer({
         app: "after-effects",
@@ -916,14 +1050,12 @@ describe("@pulse/security keystore, discovery, and loopback WS transport", () =>
       const { port } = await server.start();
 
       let throwOnCall: Error | null = null;
-      let callCount = 0;
       const clientStore = {
         saveAgentSecret: serverStore.saveAgentSecret.bind(serverStore),
         listAgentIds: serverStore.listAgentIds.bind(serverStore),
         revokeAgentSecret: serverStore.revokeAgentSecret.bind(serverStore),
         async getAgentSecret(app: "premiere" | "after-effects", clientId: string) {
-          callCount += 1;
-          if (callCount === 2 && throwOnCall !== null) {
+          if (throwOnCall !== null) {
             throw throwOnCall;
           }
           return await serverStore.getAgentSecret(app, clientId);
@@ -932,33 +1064,23 @@ describe("@pulse/security keystore, discovery, and loopback WS transport", () =>
 
       const client = new PulseAgentClient({
         app: "after-effects",
-        clientId: "agent-decrypt-fail",
+        clientId: "agent-handshake-fail",
         secretStore: clientStore,
         port,
       });
 
       try {
-        await client.connect();
-
-        // Fail with a PulseError on the response-decryption lookup (after request() has already sent).
-        callCount = 0;
+        // Fail with a PulseError during handshake credential lookup.
         throwOnCall = new PulseError("ERR_HOST_EXECUTION", "Keystore read failed");
         const startedAt = Date.now();
-        const pulseErr = await expectPulseError(
-          () => client.request("ping", {}, { timeoutMs: 5_000 }),
-          "ERR_HOST_EXECUTION",
-        );
+        const pulseErr = await expectPulseError(() => client.connect(), "ERR_HOST_EXECUTION");
         expect(pulseErr.message).toBe("Keystore read failed");
         expect(Date.now() - startedAt).toBeLessThan(1_500);
 
         // Also verify non-PulseError failures wrap into PulseError("ERR_HOST_EXECUTION", ...).
-        callCount = 0;
         throwOnCall = new Error("Disk I/O error");
         const genericStart = Date.now();
-        const wrappedErr = await expectPulseError(
-          () => client.request("ping", {}, { timeoutMs: 5_000 }),
-          "ERR_HOST_EXECUTION",
-        );
+        const wrappedErr = await expectPulseError(() => client.connect(), "ERR_HOST_EXECUTION");
         expect(wrappedErr.message).toBe("Failed to load agent credential");
         expect(Date.now() - genericStart).toBeLessThan(1_500);
       } finally {
