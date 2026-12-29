@@ -17,6 +17,7 @@ export {
   AePanelRuntime,
   type AePanelRuntimeOptions,
   type AePanelRuntimeSnapshot,
+  type VisibilitySource,
 } from "./panel-runtime.js";
 export {
   stitchPngContactSheet,

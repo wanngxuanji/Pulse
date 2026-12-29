@@ -46,6 +46,7 @@ import {
   type PermissionTier,
   type RpcNotification,
 } from "@pulse/protocol";
+import { readAndConsumeVisionHandoffFile } from "@pulse/security";
 import { extractAeProjectStyle } from "@pulse/skill-manager";
 import { z } from "zod";
 
@@ -67,11 +68,14 @@ const CAPTURE_FRAME_TIMEOUT_MS = 45_000;
 const CAPTURE_CLIP_TIMEOUT_MS = 95_000;
 const MUTATION_TIMEOUT_MS = 75_000;
 
-const AeCaptureFrameMcpParamsSchema = AeCaptureFrameParamsSchema.omit({
+const AeCaptureFramePublicParamsSchema = AeCaptureFrameParamsSchema.omit({
   quality: true,
-}).extend({
-  format: z.enum(["png"]).default("png"),
-});
+  transferMode: true,
+})
+  .extend({
+    format: z.enum(["png"]).default("png"),
+  })
+  .strict();
 
 const AeExtractProjectStyleParamsSchema = z
   .object({
@@ -221,7 +225,11 @@ export function formatToolError(err: unknown): CallToolResult {
   };
 }
 
-function validateResult<T>(method: AeMethod, schema: z.ZodType<T>, raw: unknown): T {
+function validateResult<T>(
+  method: AeMethod,
+  schema: z.ZodType<T, z.ZodTypeDef, unknown>,
+  raw: unknown,
+): T {
   const parsed = schema.safeParse(raw);
   if (!parsed.success) {
     throw new PulseError(
@@ -394,8 +402,16 @@ export function registerAeResources(server: McpServer, invoker: AeRpcInvoker): v
   }
 }
 
+export interface RegisterAeToolsOptions {
+  visionHandoffDir?: string;
+}
+
 /** Registers all 21 dedicated After Effects MCP tools on the provided `McpServer`. */
-export function registerAeTools(server: McpServer, invoker: AeRpcInvoker): void {
+export function registerAeTools(
+  server: McpServer,
+  invoker: AeRpcInvoker,
+  options?: RegisterAeToolsOptions,
+): void {
   registerJsonTool(server, invoker, {
     name: "ae_health_check",
     description:
@@ -472,28 +488,47 @@ export function registerAeTools(server: McpServer, invoker: AeRpcInvoker): void 
     {
       description:
         "Render a composition frame (or multi-timestamp contact sheet via times/columns) from After Effects as PNG (PNG-only) and return it as a native MCP image alongside frame metadata.",
-      inputSchema: AeCaptureFrameMcpParamsSchema,
+      inputSchema: AeCaptureFramePublicParamsSchema,
       annotations: READ_ANNOTATIONS,
     },
     async (args: unknown) => {
       try {
-        const parsedParams = AeCaptureFrameMcpParamsSchema.safeParse(args ?? {});
+        const parsedParams = AeCaptureFramePublicParamsSchema.safeParse(args ?? {});
         if (!parsedParams.success) {
           throw new PulseError(
             "ERR_INVALID_PARAMS",
             parsedParams.error.issues.map((i) => i.message).join("; ") || "Invalid tool arguments",
           );
         }
-        const raw = await invoker.invoke(AE_METHODS.CAPTURE_FRAME, parsedParams.data, {
-          tier: "read",
-          timeoutMs: CAPTURE_FRAME_TIMEOUT_MS,
-        });
+        const raw = await invoker.invoke(
+          AE_METHODS.CAPTURE_FRAME,
+          { ...parsedParams.data, transferMode: "file" },
+          {
+            tier: "read",
+            timeoutMs: CAPTURE_FRAME_TIMEOUT_MS,
+          },
+        );
         const result = validateResult(AE_METHODS.CAPTURE_FRAME, AeCaptureFrameResultSchema, raw);
+        let base64Data: string;
+        if (result.framePath && result.sha256) {
+          const pngBytes = await readAndConsumeVisionHandoffFile(
+            result.framePath,
+            result.sha256,
+            options?.visionHandoffDir !== undefined
+              ? { handoffDir: options.visionHandoffDir }
+              : undefined,
+          );
+          base64Data = pngBytes.toString("base64");
+        } else if (result.base64) {
+          base64Data = result.base64;
+        } else {
+          throw new PulseError("ERR_HOST_EXECUTION", "Captured frame response missing image data");
+        }
         return {
           content: [
             {
               type: "image",
-              data: result.base64,
+              data: base64Data,
               mimeType: result.mimeType,
             },
             {
