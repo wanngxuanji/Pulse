@@ -181,7 +181,7 @@ export interface CreatePremiereMcpServerOptions {
 export function createPremiereMcpServer(opts: CreatePremiereMcpServerOptions): McpServer {
   const server = new McpServer({
     name: opts.name ?? "pulse-premiere-mcp",
-    version: opts.version ?? "1.0.0",
+    version: opts.version ?? "1.1.0",
   });
   const mediaServices = opts.mediaServices ?? createDefaultMediaServices();
   registerPremiereTools(

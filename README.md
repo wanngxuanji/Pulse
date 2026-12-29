@@ -10,8 +10,8 @@
 
 Pulse connects local AI coding agents (Claude Code, Antigravity, Codex) to running instances of Adobe Premiere Pro and Adobe After Effects over an encrypted loopback WebSocket. Each Adobe app runs its own CEP 12 panel and pairs with a dedicated `stdio` MCP server:
 
-- `pulse-premiere` on `127.0.0.1:19421` exposes 31 MCP tools (23 Premiere Pro tools and 8 local FFmpeg/SFX tools).
-- `pulse-ae` on `127.0.0.1:19422` exposes 20 MCP tools for After Effects compositions, layers, text animators, masks, effects, and rendering.
+- `pulse-premiere` on `127.0.0.1:19421` exposes 32 MCP tools (24 Premiere Pro tools and 8 local FFmpeg/SFX tools) plus the `pulse://premiere/live-context` resource.
+- `pulse-ae` on `127.0.0.1:19422` exposes 21 MCP tools for After Effects compositions, layers, text animators, masks, effects, and rendering plus the `pulse://ae/live-context` resource.
 
 ![Pulse CEP panels showing Premiere Pro Activity Log with Live Context Bar, After Effects Plugin Catalog, and Security pairing controls](docs/assets/pulse-panel-v1.png)
 
@@ -20,7 +20,7 @@ Pulse connects local AI coding agents (Claude Code, Antigravity, Codex) to runni
 1. The CEP 12 panel runs inside Premiere Pro or After Effects and starts a WebSocket server bound strictly to `127.0.0.1`.
 2. Pairing happens once per agent client using a 5-minute key (`pulse-pair-v1.*`) and a 6-digit PIN generated inside the Adobe panel.
 3. Paired credentials stay in OS storage: Windows DPAPI (`WindowsDpapiSecretStore`) on Windows 11, or macOS Keychain (`MacOsKeychainSecretStore`) on macOS.
-4. Every RPC frame is encrypted with AES-256-GCM, authenticated with HMAC-SHA256, and checked against a `+/-30s` timestamp and nonce replay window. Browser WebSocket upgrades carrying an `Origin` header are rejected with HTTP 403.
+4. On WebSocket connect, client and host run a mutual challenge-response handshake and derive an ephemeral HKDF-SHA256 session key (reading OS storage once per connection). Every subsequent RPC frame is encrypted with AES-256-GCM, authenticated with HMAC-SHA256, and checked against a `+/-30s` timestamp and nonce replay window. Browser WebSocket upgrades carrying an `Origin` header are rejected with HTTP 403.
 5. In-app controls let you inspect live sequence or composition state (active target, timecode, selected clips or layers), review every tool call in the Activity Log, keep Confirm Mode on for mutations, and block destructive actions by default.
 
 ## Visual inspection from Adobe hosts
@@ -106,9 +106,9 @@ node tools/installer/dist/cli.js doctor --json
 | `@pulse/skill-manager`       | `packages/skill-manager`         | Project-scoped skill catalog (`.agents/skills/`, 69 skills including 4 `pulse-*` skills) and deterministic project/video style extractors |
 | `@pulse/panel-ui`            | `packages/panel-ui`              | React 19 CEP panel UI (`LiveContextBar`, Activity Log, Plugin Catalog, Security and Confirm Mode controls)                                |
 | `@pulse/premiere-cep-plugin` | `apps/pulse-premiere/cep-plugin` | Premiere Pro CEP 12 bundle, ES3 ExtendScript host, `.mogrt`/LUT/QE effect scanner, `_Pulse_Backups` pruning, clip capture                 |
-| `@pulse/premiere-mcp`        | `apps/pulse-premiere/mcp-server` | `stdio` MCP server exposing 31 tools (23 Premiere Pro + 8 Media/SFX)                                                                      |
+| `@pulse/premiere-mcp`        | `apps/pulse-premiere/mcp-server` | `stdio` MCP server exposing 32 tools (24 Premiere Pro + 8 Media/SFX) and `pulse://premiere/live-context`                                  |
 | `@pulse/ae-cep-plugin`       | `apps/pulse-ae/cep-plugin`       | After Effects CEP 12 bundle, ES3 ExtendScript host, text animators, masks/mattes, batch execution, `aerender` clip capture                |
-| `@pulse/ae-mcp`              | `apps/pulse-ae/mcp-server`       | `stdio` MCP server exposing 20 After Effects tools                                                                                        |
+| `@pulse/ae-mcp`              | `apps/pulse-ae/mcp-server`       | `stdio` MCP server exposing 21 After Effects tools and `pulse://ae/live-context`                                                          |
 | `@pulse/cli`                 | `tools/installer`                | Cross-platform CLI (`setup`, `pair`, `doctor`, `skills list`, `skills install`)                                                           |
 
 ## Development commands
