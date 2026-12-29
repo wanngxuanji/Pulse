@@ -194,12 +194,16 @@ export {
   LiveContextSummarySchema,
   PULSE_EVENTS,
   PulseProgressNotificationParamsSchema,
+  Sha256HexSchema,
+  VISION_HANDOFF_DIR_NAME,
+  VisionTransferModeSchema,
   type CaptureClipFilmstrip,
   type CaptureClipMode,
   type CaptureClipQaSummary,
   type LiveContextSummary,
   type PulseEvent,
   type PulseProgressNotificationParams,
+  type VisionTransferMode,
 } from "./live-context.js";
 
 export {

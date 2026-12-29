@@ -41,6 +41,15 @@ export type CaptureClipFilmstrip = z.infer<typeof CaptureClipFilmstripSchema>;
 export const CaptureClipModeSchema = z.enum(["mp4", "filmstrip_fallback"]);
 export type CaptureClipMode = z.infer<typeof CaptureClipModeSchema>;
 
+export const VisionTransferModeSchema = z.enum(["inline", "file"]);
+export type VisionTransferMode = z.infer<typeof VisionTransferModeSchema>;
+
+export const VISION_HANDOFF_DIR_NAME = "pulse-vision-handoff" as const;
+
+export const Sha256HexSchema = z
+  .string()
+  .regex(/^[a-f0-9]{64}$/, "Expected 64-char lowercase hex SHA-256");
+
 export const PULSE_EVENTS = {
   LIVE_CONTEXT_UPDATED: "pulse.live_context_updated",
   PROGRESS: "pulse.progress",

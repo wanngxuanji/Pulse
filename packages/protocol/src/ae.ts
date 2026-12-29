@@ -3,6 +3,8 @@ import {
   CaptureClipFilmstripSchema,
   CaptureClipModeSchema,
   CaptureClipQaSummarySchema,
+  Sha256HexSchema,
+  VisionTransferModeSchema,
 } from "./live-context.js";
 
 const FFX_EXT_RE = /\.ffx$/i;
@@ -429,20 +431,50 @@ export const AeCaptureFrameParamsSchema = z.object({
   scale: z.number().finite().gt(0).lte(1).default(0.5),
   format: z.enum(["png", "jpeg"]).default("png"),
   quality: z.number().int().min(1).max(100).default(80),
+  transferMode: VisionTransferModeSchema.optional(),
 });
 export type AeCaptureFrameParams = z.infer<typeof AeCaptureFrameParamsSchema>;
 
-export const AeCaptureFrameResultSchema = z.object({
-  mimeType: z.enum(["image/png", "image/jpeg"]),
-  base64: z.string().min(1),
-  width: z.number().int().positive(),
-  height: z.number().int().positive(),
-  time: z.number().finite(),
-  times: z.array(z.number().finite()).optional(),
-  isContactSheet: z.boolean().optional(),
-  compName: z.string(),
-  byteLength: z.number().int().positive(),
-});
+export const AeCaptureFrameResultSchema = z
+  .object({
+    mimeType: z.enum(["image/png", "image/jpeg"]),
+    base64: z.string().min(1).optional(),
+    framePath: z.string().min(1).optional(),
+    sha256: Sha256HexSchema.optional(),
+    width: z.number().int().positive(),
+    height: z.number().int().positive(),
+    time: z.number().finite(),
+    times: z.array(z.number().finite()).optional(),
+    isContactSheet: z.boolean().optional(),
+    compName: z.string(),
+    byteLength: z.number().int().positive(),
+  })
+  .superRefine((val, ctx) => {
+    const hasInline = val.base64 !== undefined;
+    const hasFramePath = val.framePath !== undefined;
+    const hasSha256 = val.sha256 !== undefined;
+
+    if (hasFramePath && !hasSha256) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["sha256"],
+        message: "sha256 is required when framePath is provided",
+      });
+    }
+    if (hasSha256 && !hasFramePath) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["framePath"],
+        message: "framePath is required when sha256 is provided",
+      });
+    }
+    if (!hasInline && !hasFramePath && !hasSha256) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Either base64 or both framePath and sha256 must be provided",
+      });
+    }
+  });
 export type AeCaptureFrameResult = z.infer<typeof AeCaptureFrameResultSchema>;
 
 export const AeBlendModeSchema = z.enum([
