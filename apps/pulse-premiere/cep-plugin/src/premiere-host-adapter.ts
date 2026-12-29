@@ -29,6 +29,8 @@ import {
   PremiereEditClipsResultSchema,
   PremiereExportSequenceParamsSchema,
   PremiereExportSequenceResultSchema,
+  PremiereGetEditContextParamsSchema,
+  PremiereGetEditContextResultSchema,
   PremiereGetLiveContextParamsSchema,
   PremiereGetLiveContextResultSchema,
   PremiereGetProjectStateParamsSchema,
@@ -564,6 +566,11 @@ const METHOD_CONTRACTS: Record<string, MethodContract> = {
     resultSchema: PremiereGetLiveContextResultSchema,
     allowUndefinedParams: true,
   },
+  [PREMIERE_METHODS.GET_EDIT_CONTEXT]: {
+    paramsSchema: PremiereGetEditContextParamsSchema,
+    resultSchema: PremiereGetEditContextResultSchema,
+    allowUndefinedParams: true,
+  },
   [PREMIERE_METHODS.PLACE_MOGRT]: {
     paramsSchema: PremierePlaceMogrtParamsSchema,
     resultSchema: PremierePlaceMogrtResultSchema,
@@ -597,6 +604,7 @@ export function resolvePremiereMethodTier(method: string, params?: unknown): Per
     case PREMIERE_METHODS.LIST_INSTALLED_ASSETS:
     case PREMIERE_METHODS.INSPECT_CLIP_EFFECTS:
     case PREMIERE_METHODS.GET_LIVE_CONTEXT:
+    case PREMIERE_METHODS.GET_EDIT_CONTEXT:
       return "read";
     case PREMIERE_METHODS.MANAGE_MARKERS:
       return action === "list" ? "read" : "mutate";

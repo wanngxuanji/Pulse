@@ -6,10 +6,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   PREMIERE_METHODS,
+  PULSE_EVENTS,
   PulseError,
   type ExecutionContext,
   type HostAdapter,
   type HostCapabilities,
+  type RpcNotification,
 } from "@pulse/protocol";
 import {
   DEFAULT_PORTS,
@@ -1419,6 +1421,129 @@ describe("PremierePanelRuntime", () => {
     } finally {
       releaseFirstRpc();
     }
+  });
+
+  it("broadcasts PULSE_EVENTS.LIVE_CONTEXT_UPDATED when liveContext changes materially and suppresses duplicate pushes", async () => {
+    const discoveryFilePath = await makeDiscoveryPath();
+    const secretStore = new MemorySecretStore();
+    let currentTime = 1_700_000_000_000;
+    let timecode = "00:00:01:00";
+    let playheadSec = 1;
+    let selectedNames: string[] = ["ClipA.mp4"];
+
+    const adapter = createMockAdapter({
+      onExecute: async (method) => {
+        if (method === PREMIERE_METHODS.GET_LIVE_CONTEXT) {
+          return {
+            hasActiveSequence: true,
+            sequence: {
+              sequenceId: "seq-1",
+              name: "Main Edit",
+              width: 1920,
+              height: 1080,
+              frameRate: 30,
+              timebaseTicks: "8467200000",
+              durationSec: 20,
+              videoTrackCount: 1,
+              audioTrackCount: 1,
+            },
+            playheadSec,
+            playheadTicks: String(playheadSec * 254016000000),
+            timecode,
+            selectedVideoClips: selectedNames.map((name, idx) => ({
+              mediaType: "video" as const,
+              trackIndex: 0,
+              clipIndex: idx,
+              name,
+              startSec: 0,
+              endSec: 4,
+              startTicks: "0",
+              endTicks: "1016064000000",
+              disabled: false,
+              effects: [],
+            })),
+            selectedAudioClips: [],
+            undoStackIndex: 5,
+          };
+        }
+        throw new PulseError("ERR_INVALID_PARAMS", `Unhandled method: ${method}`);
+      },
+    });
+
+    const runtime = new PremierePanelRuntime({
+      adapter,
+      secretStore,
+      port: 0,
+      discoveryFilePath,
+      liveContextPollMs: 0,
+      now: () => {
+        currentTime += 1000;
+        return currentTime;
+      },
+    });
+    runtimes.push(runtime);
+    const { port } = await runtime.start();
+    await runtime.startPairing("claude-code");
+
+    const client = new PulseAgentClient({
+      app: "premiere",
+      clientId: "claude-code",
+      secretStore,
+      port,
+    });
+    clients.push(client);
+    await client.connect();
+
+    const received: RpcNotification[] = [];
+    const unsubscribe = client.onNotification((notif) => {
+      received.push(notif);
+    });
+
+    // 1. First refresh -> transitions from null to active summary -> broadcasts once
+    await runtime.refreshLiveContext();
+    await waitFor(() => received.length === 1);
+    expect(received[0]?.method).toBe(PULSE_EVENTS.LIVE_CONTEXT_UPDATED);
+    expect(received[0]?.params).toMatchObject({
+      liveContext: {
+        app: "premiere",
+        hasActiveTarget: true,
+        targetName: "Main Edit",
+        timecode: "00:00:01:00",
+        selectionCount: 1,
+        selectionLabels: ["ClipA.mp4"],
+      },
+    });
+
+    // 2. Second refresh with identical target/timecode/selection (only updatedAt changes) -> NO duplicate broadcast
+    await runtime.refreshLiveContext();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(received).toHaveLength(1);
+
+    // 3. Playhead moves -> material change -> broadcasts 2nd notification
+    timecode = "00:00:05:15";
+    playheadSec = 5.5;
+    await runtime.refreshLiveContext();
+    await waitFor(() => received.length === 2);
+    expect(received[1]?.method).toBe(PULSE_EVENTS.LIVE_CONTEXT_UPDATED);
+    expect(received[1]?.params).toMatchObject({
+      liveContext: {
+        timecode: "00:00:05:15",
+        selectionCount: 1,
+      },
+    });
+
+    // 4. Selection changes -> material change -> broadcasts 3rd notification
+    selectedNames = ["ClipA.mp4", "ClipB.mp4"];
+    await runtime.refreshLiveContext();
+    await waitFor(() => received.length === 3);
+    expect(received[2]?.params).toMatchObject({
+      liveContext: {
+        selectionCount: 2,
+        selectionLabels: ["ClipA.mp4", "ClipB.mp4"],
+      },
+    });
+
+    unsubscribe();
   });
 });
 

@@ -15,6 +15,7 @@ import {
   PremiereCreateSequenceResultSchema,
   PremiereEditClipsResultSchema,
   PremiereExportSequenceResultSchema,
+  PremiereGetEditContextResultSchema,
   PremiereGetLiveContextResultSchema,
   PremiereGetProjectStateResultSchema,
   PremiereGetTimelineStateResultSchema,
@@ -2064,6 +2065,384 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(unknownRaw.ok).toBe(false);
     expect(unknownRaw.error?.code).toBe("ERR_INVALID_PARAMS");
   });
+
+  it("supports ES3 batch step-output chaining ($steps[i], $steps.<id>, $<id>, nested arrays) and blocks unsafe/forward refs upfront", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const env = createMockPremiereVm(bundle, { clip0Selected: true });
+    vm.runInContext(
+      [
+        "delete Array.prototype.indexOf;",
+        "delete Array.prototype.forEach;",
+        "delete Array.prototype.map;",
+        "delete Array.prototype.filter;",
+        "delete Array.isArray;",
+        "delete Object.keys;",
+      ].join("\n"),
+      env.vmCtx,
+    );
+
+    // 1. Chaining across all 3 syntaxes:
+    //    step 0 (id: "place") places a clip -> result.placed[0].startTicks & result.sequenceId
+    //    step 1 (id: "edit") uses $steps[0].sequenceId and $steps.place.placed[0].startTicks to trim/inspect
+    //    step 2 uses shorthand $edit.clip.clipIndex (native number!) to inspect_clip_effects
+    //    step 3 runs read-only premiere.get_edit_context inside batch_execute using $steps[0].sequenceId
+    const chainRaw = JSON.parse(
+      env.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.BATCH_EXECUTE,
+          params: {
+            steps: [
+              {
+                id: "place",
+                method: PREMIERE_METHODS.PLACE_CLIPS,
+                params: {
+                  mode: "overwrite",
+                  items: [
+                    {
+                      projectItemNodeId: "item-1",
+                      trackIndex: 0,
+                      mediaType: "video",
+                      timeSec: 12,
+                    },
+                  ],
+                },
+              },
+              {
+                id: "edit",
+                method: PREMIERE_METHODS.EDIT_CLIPS,
+                params: {
+                  sequenceId: "$steps[0].sequenceId",
+                  action: "set_enabled",
+                  target: {
+                    mediaType: "video",
+                    trackIndex: 0,
+                    startTicks: "$steps.place.placed[0].startTicks",
+                  },
+                  enabled: true,
+                },
+              },
+              {
+                id: "inspect",
+                method: PREMIERE_METHODS.INSPECT_CLIP_EFFECTS,
+                params: {
+                  sequenceId: "$place.sequenceId",
+                  target: {
+                    mediaType: "video",
+                    trackIndex: 0,
+                    clipIndex: "$edit.clip.clipIndex",
+                  },
+                },
+              },
+              {
+                method: PREMIERE_METHODS.GET_EDIT_CONTEXT,
+                params: {
+                  sequenceId: "$steps[0].sequenceId",
+                  windowSec: 5,
+                  maxSelectedInspect: 2,
+                },
+              },
+            ],
+          },
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+
+    expect(chainRaw.ok).toBe(true);
+    const chainRes = PremiereBatchExecuteResultSchema.parse(chainRaw.data);
+    expect(chainRes.ok).toBe(true);
+    expect(chainRes.completedSteps).toBe(4);
+    expect(chainRes.failedStepIndex).toBeNull();
+    expect(chainRes.receipts[2]?.ok).toBe(true);
+    expect((chainRes.receipts[2]?.result as { clipIndex?: number })?.clipIndex).toBe(1);
+    expect(chainRes.receipts[3]?.ok).toBe(true);
+    const editCtxInBatch = PremiereGetEditContextResultSchema.parse(chainRes.receipts[3]?.result);
+    expect(editCtxInBatch.liveContext.hasActiveSequence).toBe(true);
+
+    // 2. Upfront rejections (must reject BEFORE creating checkpoint or running step 0!)
+    const badRefCases: Array<{ label: string; steps: Array<Record<string, unknown>> }> = [
+      {
+        label: "forward indexed ref",
+        steps: [
+          {
+            method: PREMIERE_METHODS.MANAGE_MARKERS,
+            params: { action: "add", timeSec: 1, name: "$steps[1].sequenceId" },
+          },
+          { method: PREMIERE_METHODS.MANAGE_MARKERS, params: { action: "list" } },
+        ],
+      },
+      {
+        label: "self indexed ref",
+        steps: [
+          {
+            method: PREMIERE_METHODS.MANAGE_MARKERS,
+            params: { action: "add", timeSec: 1, name: "$steps[0].sequenceId" },
+          },
+        ],
+      },
+      {
+        label: "unknown named ref",
+        steps: [
+          {
+            method: PREMIERE_METHODS.MANAGE_MARKERS,
+            params: { action: "add", timeSec: 1, name: "$steps.missing.sequenceId" },
+          },
+        ],
+      },
+      {
+        label: "unknown shorthand ref",
+        steps: [
+          {
+            method: PREMIERE_METHODS.MANAGE_MARKERS,
+            params: { action: "add", timeSec: 1, name: "$missing.sequenceId" },
+          },
+        ],
+      },
+      {
+        label: "negative index",
+        steps: [
+          { method: PREMIERE_METHODS.MANAGE_MARKERS, params: { action: "list" } },
+          {
+            method: PREMIERE_METHODS.MANAGE_MARKERS,
+            params: { action: "add", timeSec: 1, name: "$steps[-1].sequenceId" },
+          },
+        ],
+      },
+      {
+        label: "malformed $steps[abc]",
+        steps: [
+          { method: PREMIERE_METHODS.MANAGE_MARKERS, params: { action: "list" } },
+          {
+            method: PREMIERE_METHODS.MANAGE_MARKERS,
+            params: { action: "add", timeSec: 1, name: "$steps[abc].sequenceId" },
+          },
+        ],
+      },
+      {
+        label: "malformed bare $steps[0]",
+        steps: [
+          { method: PREMIERE_METHODS.MANAGE_MARKERS, params: { action: "list" } },
+          {
+            method: PREMIERE_METHODS.MANAGE_MARKERS,
+            params: { action: "add", timeSec: 1, name: "$steps[0]" },
+          },
+        ],
+      },
+      {
+        label: "__proto__ key blocked",
+        steps: [
+          { id: "s0", method: PREMIERE_METHODS.MANAGE_MARKERS, params: { action: "list" } },
+          {
+            method: PREMIERE_METHODS.MANAGE_MARKERS,
+            params: { action: "add", timeSec: 1, name: "$steps[0].__proto__.polluted" },
+          },
+        ],
+      },
+      {
+        label: "constructor key blocked",
+        steps: [
+          { id: "s0", method: PREMIERE_METHODS.MANAGE_MARKERS, params: { action: "list" } },
+          {
+            method: PREMIERE_METHODS.MANAGE_MARKERS,
+            params: { action: "add", timeSec: 1, name: "$steps.s0.constructor.name" },
+          },
+        ],
+      },
+      {
+        label: "prototype key blocked in shorthand",
+        steps: [
+          { id: "s0", method: PREMIERE_METHODS.MANAGE_MARKERS, params: { action: "list" } },
+          {
+            method: PREMIERE_METHODS.MANAGE_MARKERS,
+            params: { action: "add", timeSec: 1, name: "$s0.prototype.toString" },
+          },
+        ],
+      },
+    ];
+
+    for (const tc of badRefCases) {
+      const seqCountBefore = (env.vmCtx.app as { project: { sequences: { numSequences: number } } })
+        .project.sequences.numSequences;
+      const res = JSON.parse(
+        env.dispatch(
+          JSON.stringify({
+            method: PREMIERE_METHODS.BATCH_EXECUTE,
+            params: {
+              autoCheckpoint: true,
+              steps: tc.steps,
+            },
+          }),
+        ),
+      ) as { ok: boolean; error?: { code: string } };
+      expect(res.ok, tc.label).toBe(false);
+      expect(res.error?.code, tc.label).toBe("ERR_INVALID_PARAMS");
+      // Checkpoint must NOT have been created when upfront validation fails
+      const seqCountAfter = (env.vmCtx.app as { project: { sequences: { numSequences: number } } })
+        .project.sequences.numSequences;
+      expect(seqCountAfter, `${tc.label} must not create checkpoint`).toBe(seqCountBefore);
+    }
+
+    // 3. Runtime failure when referenced prior step failed (stopOnError: false) or field path missing
+    const runtimeFailRaw = JSON.parse(
+      env.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.BATCH_EXECUTE,
+          params: {
+            stopOnError: false,
+            steps: [
+              {
+                id: "broken",
+                method: PREMIERE_METHODS.EDIT_CLIPS,
+                params: {
+                  action: "move",
+                  target: { mediaType: "video", trackIndex: 0, clipIndex: 99 },
+                  startSec: 1,
+                },
+              },
+              {
+                method: PREMIERE_METHODS.MANAGE_MARKERS,
+                params: { action: "add", timeSec: 1, name: "$broken.sequenceId" },
+              },
+              {
+                id: "okstep",
+                method: PREMIERE_METHODS.MANAGE_MARKERS,
+                params: { action: "list" },
+              },
+              {
+                method: PREMIERE_METHODS.MANAGE_MARKERS,
+                params: { action: "add", timeSec: 2, name: "$okstep.nonExistentField" },
+              },
+            ],
+          },
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+    expect(runtimeFailRaw.ok).toBe(true);
+    const runtimeFail = PremiereBatchExecuteResultSchema.parse(runtimeFailRaw.data);
+    expect(runtimeFail.ok).toBe(false);
+    expect(runtimeFail.completedSteps).toBe(1);
+    expect(runtimeFail.receipts[0]?.ok).toBe(false);
+    expect(runtimeFail.receipts[1]?.ok).toBe(false);
+    expect(runtimeFail.receipts[1]?.errorCode).toBe("ERR_HOST_EXECUTION");
+    expect(runtimeFail.receipts[2]?.ok).toBe(true);
+    expect(runtimeFail.receipts[3]?.ok).toBe(false);
+    expect(runtimeFail.receipts[3]?.errorCode).toBe("ERR_INVALID_PARAMS");
+  });
+
+  it("handles premiere.get_edit_context across idle, active playhead window, selected effects cap, and 100-clip truncation", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    // 1. Idle (no active sequence)
+    const idleEnv = createMockPremiereVm(bundle, { noActiveSequence: true });
+    vm.runInContext(
+      [
+        "delete Array.prototype.indexOf;",
+        "delete Array.prototype.forEach;",
+        "delete Array.prototype.map;",
+        "delete Array.prototype.filter;",
+        "delete Array.isArray;",
+        "delete Object.keys;",
+      ].join("\n"),
+      idleEnv.vmCtx,
+    );
+    const idleRaw = JSON.parse(
+      idleEnv.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.GET_EDIT_CONTEXT,
+          params: {},
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+    expect(idleRaw.ok).toBe(true);
+    const idleCtx = PremiereGetEditContextResultSchema.parse(idleRaw.data);
+    expect(idleCtx.liveContext.hasActiveSequence).toBe(false);
+    expect(idleCtx.windowStartSec).toBeNull();
+    expect(idleCtx.windowEndSec).toBeNull();
+    expect(idleCtx.nearbyClips).toEqual([]);
+    expect(idleCtx.selectedClipEffects).toEqual([]);
+    expect(idleCtx.truncatedClips).toBe(false);
+    expect(idleCtx.truncatedEffects).toBe(false);
+
+    // 2. Active sequence: playhead is at 2.5s; ClipA is 2..6 (selected); add nearby audio clip (selected) and far clip (20..25)
+    const activeEnv = createMockPremiereVm(bundle, {
+      clip0Selected: true,
+      extraVideoClips: [
+        {
+          name: "FarClip.mp4",
+          nodeId: "item-far",
+          mediaPath: "C:\\media\\FarClip.mp4",
+          startSec: 20,
+          endSec: 25,
+          selected: false,
+        },
+      ],
+      extraAudioClips: [
+        {
+          name: "VO.wav",
+          nodeId: "item-vo",
+          mediaPath: "C:\\media\\VO.wav",
+          startSec: 1,
+          endSec: 4,
+          selected: true,
+        },
+      ],
+    });
+
+    // windowSec = 2 -> [0.5, 4.5], maxSelectedInspect = 1 (2 clips selected -> truncatedEffects = true)
+    const activeRaw = JSON.parse(
+      activeEnv.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.GET_EDIT_CONTEXT,
+          params: { windowSec: 2, maxSelectedInspect: 1, includeClipEffects: true },
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+    expect(activeRaw.ok).toBe(true);
+    const activeCtx = PremiereGetEditContextResultSchema.parse(activeRaw.data);
+    expect(activeCtx.liveContext.hasActiveSequence).toBe(true);
+    expect(activeCtx.windowStartSec).toBeCloseTo(0.5, 4);
+    expect(activeCtx.windowEndSec).toBeCloseTo(4.5, 4);
+    expect(activeCtx.nearbyClips.map((c) => c.name)).toEqual(["ClipA.mp4", "VO.wav"]);
+    expect(activeCtx.truncatedClips).toBe(false);
+    expect(activeCtx.selectedClipEffects).toHaveLength(1);
+    expect(activeCtx.selectedClipEffects[0]?.clipName).toBe("ClipA.mp4");
+    expect(activeCtx.truncatedEffects).toBe(true);
+
+    // includeClipEffects: false skips selectedClipEffects inspection
+    const noFxRaw = JSON.parse(
+      activeEnv.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.GET_EDIT_CONTEXT,
+          params: { windowSec: 2, maxSelectedInspect: 5, includeClipEffects: false },
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+    expect(noFxRaw.ok).toBe(true);
+    const noFxCtx = PremiereGetEditContextResultSchema.parse(noFxRaw.data);
+    expect(noFxCtx.selectedClipEffects).toEqual([]);
+    expect(noFxCtx.truncatedEffects).toBe(false);
+
+    // 3. Nearby clip cap at 100 clips sets truncatedClips = true
+    const manyVideoClips = Array.from({ length: 105 }, (_, idx) => ({
+      name: `Extra_${idx}.mp4`,
+      nodeId: `item-extra-${idx}`,
+      mediaPath: `C:\\media\\Extra_${idx}.mp4`,
+      startSec: 2,
+      endSec: 3,
+      selected: false,
+    }));
+    const capEnv = createMockPremiereVm(bundle, { extraVideoClips: manyVideoClips });
+    const capRaw = JSON.parse(
+      capEnv.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.GET_EDIT_CONTEXT,
+          params: { windowSec: 5, includeClipEffects: false },
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+    expect(capRaw.ok).toBe(true);
+    const capCtx = PremiereGetEditContextResultSchema.parse(capRaw.data);
+    expect(capCtx.nearbyClips).toHaveLength(100);
+    expect(capCtx.truncatedClips).toBe(true);
+  });
 });
 
 describe("PremiereCepHostAdapter", () => {
@@ -2102,6 +2481,7 @@ describe("PremiereCepHostAdapter", () => {
     ).toBe("destructive");
     expect(resolvePremiereMethodTier(PREMIERE_METHODS.LIST_INSTALLED_ASSETS)).toBe("read");
     expect(resolvePremiereMethodTier(PREMIERE_METHODS.GET_LIVE_CONTEXT)).toBe("read");
+    expect(resolvePremiereMethodTier(PREMIERE_METHODS.GET_EDIT_CONTEXT)).toBe("read");
     expect(resolvePremiereMethodTier(PREMIERE_METHODS.INSPECT_CLIP_EFFECTS)).toBe("read");
     expect(resolvePremiereMethodTier(PREMIERE_METHODS.PLACE_MOGRT)).toBe("mutate");
 

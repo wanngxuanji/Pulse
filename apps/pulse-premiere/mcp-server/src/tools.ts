@@ -23,6 +23,8 @@ import {
   PremiereEditClipsResultSchema,
   PremiereExportSequenceParamsSchema,
   PremiereExportSequenceResultSchema,
+  PremiereGetEditContextParamsSchema,
+  PremiereGetEditContextResultSchema,
   PremiereGetLiveContextParamsSchema,
   PremiereGetLiveContextResultSchema,
   PremiereGetProjectStateParamsSchema,
@@ -49,6 +51,7 @@ import {
   PremiereRazorTimelineResultSchema,
   PremiereSetClipMotionParamsSchema,
   PremiereSetClipMotionResultSchema,
+  PULSE_EVENTS,
   PulseError,
   SceneAnalysisSchema,
   SfxLicenseSchema,
@@ -61,6 +64,7 @@ import {
   type PermissionTier,
   type PremiereInspectClipEffectsResult,
   type PremiereMethod,
+  type RpcNotification,
   type SceneAnalysis,
   type SfxItem,
   type SfxLicense,
@@ -72,12 +76,15 @@ import {
 import { extractPremiereProjectStyle, extractReferenceBreakdown } from "@pulse/skill-manager";
 import { z } from "zod";
 
+export const PREMIERE_LIVE_CONTEXT_RESOURCE_URI = "pulse://premiere/live-context";
+
 export interface PremiereRpcInvoker {
   invoke<TParams, TResult>(
     method: string,
     params: TParams,
     opts: { tier: PermissionTier; timeoutMs?: number },
   ): Promise<TResult>;
+  onNotification?(listener: (notification: RpcNotification) => void): () => void;
 }
 
 export interface PremiereMediaServices {
@@ -271,6 +278,7 @@ export function resolvePremiereToolTier(method: PremiereMethod, params?: unknown
     case PREMIERE_METHODS.LIST_INSTALLED_ASSETS:
     case PREMIERE_METHODS.INSPECT_CLIP_EFFECTS:
     case PREMIERE_METHODS.GET_LIVE_CONTEXT:
+    case PREMIERE_METHODS.GET_EDIT_CONTEXT:
       return "read";
     case PREMIERE_METHODS.MANAGE_MARKERS:
       return action === "list" ? "read" : "mutate";
@@ -382,14 +390,58 @@ function unwrapEffectsSchema(schema: z.ZodTypeAny): z.ZodTypeAny {
   return current;
 }
 
+interface ToolProgressExtra {
+  _meta?: {
+    progressToken?: string | number;
+  };
+  sendNotification?: (notification: {
+    method: "notifications/progress";
+    params: {
+      progressToken: string | number;
+      progress: number;
+      total?: number;
+      message?: string;
+    };
+  }) => Promise<void>;
+}
+
+async function emitProgressNotification(
+  extra: ToolProgressExtra | undefined,
+  progress: number,
+  total: number,
+  message: string,
+): Promise<void> {
+  const progressToken = extra?._meta?.progressToken;
+  if (progressToken === undefined || typeof extra?.sendNotification !== "function") {
+    return;
+  }
+  try {
+    await extra.sendNotification({
+      method: "notifications/progress",
+      params: {
+        progressToken,
+        progress,
+        total,
+        message,
+      },
+    });
+  } catch {
+    // Ignore progress delivery errors so clients that ignore progress never break tool calls.
+  }
+}
+
 interface PremiereJsonToolSpec<TResult> {
   name: string;
   description: string;
   method: PremiereMethod;
   annotations: typeof READ_ANNOTATIONS | typeof MUTATE_ANNOTATIONS | typeof DESTRUCTIVE_ANNOTATIONS;
   inputSchema: z.ZodTypeAny;
-  advertisedSchema?: z.ZodTypeAny;
+  advertisedSchema?: z.ZodTypeAny | z.ZodRawShape;
   resultSchema: z.ZodType<TResult, z.ZodTypeDef, unknown>;
+  progressMessages?: {
+    start: string;
+    complete: string;
+  };
 }
 
 function registerPremiereJsonTool<TResult>(
@@ -402,10 +454,10 @@ function registerPremiereJsonTool<TResult>(
     spec.name,
     {
       description: spec.description,
-      inputSchema: advertisedSchema,
+      inputSchema: advertisedSchema as z.ZodTypeAny,
       annotations: spec.annotations,
     },
-    async (args: unknown) => {
+    async (args: unknown, extra: unknown) => {
       try {
         const parsedParams = spec.inputSchema.safeParse(args ?? {});
         if (!parsedParams.success) {
@@ -414,12 +466,19 @@ function registerPremiereJsonTool<TResult>(
             parsedParams.error.issues.map((i) => i.message).join("; ") || "Invalid tool arguments",
           );
         }
+        const progressExtra = extra as ToolProgressExtra | undefined;
+        if (spec.progressMessages) {
+          await emitProgressNotification(progressExtra, 0, 100, spec.progressMessages.start);
+        }
         const tier = resolvePremiereToolTier(spec.method, parsedParams.data);
         const raw = await invoker.invoke<unknown, unknown>(spec.method, parsedParams.data, {
           tier,
           timeoutMs: timeoutMsForTier(tier),
         });
         const validated = validateResult(spec.method, spec.resultSchema, raw);
+        if (spec.progressMessages) {
+          await emitProgressNotification(progressExtra, 100, 100, spec.progressMessages.complete);
+        }
         return {
           content: [{ type: "text", text: JSON.stringify(validated, null, 2) }],
         };
@@ -431,14 +490,67 @@ function registerPremiereJsonTool<TResult>(
 }
 
 /**
- * Registers all 31 Premiere Pro MCP tools (23 Premiere Pro bridge tools + 8 local media/SFX tools).
+ * Registers Premiere Pro MCP resources (live context) and forwards CEP push notifications
+ * into MCP `notifications/resources/updated` events.
+ */
+export function registerPremiereResources(server: McpServer, invoker: PremiereRpcInvoker): void {
+  server.registerResource(
+    "premiere_live_context",
+    PREMIERE_LIVE_CONTEXT_RESOURCE_URI,
+    {
+      title: "Premiere Pro Live Context",
+      description:
+        "Live Adobe Premiere Pro active sequence, playhead timecode, and currently selected video/audio clips.",
+      mimeType: "application/json",
+    },
+    async () => {
+      const raw = await invoker.invoke(
+        PREMIERE_METHODS.GET_LIVE_CONTEXT,
+        { includeEffects: true },
+        { tier: "read", timeoutMs: READ_TIMEOUT_MS },
+      );
+      const validated = validateResult(
+        PREMIERE_METHODS.GET_LIVE_CONTEXT,
+        PremiereGetLiveContextResultSchema,
+        raw,
+      );
+      return {
+        contents: [
+          {
+            uri: PREMIERE_LIVE_CONTEXT_RESOURCE_URI,
+            mimeType: "application/json",
+            text: JSON.stringify(validated, null, 2),
+          },
+        ],
+      };
+    },
+  );
+
+  if (typeof invoker.onNotification === "function") {
+    const unsubscribe = invoker.onNotification((notification) => {
+      if (notification.method === PULSE_EVENTS.LIVE_CONTEXT_UPDATED && server.isConnected()) {
+        void server.server
+          .sendResourceUpdated({ uri: PREMIERE_LIVE_CONTEXT_RESOURCE_URI })
+          .catch(() => undefined);
+      }
+    });
+    const previousOnClose = server.server.onclose;
+    server.server.onclose = () => {
+      unsubscribe();
+      previousOnClose?.();
+    };
+  }
+}
+
+/**
+ * Registers all 32 Premiere Pro MCP tools (24 Premiere Pro bridge tools + 8 local media/SFX tools).
  */
 export function registerPremiereTools(
   server: McpServer,
   invoker: PremiereRpcInvoker,
   mediaServices: PremiereMediaServices,
 ): void {
-  // ── 23 Premiere Pro Bridge Tools ────────────────────────────────────────────
+  // ── 24 Premiere Pro Bridge Tools ────────────────────────────────────────────
 
   registerPremiereJsonTool(server, invoker, {
     name: "premiere_health_check",
@@ -646,7 +758,7 @@ export function registerPremiereTools(
       inputSchema: unwrapEffectsSchema(PremiereCaptureClipParamsSchema),
       annotations: READ_ANNOTATIONS,
     },
-    async (args: unknown) => {
+    async (args: unknown, extra: unknown) => {
       try {
         const parsedParams = PremiereCaptureClipParamsSchema.safeParse(args ?? {});
         if (!parsedParams.success) {
@@ -655,6 +767,13 @@ export function registerPremiereTools(
             parsedParams.error.issues.map((i) => i.message).join("; ") || "Invalid tool arguments",
           );
         }
+        const progressExtra = extra as ToolProgressExtra | undefined;
+        await emitProgressNotification(
+          progressExtra,
+          0,
+          100,
+          "Starting Premiere Pro clip preview capture...",
+        );
         const raw = await invoker.invoke(PREMIERE_METHODS.CAPTURE_CLIP, parsedParams.data, {
           tier: "read",
           timeoutMs: CAPTURE_CLIP_TIMEOUT_MS,
@@ -663,6 +782,12 @@ export function registerPremiereTools(
           PREMIERE_METHODS.CAPTURE_CLIP,
           PremiereCaptureClipResultSchema,
           raw,
+        );
+        await emitProgressNotification(
+          progressExtra,
+          100,
+          100,
+          "Premiere Pro clip preview capture complete.",
         );
 
         const metadata: Record<string, unknown> = {
@@ -744,6 +869,17 @@ export function registerPremiereTools(
   });
 
   registerPremiereJsonTool(server, invoker, {
+    name: "premiere_get_edit_context",
+    description:
+      "Compound read-only edit context around the Premiere Pro playhead in a single round-trip: live context, nearby clips within [playhead - windowSec, playhead + windowSec], and detailed clip effect properties for selected clips.",
+    method: PREMIERE_METHODS.GET_EDIT_CONTEXT,
+    annotations: READ_ANNOTATIONS,
+    inputSchema: PremiereGetEditContextParamsSchema,
+    advertisedSchema: PremiereGetEditContextParamsSchema.shape,
+    resultSchema: PremiereGetEditContextResultSchema,
+  });
+
+  registerPremiereJsonTool(server, invoker, {
     name: "premiere_inspect_clip_effects",
     description:
       "Inspect all applied components/effects and readable parameter values on a target clip in a Premiere Pro sequence.",
@@ -766,11 +902,15 @@ export function registerPremiereTools(
   registerPremiereJsonTool(server, invoker, {
     name: "premiere_batch_execute",
     description:
-      "Execute up to 50 ordered Premiere Pro timeline/effect steps in one ExtendScript round-trip with optional autoCheckpoint and stopOnError receipts (elevates to destructive tier if any step is destructive).",
+      "Execute up to 50 ordered Premiere Pro timeline/effect steps in one ExtendScript round-trip with step-output chaining ($steps[0].field, $steps.<id>.field, $<id>.field), optional autoCheckpoint, and stopOnError receipts (elevates to destructive tier if any step is destructive).",
     method: PREMIERE_METHODS.BATCH_EXECUTE,
     annotations: DESTRUCTIVE_ANNOTATIONS,
     inputSchema: PremiereBatchExecuteParamsSchema,
     resultSchema: PremiereBatchExecuteResultSchema,
+    progressMessages: {
+      start: "Executing Premiere Pro batch...",
+      complete: "Premiere Pro batch execution complete.",
+    },
   });
 
   server.registerTool(

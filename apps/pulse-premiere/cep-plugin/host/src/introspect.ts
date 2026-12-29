@@ -1,4 +1,5 @@
 /* eslint-disable no-var */
+import { handleInspectClipEffects } from "./effects";
 import {
   makeHostError,
   parseTimebaseTicks,
@@ -672,5 +673,154 @@ export function handleGetLiveContext(params: Record<string, unknown>): Record<st
     selectedVideoClips: collectSelectedClips(seq.videoTracks, "video", includeEffects),
     selectedAudioClips: collectSelectedClips(seq.audioTracks, "audio", includeEffects),
     undoStackIndex: readUndoStackIndex(),
+  };
+}
+
+var MAX_EDIT_CONTEXT_NEARBY_CLIPS = 100;
+
+function collectNearbyClips(
+  tracks: PremiereTrackCollection | null | undefined,
+  mediaType: string,
+  windowStartSec: number,
+  windowEndSec: number,
+  includeEffects: boolean,
+  out: Array<Record<string, unknown>>,
+): boolean {
+  if (!tracks || typeof tracks.numTracks !== "number") {
+    return false;
+  }
+  for (var t = 0; t < tracks.numTracks; t += 1) {
+    var track = tracks[t];
+    if (!track || !track.clips || typeof track.clips.numItems !== "number") {
+      continue;
+    }
+    for (var c = 0; c < track.clips.numItems; c += 1) {
+      var clip = track.clips[c];
+      if (!clip) {
+        continue;
+      }
+      var clipStartSec = readTimeSeconds(clip.start);
+      var clipEndSec = readTimeSeconds(clip.end);
+      if (clipEndSec >= windowStartSec && clipStartSec <= windowEndSec) {
+        if (out.length >= MAX_EDIT_CONTEXT_NEARBY_CLIPS) {
+          return true;
+        }
+        out.push(summarizeSelectedClip(clip, mediaType, t, c, includeEffects));
+      }
+    }
+  }
+  return false;
+}
+
+export function handleGetEditContext(params: Record<string, unknown>): Record<string, unknown> {
+  var includeClipEffects = params.includeClipEffects !== false;
+  var windowSec =
+    typeof params.windowSec === "number" && isFinite(params.windowSec) && params.windowSec > 0
+      ? params.windowSec
+      : 10;
+  var maxSelectedInspect =
+    typeof params.maxSelectedInspect === "number" &&
+    isFinite(params.maxSelectedInspect) &&
+    params.maxSelectedInspect >= 0
+      ? Math.floor(params.maxSelectedInspect)
+      : 5;
+
+  var liveParams: Record<string, unknown> = {
+    includeEffects: includeClipEffects,
+  };
+  if (typeof params.sequenceId === "string" && params.sequenceId.length > 0) {
+    liveParams.sequenceId = params.sequenceId;
+  }
+
+  var liveContext = handleGetLiveContext(liveParams);
+  if (!liveContext.hasActiveSequence) {
+    return {
+      liveContext: liveContext,
+      windowStartSec: null,
+      windowEndSec: null,
+      nearbyClips: [],
+      selectedClipEffects: [],
+      truncatedClips: false,
+      truncatedEffects: false,
+    };
+  }
+
+  var seq = resolveSequence(params.sequenceId);
+  var playheadSec =
+    typeof liveContext.playheadSec === "number" && isFinite(liveContext.playheadSec)
+      ? liveContext.playheadSec
+      : 0;
+  var windowStartSec = Math.max(0, playheadSec - windowSec);
+  var windowEndSec = playheadSec + windowSec;
+
+  var nearbyClips: Array<Record<string, unknown>> = [];
+  var truncatedClips = collectNearbyClips(
+    seq.videoTracks,
+    "video",
+    windowStartSec,
+    windowEndSec,
+    includeClipEffects,
+    nearbyClips,
+  );
+  if (!truncatedClips) {
+    truncatedClips = collectNearbyClips(
+      seq.audioTracks,
+      "audio",
+      windowStartSec,
+      windowEndSec,
+      includeClipEffects,
+      nearbyClips,
+    );
+  }
+
+  var allSelected: Array<Record<string, unknown>> = [];
+  var selVideo = isArray(liveContext.selectedVideoClips) ? liveContext.selectedVideoClips : [];
+  for (var v = 0; v < selVideo.length; v += 1) {
+    if (selVideo[v] && typeof selVideo[v] === "object") {
+      allSelected.push(selVideo[v] as Record<string, unknown>);
+    }
+  }
+  var selAudio = isArray(liveContext.selectedAudioClips) ? liveContext.selectedAudioClips : [];
+  for (var a = 0; a < selAudio.length; a += 1) {
+    if (selAudio[a] && typeof selAudio[a] === "object") {
+      allSelected.push(selAudio[a] as Record<string, unknown>);
+    }
+  }
+
+  var selectedClipEffects: Array<Record<string, unknown>> = [];
+  var truncatedEffects = false;
+  var resolvedSeqId = String(seq.sequenceID || "");
+
+  if (includeClipEffects && maxSelectedInspect > 0) {
+    if (allSelected.length > maxSelectedInspect) {
+      truncatedEffects = true;
+    }
+    var inspectCount =
+      allSelected.length < maxSelectedInspect ? allSelected.length : maxSelectedInspect;
+    for (var s = 0; s < inspectCount; s += 1) {
+      var sel = allSelected[s]!;
+      var inspectParams: Record<string, unknown> = {
+        target: {
+          mediaType: sel.mediaType === "audio" ? "audio" : "video",
+          trackIndex: typeof sel.trackIndex === "number" ? sel.trackIndex : 0,
+          clipIndex: typeof sel.clipIndex === "number" ? sel.clipIndex : 0,
+        },
+        includePropertyValues: true,
+      };
+      if (resolvedSeqId.length > 0) {
+        inspectParams.sequenceId = resolvedSeqId;
+      }
+      selectedClipEffects.push(handleInspectClipEffects(inspectParams));
+    }
+  }
+
+  return {
+    liveContext: liveContext,
+    windowStartSec: windowStartSec,
+    windowEndSec: windowEndSec,
+    nearbyClips: nearbyClips,
+    selectedClipEffects: selectedClipEffects,
+    truncatedClips: truncatedClips,
+    truncatedEffects: truncatedEffects,
   };
 }
