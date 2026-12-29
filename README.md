@@ -1,115 +1,138 @@
 <p align="center">
-  <img src="docs/brand/pulse-mark-trimmed.png" alt="Pulse Logo" width="120" />
+  <img src="docs/brand/pulse-mark-trimmed.png" alt="Pulse logo" width="112" />
 </p>
 
-# Pulse
+<h1 align="center">Pulse</h1>
 
-**Pulse** is a local-first AI MCP plugin suite for **Adobe Premiere Pro 2025** and **Adobe After Effects 2025** on **Windows 11** and **macOS**.
+<p align="center">
+  Local MCP servers and Adobe CEP 12 panels for Premiere Pro 2025 and After Effects 2025 on Windows 11 and macOS.
+</p>
 
-It connects local AI coding agents (Claude Code, Antigravity, Codex) to live Adobe hosts with visual frame, contact-sheet, and short-clip video inspection, live panel context streaming, real installed effect/plugin/MOGRT/LUT introspection, authenticated loopback communication (Windows DPAPI & macOS Keychain), out-of-process media intelligence, deterministic project/reference learning, and an unslopped dark-graphite in-app action log.
+Pulse connects local AI coding agents (Claude Code, Antigravity, Codex) to running instances of Adobe Premiere Pro and Adobe After Effects over an encrypted loopback WebSocket. Each Adobe app runs its own CEP 12 panel and pairs with a dedicated `stdio` MCP server:
 
----
+- `pulse-premiere` on `127.0.0.1:19421` exposes 31 MCP tools (23 Premiere Pro tools and 8 local FFmpeg/SFX tools).
+- `pulse-ae` on `127.0.0.1:19422` exposes 20 MCP tools for After Effects compositions, layers, text animators, masks, effects, and rendering.
 
-## Current Status — v1.0.0 Ready
+![Pulse CEP panels showing Premiere Pro Activity Log with Live Context Bar, After Effects Plugin Catalog, and Security pairing controls](docs/assets/pulse-panel-v1.png)
 
-- **M0 (Foundation, Protocol & Security):** Completed & merged to `main`
-- **M1 (Shared Panel UI & `pulse-ae`):** Completed & merged to `main`
-- **M2 (Media/SFX Engine & `pulse-premiere`):** Completed & merged to `main`
-- **M3 (Realtime Co-Editor, Pro Motion, CLI Installer & Skills):** Completed & merged to `main`
-- **M4 (Video Vision, Live Panel Context, macOS Support, Security Audit & v1.0.0 Release Readiness):** Completed & verified across all **10 workspace packages** (**31 Premiere MCP tools** = 23 Premiere + 8 Media/SFX, **20 After Effects MCP tools**, `LiveContextBar` + non-blocking live context polling, `premiere_capture_clip` & `ae_capture_clip` video vision with filmstrip fallback, silent `_Pulse_Backups` checkpoint pruning, macOS Keychain & CEP parity, 6-boundary threat-model audit suite, `windows-latest` / `ubuntu-latest` / `macos-latest` CI matrix, Changesets, and v1.0.0 release guide)
+## How it works
 
----
+1. The CEP 12 panel runs inside Premiere Pro or After Effects and starts a WebSocket server bound strictly to `127.0.0.1`.
+2. Pairing happens once per agent client using a 5-minute key (`pulse-pair-v1.*`) and a 6-digit PIN generated inside the Adobe panel.
+3. Paired credentials stay in OS storage: Windows DPAPI (`WindowsDpapiSecretStore`) on Windows 11, or macOS Keychain (`MacOsKeychainSecretStore`) on macOS.
+4. Every RPC frame is encrypted with AES-256-GCM, authenticated with HMAC-SHA256, and checked against a `+/-30s` timestamp and nonce replay window. Browser WebSocket upgrades carrying an `Origin` header are rejected with HTTP 403.
+5. In-app controls let you inspect live sequence or composition state (active target, timecode, selected clips or layers), review every tool call in the Activity Log, keep Confirm Mode on for mutations, and block destructive actions by default.
 
-## Architecture & Workspace Packages (10)
+## Visual inspection from Adobe hosts
 
-Pulse is organized as a strict TypeScript monorepo (`pnpm` + Turborepo, zero `node-gyp` native addons) across four layers:
+Both MCP servers return rendered frames directly to the agent as PNG images so edits can be verified against the actual timeline output.
 
-1. **Protocol & Security**
-   - `@pulse/protocol` (`packages/protocol`) — Typed JSON-RPC 2.0 contracts, error codes, action-log schemas, Premiere/AE/Media/Skills/LiveContext/CaptureClip schemas, and pluggable `HostAdapter` interface.
-   - `@pulse/security` (`packages/security`) — One-time encrypted pairing bundles (`pulse-pair-v1.*`), app-layer AES-256-GCM + HMAC-SHA256 loopback WebSocket transport (`127.0.0.1`), `Origin`-header CSWSH rejection, `±30s` timestamp/nonce replay protection, Confirm Mode & destructive-tier gate, Windows DPAPI (`WindowsDpapiSecretStore`), macOS Keychain (`MacOsKeychainSecretStore`), and the 6-boundary threat-model audit suite.
-2. **Media & Skill Services**
-   - `@pulse/media-engine` (`packages/media-engine`) — Out-of-process FFmpeg/FFprobe probing (`-protocol_whitelist file,pipe`), silence/beat/scene/loudness/black-frame analysis, optional `faster-whisper` transcription, pure-JS PNG alpha compositing, and license-aware local/CC0/Freesound SFX search.
-   - `@pulse/skill-manager` (`packages/skill-manager`) — Project-scoped Agent Skills catalog/installer (**69** MIT/Apache-2.0 skills in `.agents/skills/` including **4** MIT-licensed `pulse-*` skills, refusing `docs/reference-skills/` and blocking symlink escapes) plus deterministic `extractPremiereProjectStyle`, `extractAeProjectStyle`, and `extractReferenceBreakdown` extractors (zero external LLM API keys).
-3. **Adobe CEP 12 Panels & MCP Servers**
-   - `@pulse/panel-ui` (`packages/panel-ui`) — Shared React 19 dark-graphite CEP panel UI with `LiveContextBar` (sequence/comp name, `tabular-nums` timecode, selection summary, `Refresh` + `Snapshot`/`Undo` quick actions), Live Action Log, Pairing Wizard, Effect Catalog, and Confirm Mode approval controls.
-   - `@pulse/premiere-cep-plugin` (`apps/pulse-premiere/cep-plugin`) — Premiere Pro 2025 CEP 12 panel & ES3 ExtendScript host adapter (in-place active-sequence editing with silent `_Pulse_Backups` pruning, live context polling, QE effects/transitions + `.mogrt`/LUT/`.prfpset` scanner, clip effect inspection, MOGRT placement, atomic batch execution, linear dB audio scaling, frame capture, and `premiere_capture_clip` MP4 + filmstrip fallback).
-   - `@pulse/premiere-mcp` (`apps/pulse-premiere/mcp-server`) — Dedicated `stdio` MCP server exposing **31 tools** (**23** Premiere Pro bridge tools + **8** local Media/SFX Engine tools).
-   - `@pulse/ae-cep-plugin` (`apps/pulse-ae/cep-plugin`) — After Effects 2025 CEP 12 panel & ES3 ExtendScript host adapter (live context polling, pro motion primitives, kinetic text animators, masks/mattes, spring/bounce easing, `.ffx` presets & effect rollback, atomic batch execution with `reviewMotion`, multi-frame contact sheets, and `ae_capture_clip` via `aerender` with software fallback + PNG filmstrip fallback).
-   - `@pulse/ae-mcp` (`apps/pulse-ae/mcp-server`) — Dedicated `stdio` MCP server exposing **20 tools** for After Effects 2025.
-4. **CLI & Tooling**
-   - `@pulse/cli` (`tools/installer`) — Cross-platform (Windows 11 & macOS) `pulse setup`, `pulse pair`, `pulse doctor`, and `pulse skills list|install` with project-scoped defaults, symlink containment guards, CSXS debug-mode setup, and atomic `.bak` MCP config merging for Claude Code, Antigravity, and Codex.
+- Single frames and multi-frame contact sheets via `premiere_capture_frame` and `ae_capture_frame`.
+- Short MP4 clip exports with stitched filmstrip fallbacks via `premiere_capture_clip` and `ae_capture_clip` (using `aerender` with software fallback on GPU OOM).
 
----
+![Four-frame contact sheet rendered out of Adobe After Effects 2025 via ae_capture_frame](docs/assets/ae-glitch-contact-sheet.png)
 
-## CLI Quick Start
+_Contact sheet rendered from After Effects 2025 through `ae_capture_frame` across glitch-in, hold, glitch-out, and clean-off frames._
 
-After building the workspace (`pnpm install && pnpm build`), run the Pulse CLI (`node tools/installer/dist/cli.js <cmd>` or `pnpm --filter @pulse/cli exec node dist/cli.js <cmd>`):
+## Requirements
+
+| Dependency                                        | Windows 11                                  | macOS                                       |
+| :------------------------------------------------ | :------------------------------------------ | :------------------------------------------ |
+| Node.js                                           | `>= 20.0.0` (tested on 22 and 24)           | `>= 20.0.0` (tested on 22 and 24)           |
+| pnpm                                              | `11.21.0`                                   | `11.21.0`                                   |
+| Adobe host                                        | Premiere Pro 2025 and/or After Effects 2025 | Premiere Pro 2025 and/or After Effects 2025 |
+| FFmpeg and FFprobe (optional, for media tools)    | `winget install Gyan.FFmpeg`                | `brew install ffmpeg`                       |
+| faster-whisper (optional, for `media_transcribe`) | `pip install faster-whisper`                | `pip install faster-whisper`                |
+
+Core packages use pure JavaScript and TypeScript with no `node-gyp` native addons.
+
+## Quick start
+
+### 1. Build the workspace
 
 ```bash
-# Preview CEP deployment, MCP config merges, and project-local skill installation
-node tools/installer/dist/cli.js setup --dry-run
-
-# Default project-scoped setup (Windows 11 & macOS CEP deploy, CSXS debug flags, project MCP configs, skills)
-node tools/installer/dist/cli.js setup --client-id claude-code
-
-# Opt-in user-global MCP registration across Antigravity, Claude Code, and Codex
-node tools/installer/dist/cli.js setup --scope user --clients antigravity,claude,codex --client-id claude-code
-
-# Pair an agent client using the key + 6-digit PIN generated in the Pulse Adobe panel
-node tools/installer/dist/cli.js pair --key "pulse-pair-v1.<redacted-bundle>" --pin "<6-digit-pin>" --verify
-
-# Run read-only environment & integration diagnostics (machine-readable JSON)
-node tools/installer/dist/cli.js doctor --json
-
-# List or install Pulse skills into project scope (or pass --scope user explicitly)
-node tools/installer/dist/cli.js skills list
-node tools/installer/dist/cli.js skills install --targets claude,antigravity,codex
+pnpm install
+pnpm build
 ```
 
-See the [v1.0.0 Release & Security Audit Guide](docs/guides/v1-release-and-security-audit.md) and [M3 CLI, Co-Editor, Pro Motion & Learning Guide](docs/guides/m3-cli-and-coeditor-guide.md) for Windows 11 + macOS onboarding, full flag tables, and end-to-end workflows.
+### 2. Deploy CEP extensions and register MCP servers
 
----
-
-## Key Documentation
-
-- [v1.0.0 Release & Security Audit Guide](docs/guides/v1-release-and-security-audit.md)
-- [Security Policy & Threat Model](SECURITY.md)
-- [M3 CLI, Co-Editor, Pro Motion & Learning Guide](docs/guides/m3-cli-and-coeditor-guide.md)
-- [Premiere Pro 2025 Windows 11 Smoke Checklist](docs/guides/premiere-2025-smoke-checklist.md)
-- [After Effects 2025 Windows 11 Smoke Checklist](docs/guides/ae-2025-smoke-checklist.md)
-- [Architecture & Product Design Spec](docs/superpowers/specs/2026-12-27-pulse-architecture-design.md)
-- [Master Development Roadmap](docs/superpowers/plans/2026-12-27-pulse-master-roadmap.md)
-- [Local Video Editing & Motion Skills Catalog](docs/skills-catalog.md)
-- [Contributing Guide](CONTRIBUTING.md) · [Code of Conduct](CODE_OF_CONDUCT.md)
-
----
-
-## Development Setup
-
-### Prerequisites
-
-- **Node.js** `>=20.0.0` (CI runs Node 22; baseline tested on Node 24)
-- **pnpm** `11.21.0` (`corepack enable` or standalone pnpm)
-- Zero native C++ (`node-gyp`) dependencies required in core packages
-
-### Commands
+Preview changes without writing files:
 
 ```bash
-# Install workspace dependencies
-pnpm install
+node tools/installer/dist/cli.js setup --dry-run
+```
 
-# Build all 10 workspace packages
+Write project-scoped MCP configs (default; does not touch user-global files):
+
+```bash
+node tools/installer/dist/cli.js setup --client-id claude-code
+```
+
+Register globally for Antigravity, Claude Code, and Codex when you want Pulse available across all workspaces:
+
+```bash
+node tools/installer/dist/cli.js setup --scope user --clients antigravity,claude,codex --client-id antigravity
+```
+
+Pass `--skip-skills` if you do not want skills copied into the selected scope. Existing MCP configs are backed up to `.bak` before merging.
+
+### 3. Pair with Premiere Pro or After Effects
+
+1. Restart Premiere Pro 2025 or After Effects 2025 after `setup` enables CSXS debug mode.
+2. Open `Window > Extensions > Pulse — Premiere Pro` or `Window > Extensions > Pulse — After Effects`.
+3. Open the Security tab, enter the same client ID passed to `setup`, and click Start Pairing.
+4. Redeem the pairing bundle and verify the loopback connection:
+
+```bash
+node tools/installer/dist/cli.js pair --key "pulse-pair-v1.<bundle>" --pin "<6-digit-pin>" --verify
+```
+
+### 4. Check installation status
+
+```bash
+node tools/installer/dist/cli.js doctor --json
+```
+
+`doctor` is read-only. It checks Node.js, Adobe installs, deployed CEP folders, CSXS debug flags, `ffmpeg`/`ffprobe`, paired client IDs (without reading secret bytes), live loopback discovery files, and MCP config entries.
+
+## Workspace layout
+
+| Package                      | Path                             | Purpose                                                                                                                                   |
+| :--------------------------- | :------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------- |
+| `@pulse/protocol`            | `packages/protocol`              | JSON-RPC 2.0 schemas, error codes, host capability types, and `HostAdapter` interface                                                     |
+| `@pulse/security`            | `packages/security`              | Pairing bundles, AES-256-GCM + HMAC WebSocket transport, replay guard, approval gate, DPAPI and Keychain stores                           |
+| `@pulse/media-engine`        | `packages/media-engine`          | FFmpeg/FFprobe runner (`-protocol_whitelist file,pipe`), silence/beat/scene/loudness analysis, PNG compositing, SFX search                |
+| `@pulse/skill-manager`       | `packages/skill-manager`         | Project-scoped skill catalog (`.agents/skills/`, 69 skills including 4 `pulse-*` skills) and deterministic project/video style extractors |
+| `@pulse/panel-ui`            | `packages/panel-ui`              | React 19 CEP panel UI (`LiveContextBar`, Activity Log, Plugin Catalog, Security and Confirm Mode controls)                                |
+| `@pulse/premiere-cep-plugin` | `apps/pulse-premiere/cep-plugin` | Premiere Pro CEP 12 bundle, ES3 ExtendScript host, `.mogrt`/LUT/QE effect scanner, `_Pulse_Backups` pruning, clip capture                 |
+| `@pulse/premiere-mcp`        | `apps/pulse-premiere/mcp-server` | `stdio` MCP server exposing 31 tools (23 Premiere Pro + 8 Media/SFX)                                                                      |
+| `@pulse/ae-cep-plugin`       | `apps/pulse-ae/cep-plugin`       | After Effects CEP 12 bundle, ES3 ExtendScript host, text animators, masks/mattes, batch execution, `aerender` clip capture                |
+| `@pulse/ae-mcp`              | `apps/pulse-ae/mcp-server`       | `stdio` MCP server exposing 20 After Effects tools                                                                                        |
+| `@pulse/cli`                 | `tools/installer`                | Cross-platform CLI (`setup`, `pair`, `doctor`, `skills list`, `skills install`)                                                           |
+
+## Development commands
+
+```bash
 pnpm build
-
-# Run strict TypeScript typechecking
 pnpm typecheck
-
-# Run ESLint across the workspace
 pnpm lint
-
-# Check formatting with Prettier
 pnpm format:check
-
-# Run unit, contract, and threat-model audit tests across all 10 packages
 pnpm test
 ```
+
+## Documentation
+
+- [Release and Security Audit Guide](docs/guides/v1-release-and-security-audit.md)
+- [Security Policy and Threat Model](SECURITY.md)
+- [CLI, Co-Editor, Motion, and Learning Guide](docs/guides/m3-cli-and-coeditor-guide.md)
+- [Premiere Pro 2025 Smoke Checklist](docs/guides/premiere-2025-smoke-checklist.md)
+- [After Effects 2025 Smoke Checklist](docs/guides/ae-2025-smoke-checklist.md)
+- [Architecture Design Spec](docs/superpowers/specs/2026-12-27-pulse-architecture-design.md)
+- [Skills Catalog](docs/skills-catalog.md)
+- [Contributing](CONTRIBUTING.md)
+- [Code of Conduct](CODE_OF_CONDUCT.md)
+
+## License
+
+MIT. See [LICENSE](LICENSE).

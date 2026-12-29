@@ -30,7 +30,7 @@ import {
 } from "./commands/skills.js";
 import { resolvePulsePaths } from "./paths.js";
 
-export const PULSE_CLI_VERSION = "0.1.0";
+export const PULSE_CLI_VERSION = "1.0.0";
 
 export type ParsedCliCommand =
   | { kind: "help" }

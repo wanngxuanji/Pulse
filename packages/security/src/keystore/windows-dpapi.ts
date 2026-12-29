@@ -7,7 +7,7 @@ import { ClientIdSchema, PulseAppIdSchema, PulseError, type PulseAppId } from "@
 import type { SecretStore } from "./types.js";
 
 const DPAPI_EXTENSION = ".dpapi";
-const DEFAULT_DPAPI_TIMEOUT_MS = 10_000;
+const DEFAULT_DPAPI_TIMEOUT_MS = 25_000;
 
 function getPowerShellPath(): string {
   return path.join(

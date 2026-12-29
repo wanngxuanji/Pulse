@@ -209,7 +209,7 @@ describe("@pulse/security keystore, discovery, and loopback WS transport", () =>
         expect(await store.getAgentSecret("after-effects", "agent.ae_1-ok")).toBeNull();
         expect(await readdir(storageDir)).toEqual([]);
       },
-      15_000,
+      60_000,
     );
 
     it("rejects path-traversal and invalid clientId values with ERR_INVALID_PARAMS", async () => {

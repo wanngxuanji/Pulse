@@ -88,7 +88,7 @@ export interface CreateAeMcpServerOptions {
 export function createAeMcpServer(opts: CreateAeMcpServerOptions): McpServer {
   const server = new McpServer({
     name: opts.name ?? "pulse-ae-mcp",
-    version: opts.version ?? "0.1.0",
+    version: opts.version ?? "1.0.0",
   });
   registerAeTools(server, opts.invoker);
   return server;
