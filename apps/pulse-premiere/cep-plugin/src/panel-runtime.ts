@@ -28,6 +28,45 @@ import { resolvePremiereMethodTier } from "./premiere-host-adapter.js";
 const APP_ID = "premiere" as const;
 const DEFAULT_MAX_ACTION_LOGS = 500;
 const DEFAULT_LIVE_CONTEXT_POLL_MS = 1_500;
+const DEFAULT_LIVE_CONTEXT_IDLE_MAX_POLL_MS = 5_000;
+
+export interface VisibilitySource {
+  getVisibilityState(): "visible" | "hidden";
+  subscribe(listener: () => void): () => void;
+}
+
+interface MinimalDocument {
+  visibilityState?: string;
+  addEventListener?: (type: string, listener: () => void) => void;
+  removeEventListener?: (type: string, listener: () => void) => void;
+}
+
+function getGlobalDocument(): MinimalDocument | undefined {
+  const maybeDoc = (globalThis as { document?: unknown }).document;
+  if (typeof maybeDoc === "object" && maybeDoc !== null) {
+    return maybeDoc as MinimalDocument;
+  }
+  return undefined;
+}
+
+function createDefaultVisibilitySource(): VisibilitySource {
+  return {
+    getVisibilityState(): "visible" | "hidden" {
+      const doc = getGlobalDocument();
+      return doc?.visibilityState === "hidden" ? "hidden" : "visible";
+    },
+    subscribe(listener: () => void): () => void {
+      const doc = getGlobalDocument();
+      if (!doc || typeof doc.addEventListener !== "function") {
+        return () => undefined;
+      }
+      doc.addEventListener("visibilitychange", listener);
+      return () => {
+        doc.removeEventListener?.("visibilitychange", listener);
+      };
+    },
+  };
+}
 
 const PREMIERE_ASSET_CATEGORIES: Record<PremiereAssetKind, string> = {
   video_effect: "Video Effects",
@@ -69,6 +108,8 @@ export interface PremierePanelRuntimeOptions {
   approvalTimeoutMs?: number;
   maxActionLogs?: number;
   liveContextPollMs?: number;
+  liveContextIdleMaxPollMs?: number;
+  visibilitySource?: VisibilitySource;
   now?: () => number;
 }
 
@@ -123,6 +164,16 @@ function normalizeLiveContextPollMs(value: number | undefined): number {
     return 0;
   }
   return Math.floor(value);
+}
+
+function normalizeLiveContextIdleMaxPollMs(value: number | undefined, basePollMs: number): number {
+  if (basePollMs <= 0) {
+    return 0;
+  }
+  if (value === undefined || !Number.isFinite(value) || value <= 0) {
+    return Math.max(basePollMs, DEFAULT_LIVE_CONTEXT_IDLE_MAX_POLL_MS);
+  }
+  return Math.max(basePollMs, Math.floor(value));
 }
 
 function toPremiereLiveContextSummary(
@@ -200,13 +251,19 @@ export class PremierePanelRuntime {
   private readonly server: PulsePanelServer;
   private readonly maxActionLogs: number;
   private readonly liveContextPollMs: number;
+  private readonly liveContextIdleMaxPollMs: number;
+  private readonly visibilitySource: VisibilitySource;
   private readonly now: () => number;
   private readonly listeners = new Set<() => void>();
   private readonly approvalQueue: DeferredApproval[] = [];
 
   private unsubscribeLogs: (() => void) | null = null;
   private unsubscribeClients: (() => void) | null = null;
-  private liveContextTimer: ReturnType<typeof setInterval> | null = null;
+  private unsubscribeVisibility: (() => void) | null = null;
+  private liveContextTimer: ReturnType<typeof setTimeout> | null = null;
+  private consecutiveUnchangedPolls = 0;
+  private resetBackoffAfterActivePoll = false;
+  private lastVisibilityState: "visible" | "hidden" = "visible";
   private liveContextSeq = 0;
   private activeLiveContextToken: number | null = null;
   private lifecycleQueue: Promise<void> = Promise.resolve();
@@ -221,6 +278,11 @@ export class PremierePanelRuntime {
     this.secretStore = options.secretStore;
     this.maxActionLogs = normalizeMaxActionLogs(options.maxActionLogs);
     this.liveContextPollMs = normalizeLiveContextPollMs(options.liveContextPollMs);
+    this.liveContextIdleMaxPollMs = normalizeLiveContextIdleMaxPollMs(
+      options.liveContextIdleMaxPollMs,
+      this.liveContextPollMs,
+    );
+    this.visibilitySource = options.visibilitySource ?? createDefaultVisibilitySource();
     this.now = options.now ?? (() => Date.now());
 
     const observedAdapter: HostAdapter = {
@@ -338,6 +400,7 @@ export class PremierePanelRuntime {
       };
       this.approvalQueue.push(entry);
       if (this.snapshot.pendingApproval === null) {
+        this.stopLiveContextPoller();
         this.updateSnapshot({ pendingApproval: request });
       }
     });
@@ -423,12 +486,79 @@ export class PremierePanelRuntime {
       this.running &&
       !this.locked
     ) {
-      void this.refreshLiveContextInternal("background");
+      this.resetLiveContextBackoff();
+      if (this.canScheduleLiveContextPoll()) {
+        this.stopLiveContextPoller();
+        if (this.activeLiveContextToken === null) {
+          void this.refreshLiveContextInternal("wake");
+        }
+      }
+    } else if (nextPending === null && this.liveContextTimer === null) {
+      this.scheduleNextLiveContextPoll(this.lifecycleEpoch);
+    }
+  }
+
+  private canScheduleLiveContextPoll(epoch: number = this.lifecycleEpoch): boolean {
+    return (
+      this.liveContextPollMs > 0 &&
+      this.running &&
+      !this.locked &&
+      epoch === this.lifecycleEpoch &&
+      this.snapshot.pendingApproval === null &&
+      this.visibilitySource.getVisibilityState() !== "hidden"
+    );
+  }
+
+  private computeNextPollDelayMs(): number {
+    if (this.consecutiveUnchangedPolls <= 0) {
+      return this.liveContextPollMs;
+    }
+    if (this.consecutiveUnchangedPolls === 1) {
+      return Math.min(this.liveContextIdleMaxPollMs, this.liveContextPollMs * 2);
+    }
+    return this.liveContextIdleMaxPollMs;
+  }
+
+  private resetLiveContextBackoff(): void {
+    this.consecutiveUnchangedPolls = 0;
+    if (this.activeLiveContextToken !== null) {
+      this.resetBackoffAfterActivePoll = true;
+    }
+  }
+
+  private handleVisibilityChange(): void {
+    const nextState = this.visibilitySource.getVisibilityState();
+    const prevState = this.lastVisibilityState;
+    this.lastVisibilityState = nextState;
+
+    if (!this.running || this.locked || this.liveContextPollMs <= 0) {
+      return;
+    }
+
+    if (nextState === "hidden") {
+      this.stopLiveContextPoller();
+      return;
+    }
+
+    if (prevState === "hidden" && nextState === "visible") {
+      this.resetLiveContextBackoff();
+      this.stopLiveContextPoller();
+      if (this.canScheduleLiveContextPoll()) {
+        if (this.activeLiveContextToken === null) {
+          void this.refreshLiveContextInternal("wake");
+        } else {
+          this.scheduleNextLiveContextPoll(this.lifecycleEpoch);
+        }
+      }
     }
   }
 
   private startLiveContextPoller(epoch: number): void {
     this.stopLiveContextPoller();
+    this.unsubscribeVisibility?.();
+    this.unsubscribeVisibility = null;
+    this.consecutiveUnchangedPolls = 0;
+    this.resetBackoffAfterActivePoll = false;
     if (
       this.liveContextPollMs <= 0 ||
       !this.running ||
@@ -437,19 +567,30 @@ export class PremierePanelRuntime {
     ) {
       return;
     }
+    this.lastVisibilityState = this.visibilitySource.getVisibilityState();
+    this.unsubscribeVisibility = this.visibilitySource.subscribe(() => {
+      this.handleVisibilityChange();
+    });
 
-    const timer = setInterval(() => {
-      if (
-        !this.running ||
-        this.locked ||
-        this.activeLiveContextToken !== null ||
-        this.snapshot.pendingApproval !== null ||
-        epoch !== this.lifecycleEpoch
-      ) {
+    this.scheduleNextLiveContextPoll(epoch);
+  }
+
+  private scheduleNextLiveContextPoll(epoch: number): void {
+    this.stopLiveContextPoller();
+    if (!this.canScheduleLiveContextPoll(epoch) || this.activeLiveContextToken !== null) {
+      return;
+    }
+
+    const delayMs = this.computeNextPollDelayMs();
+    const timer = setTimeout(() => {
+      if (this.liveContextTimer === timer) {
+        this.liveContextTimer = null;
+      }
+      if (!this.canScheduleLiveContextPoll(epoch) || this.activeLiveContextToken !== null) {
         return;
       }
       void this.refreshLiveContextInternal("background");
-    }, this.liveContextPollMs);
+    }, delayMs);
 
     if (
       typeof timer === "object" &&
@@ -464,21 +605,36 @@ export class PremierePanelRuntime {
 
   private stopLiveContextPoller(): void {
     if (this.liveContextTimer !== null) {
-      clearInterval(this.liveContextTimer);
+      clearTimeout(this.liveContextTimer);
       this.liveContextTimer = null;
     }
   }
 
   private async refreshLiveContextInternal(
-    source: "manual" | "background",
+    source: "manual" | "background" | "wake",
   ): Promise<LiveContextSummary | null> {
+    if (source === "manual" || source === "wake") {
+      this.resetLiveContextBackoff();
+      if (this.liveContextTimer !== null) {
+        this.stopLiveContextPoller();
+      }
+    }
+
     if (!this.running || this.locked || this.activeLiveContextToken !== null) {
+      if (
+        (source === "manual" || source === "wake") &&
+        this.activeLiveContextToken === null &&
+        this.canScheduleLiveContextPoll()
+      ) {
+        this.scheduleNextLiveContextPoll(this.lifecycleEpoch);
+      }
       return this.snapshot.liveContext;
     }
 
     const epoch = this.lifecycleEpoch;
     const token = ++this.liveContextSeq;
     this.activeLiveContextToken = token;
+    this.resetBackoffAfterActivePoll = false;
     if (source === "manual") {
       this.updateSnapshot({ isRefreshingContext: true });
     }
@@ -504,11 +660,17 @@ export class PremierePanelRuntime {
       this.observeUndoStackIndex(result);
       const previousLiveContext = this.snapshot.liveContext;
       const summary = toPremiereLiveContextSummary(result, this.now());
+      const changed = hasLiveContextChanged(previousLiveContext, summary);
       this.updateSnapshot({
         liveContext: summary,
         isRefreshingContext: false,
       });
-      if (hasLiveContextChanged(previousLiveContext, summary)) {
+      if (source === "manual" || source === "wake" || changed || this.resetBackoffAfterActivePoll) {
+        this.consecutiveUnchangedPolls = 0;
+      } else {
+        this.consecutiveUnchangedPolls += 1;
+      }
+      if (changed) {
         void this.server
           .broadcastNotification(PULSE_EVENTS.LIVE_CONTEXT_UPDATED, { liveContext: summary })
           .catch(() => undefined);
@@ -522,6 +684,10 @@ export class PremierePanelRuntime {
     } finally {
       if (this.activeLiveContextToken === token) {
         this.activeLiveContextToken = null;
+        this.resetBackoffAfterActivePoll = false;
+        if (this.canScheduleLiveContextPoll(epoch)) {
+          this.scheduleNextLiveContextPoll(epoch);
+        }
       }
     }
   }
@@ -563,6 +729,8 @@ export class PremierePanelRuntime {
     } catch (err) {
       if (epoch === this.lifecycleEpoch) {
         this.stopLiveContextPoller();
+        this.unsubscribeVisibility?.();
+        this.unsubscribeVisibility = null;
         this.unsubscribeLogs?.();
         this.unsubscribeLogs = null;
         this.unsubscribeClients?.();
@@ -624,6 +792,10 @@ export class PremierePanelRuntime {
     this.lifecycleEpoch += 1;
     this.running = false;
     this.stopLiveContextPoller();
+    this.unsubscribeVisibility?.();
+    this.unsubscribeVisibility = null;
+    this.consecutiveUnchangedPolls = 0;
+    this.resetBackoffAfterActivePoll = false;
     this.activeLiveContextToken = null;
     this.unsubscribeLogs?.();
     this.unsubscribeLogs = null;
@@ -712,6 +884,10 @@ export class PremierePanelRuntime {
       lastError: null,
       ...this.syncPolicyPatch(),
     });
+
+    if (this.snapshot.pendingApproval === null && this.liveContextTimer === null) {
+      this.scheduleNextLiveContextPoll(this.lifecycleEpoch);
+    }
   }
 
   /**
@@ -770,6 +946,10 @@ export class PremierePanelRuntime {
     this.updateSnapshot({
       pendingApproval: this.approvalQueue[0]?.request ?? null,
     });
+
+    if (this.snapshot.pendingApproval === null && this.liveContextTimer === null) {
+      this.scheduleNextLiveContextPoll(this.lifecycleEpoch);
+    }
   }
 
   setConfirmMutations(enabled: boolean): void {
@@ -872,7 +1052,13 @@ export class PremierePanelRuntime {
     });
 
     if (this.liveContextPollMs > 0 && this.running && !this.locked) {
-      void this.refreshLiveContextInternal("background");
+      this.resetLiveContextBackoff();
+      if (this.canScheduleLiveContextPoll()) {
+        this.stopLiveContextPoller();
+        if (this.activeLiveContextToken === null) {
+          void this.refreshLiveContextInternal("wake");
+        }
+      }
     }
   }
 }

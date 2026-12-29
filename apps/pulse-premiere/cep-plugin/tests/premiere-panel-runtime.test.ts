@@ -21,7 +21,7 @@ import {
   redeemPairingBundle,
 } from "@pulse/security";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { PremierePanelRuntime } from "../src/panel-runtime.js";
+import { PremierePanelRuntime, type VisibilitySource } from "../src/panel-runtime.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -956,7 +956,7 @@ describe("PremierePanelRuntime", () => {
   });
 
   it("polls premiere.get_live_context cleanly without Action Log spam, skips overlapping/locked ticks, swallows errors, and stops cleanly", async () => {
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 
     const discoveryFilePath = await makeDiscoveryPath();
     const secretStore = new MemorySecretStore();
@@ -1061,7 +1061,10 @@ describe("PremierePanelRuntime", () => {
     expect(pollCalls).toBe(2);
 
     releaseSlowPoll!();
-    await waitFor(() => runtime.getSnapshot().liveContext?.timecode === "00:00:08:00");
+    for (let i = 0; i < 10; i += 1) {
+      await Promise.resolve();
+    }
+    expect(runtime.getSnapshot().liveContext?.timecode).toBe("00:00:08:00");
 
     // Transient background error must be swallowed without overwriting lastError
     throwNext = true;
@@ -1083,11 +1086,255 @@ describe("PremierePanelRuntime", () => {
     expect(pollCalls).toBe(4);
     expect(runtime.getSnapshot().liveContext?.timecode).toBe("00:00:12:00");
 
-    // stop() clears interval deterministically — zero host calls after stop()
+    // stop() clears timer deterministically — zero host calls after stop()
     await runtime.stop();
     await vi.advanceTimersByTimeAsync(10_000);
     expect(pollCalls).toBe(4);
     expect(runtime.getSnapshot().actionLogs).toHaveLength(0);
+  });
+
+  it("applies adaptive idle backoff (base -> 2x -> max), resets on material change / manual refresh / mutation, pauses when hidden, and cleans up visibility listener on stop()", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    let visibilityState: "visible" | "hidden" = "visible";
+    const visibilityListeners = new Set<() => void>();
+    const unsubscribeSpy = vi.fn();
+    const visibilitySource: VisibilitySource = {
+      getVisibilityState: () => visibilityState,
+      subscribe: (listener) => {
+        visibilityListeners.add(listener);
+        return () => {
+          visibilityListeners.delete(listener);
+          unsubscribeSpy();
+        };
+      },
+    };
+    const setVisibility = (next: "visible" | "hidden") => {
+      visibilityState = next;
+      for (const listener of visibilityListeners) {
+        listener();
+      }
+    };
+
+    const discoveryFilePath = await makeDiscoveryPath();
+    const secretStore = new MemorySecretStore();
+    let pollCalls = 0;
+    let currentTimecode = "00:00:01:00";
+
+    const adapter = createMockAdapter({
+      onExecute: async (method) => {
+        if (method === PREMIERE_METHODS.GET_LIVE_CONTEXT) {
+          pollCalls += 1;
+          return {
+            hasActiveSequence: true,
+            sequence: {
+              sequenceId: "seq-1",
+              name: "Adaptive Seq",
+              width: 1920,
+              height: 1080,
+              frameRate: 30,
+              timebaseTicks: "8467200000",
+              durationSec: 60,
+              videoTrackCount: 1,
+              audioTrackCount: 1,
+            },
+            playheadSec: 1,
+            playheadTicks: "254016000000",
+            timecode: currentTimecode,
+            selectedVideoClips: [],
+            selectedAudioClips: [],
+            undoStackIndex: 5,
+          };
+        }
+        if (method === PREMIERE_METHODS.CREATE_SEQUENCE) {
+          return {
+            sequence: {
+              sequenceId: "seq-2",
+              name: "Mutated Seq",
+              width: 1920,
+              height: 1080,
+              frameRate: 30,
+              timebaseTicks: "8467200000",
+              durationSec: 10,
+              videoTrackCount: 1,
+              audioTrackCount: 1,
+            },
+            mode: "clone",
+          };
+        }
+        throw new PulseError("ERR_INVALID_PARAMS", `Unhandled method: ${method}`);
+      },
+    });
+
+    const runtime = new PremierePanelRuntime({
+      adapter,
+      secretStore,
+      port: 0,
+      discoveryFilePath,
+      liveContextPollMs: 1_500,
+      liveContextIdleMaxPollMs: 5_000,
+      visibilitySource,
+    });
+    runtimes.push(runtime);
+    await runtime.start();
+    expect(visibilityListeners.size).toBe(1);
+
+    // Poll 1 at base (1500ms): null -> active (material change) -> next poll stays at base (1500ms)
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(pollCalls).toBe(1);
+
+    // Poll 2 at +1500ms: unchanged #1 -> backs off to 2*base (3000ms)
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(pollCalls).toBe(2);
+
+    // Advancing 1500ms does NOT fire; advancing remaining 1500ms (total 3000ms) fires Poll 3
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(pollCalls).toBe(2);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(pollCalls).toBe(3);
+
+    // Poll 3 was unchanged #2 -> backs off to max (5000ms)
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(pollCalls).toBe(3);
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(pollCalls).toBe(3);
+
+    // On Poll 4 at +5000ms, timecode changes -> resets immediately back to base (1500ms)
+    currentTimecode = "00:00:02:00";
+    await vi.advanceTimersByTimeAsync(1);
+    expect(pollCalls).toBe(4);
+    expect(runtime.getSnapshot().liveContext?.timecode).toBe("00:00:02:00");
+
+    // Next poll fires at base (1500ms)
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(pollCalls).toBe(5);
+
+    // Poll 5 was unchanged -> backed off to 3000ms; manual refreshLiveContext() resets to base (1500ms)
+    await runtime.refreshLiveContext();
+    expect(pollCalls).toBe(6);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(pollCalls).toBe(7);
+
+    // Poll 7 was unchanged -> backed off to 3000ms; hiding panel pauses polling completely
+    setVisibility("hidden");
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(pollCalls).toBe(7);
+
+    // Returning to visible triggers an immediate refresh AND restarts timer at base (1500ms)
+    setVisibility("visible");
+    for (let i = 0; i < 10; i += 1) {
+      await Promise.resolve();
+    }
+    expect(pollCalls).toBe(8);
+
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(pollCalls).toBe(9);
+
+    // stop() unsubscribes visibility listener and clears timer
+    await runtime.stop();
+    expect(unsubscribeSpy).toHaveBeenCalledTimes(1);
+    expect(visibilityListeners.size).toBe(0);
+    setVisibility("hidden");
+    setVisibility("visible");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(pollCalls).toBe(9);
+  });
+
+  it("resets backed-off adaptive poll interval back to base after a mutating MCP RPC completes", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    const discoveryFilePath = await makeDiscoveryPath();
+    const secretStore = new MemorySecretStore();
+    let pollCalls = 0;
+
+    const adapter = createMockAdapter({
+      onExecute: async (method, params) => {
+        if (method === PREMIERE_METHODS.GET_LIVE_CONTEXT) {
+          pollCalls += 1;
+          return {
+            hasActiveSequence: true,
+            sequence: {
+              sequenceId: "seq-1",
+              name: "Main Edit",
+              width: 1920,
+              height: 1080,
+              frameRate: 30,
+              timebaseTicks: "8467200000",
+              durationSec: 20,
+              videoTrackCount: 1,
+              audioTrackCount: 1,
+            },
+            playheadSec: 2,
+            playheadTicks: "508032000000",
+            timecode: "00:00:02:00",
+            selectedVideoClips: [],
+            selectedAudioClips: [],
+            undoStackIndex: 5,
+          };
+        }
+        if (method === PREMIERE_METHODS.CREATE_SEQUENCE) {
+          return {
+            sequence: {
+              sequenceId: "seq-2",
+              name: (params as { name?: string }).name ?? "Seq",
+              width: 1920,
+              height: 1080,
+              frameRate: 30,
+              timebaseTicks: "8467200000",
+              durationSec: 10,
+              videoTrackCount: 1,
+              audioTrackCount: 1,
+            },
+            mode: "clone",
+          };
+        }
+        throw new PulseError("ERR_INVALID_PARAMS", `Unhandled method: ${method}`);
+      },
+    });
+
+    const runtime = new PremierePanelRuntime({
+      adapter,
+      secretStore,
+      port: 0,
+      discoveryFilePath,
+      liveContextPollMs: 1_500,
+      liveContextIdleMaxPollMs: 5_000,
+    });
+    runtimes.push(runtime);
+    const { port } = await runtime.start();
+    await runtime.startPairing("claude-code");
+
+    // Drive backoff up to max (5000ms): poll 1 (1500) -> poll 2 (1500, unchanged #1) -> poll 3 (3000, unchanged #2)
+    await vi.advanceTimersByTimeAsync(1_500);
+    await vi.advanceTimersByTimeAsync(1_500);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(pollCalls).toBe(3);
+
+    // Connect client & execute a mutating RPC while timer is waiting on 5000ms
+    const client = new PulseAgentClient({
+      app: "premiere",
+      clientId: "claude-code",
+      secretStore,
+      port,
+    });
+    clients.push(client);
+    await client.connect();
+
+    await client.request(
+      PREMIERE_METHODS.CREATE_SEQUENCE,
+      { name: "ResetBackoffSeq", mode: "clone" },
+      { tier: "mutate" },
+    );
+
+    // Allow post-mutation wake refresh to complete
+    for (let i = 0; i < 15; i += 1) {
+      await Promise.resolve();
+    }
+    expect(pollCalls).toBe(4);
+
+    // Next scheduled poll must fire at base (1500ms), NOT 5000ms
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(pollCalls).toBe(5);
   });
 
   it("refreshes liveContext after mutating RPC and guards stale in-flight writes across stop/start", async () => {

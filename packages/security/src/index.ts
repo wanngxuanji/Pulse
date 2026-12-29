@@ -58,3 +58,16 @@ export {
   type AgentRequestOptions,
   type PulseAgentClientOptions,
 } from "./transport/agent-client.js";
+
+export {
+  DEFAULT_VISION_HANDOFF_MAX_BYTES,
+  DEFAULT_VISION_HANDOFF_TTL_MS,
+  getDefaultVisionHandoffDir,
+  readAndConsumeVisionHandoffFile,
+  sweepStaleVisionHandoffFiles,
+  writeVisionHandoffFile,
+  type ReadVisionHandoffOptions,
+  type SweepVisionHandoffOptions,
+  type VisionHandoffWriteResult,
+  type WriteVisionHandoffOptions,
+} from "./transport/vision-handoff.js";

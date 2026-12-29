@@ -20,6 +20,7 @@ import {
   resolvePremiereToolTier,
   type PremiereMediaServices,
   type PremiereRpcInvoker,
+  type RegisterPremiereToolsOptions,
 } from "./tools.js";
 
 export {
@@ -29,6 +30,7 @@ export {
   resolvePremiereToolTier,
   type PremiereMediaServices,
   type PremiereRpcInvoker,
+  type RegisterPremiereToolsOptions,
 };
 
 export interface CreatePremiereAgentInvokerOptions {
@@ -167,6 +169,7 @@ export function createDefaultMediaServices(
 export interface CreatePremiereMcpServerOptions {
   invoker: PremiereRpcInvoker;
   mediaServices?: PremiereMediaServices;
+  visionHandoffDir?: string;
   name?: string;
   version?: string;
 }
@@ -181,7 +184,12 @@ export function createPremiereMcpServer(opts: CreatePremiereMcpServerOptions): M
     version: opts.version ?? "1.0.0",
   });
   const mediaServices = opts.mediaServices ?? createDefaultMediaServices();
-  registerPremiereTools(server, opts.invoker, mediaServices);
+  registerPremiereTools(
+    server,
+    opts.invoker,
+    mediaServices,
+    opts.visionHandoffDir !== undefined ? { visionHandoffDir: opts.visionHandoffDir } : undefined,
+  );
   registerPremiereResources(server, opts.invoker);
   return server;
 }

@@ -56,6 +56,7 @@ import {
   type HostCapabilities,
   type PermissionTier,
 } from "@pulse/protocol";
+import { getDefaultVisionHandoffDir, writeVisionHandoffFile } from "@pulse/security";
 import { z } from "zod";
 import { findAerenderBinary, runAerenderClip } from "./aerender-runner.js";
 import { stitchPngContactSheet } from "./png-contact-sheet.js";
@@ -65,6 +66,7 @@ export type EvalScriptFn = (script: string) => Promise<string>;
 export interface AeCepHostAdapterOptions {
   evalScript: EvalScriptFn;
   tempDir?: string;
+  visionHandoffDir?: string;
   evalTimeoutMs?: number;
   batchEvalTimeoutMs?: number;
   captureTimeoutMs?: number;
@@ -620,6 +622,7 @@ function computeFilmstripTimes(startSec: number, endSec: number, count: number):
 export class AeCepHostAdapter implements HostAdapter {
   private readonly evalScript: EvalScriptFn;
   private readonly tempDir: string;
+  private readonly visionHandoffDir: string;
   private readonly evalTimeoutMs: number;
   private readonly batchEvalTimeoutMs: number;
   private readonly captureTimeoutMs: number;
@@ -634,6 +637,7 @@ export class AeCepHostAdapter implements HostAdapter {
   constructor(options: AeCepHostAdapterOptions) {
     this.evalScript = options.evalScript;
     this.tempDir = options.tempDir ?? os.tmpdir();
+    this.visionHandoffDir = options.visionHandoffDir ?? getDefaultVisionHandoffDir();
     this.evalTimeoutMs = options.evalTimeoutMs ?? DEFAULT_EVAL_TIMEOUT_MS;
     this.batchEvalTimeoutMs =
       options.batchEvalTimeoutMs ?? Math.max(this.evalTimeoutMs, DEFAULT_BATCH_EVAL_TIMEOUT_MS);
@@ -822,17 +826,38 @@ export class AeCepHostAdapter implements HostAdapter {
       const sheetWidth = sheetPng.readUInt32BE(16);
       const sheetHeight = sheetPng.readUInt32BE(20);
 
-      const sheetResult = {
-        mimeType: "image/png" as const,
-        base64: sheetPng.toString("base64"),
-        width: sheetWidth,
-        height: sheetHeight,
-        time: capturedTimes[0]!,
-        times: capturedTimes,
-        isContactSheet: true,
-        compName,
-        byteLength: sheetPng.byteLength,
-      };
+      let sheetResult: Record<string, unknown>;
+      if (params.transferMode === "file") {
+        const handoff = await writeVisionHandoffFile(sheetPng, {
+          handoffDir: this.visionHandoffDir,
+          extension: "png",
+          sweepStale: true,
+        });
+        sheetResult = {
+          mimeType: "image/png" as const,
+          framePath: handoff.framePath,
+          sha256: handoff.sha256,
+          width: sheetWidth,
+          height: sheetHeight,
+          time: capturedTimes[0]!,
+          times: capturedTimes,
+          isContactSheet: true,
+          compName,
+          byteLength: handoff.byteLength,
+        };
+      } else {
+        sheetResult = {
+          mimeType: "image/png" as const,
+          base64: sheetPng.toString("base64"),
+          width: sheetWidth,
+          height: sheetHeight,
+          time: capturedTimes[0]!,
+          times: capturedTimes,
+          isContactSheet: true,
+          compName,
+          byteLength: sheetPng.byteLength,
+        };
+      }
 
       const validated = AeCaptureFrameResultSchema.safeParse(sheetResult);
       if (!validated.success) {
@@ -852,15 +877,34 @@ export class AeCepHostAdapter implements HostAdapter {
       ctx.signal,
     );
 
-    const finalResult = {
-      mimeType: "image/png" as const,
-      base64: single.bytes.toString("base64"),
-      width: single.width,
-      height: single.height,
-      time: single.time,
-      compName: single.compName,
-      byteLength: single.bytes.byteLength,
-    };
+    let finalResult: Record<string, unknown>;
+    if (params.transferMode === "file") {
+      const handoff = await writeVisionHandoffFile(single.bytes, {
+        handoffDir: this.visionHandoffDir,
+        extension: "png",
+        sweepStale: true,
+      });
+      finalResult = {
+        mimeType: "image/png" as const,
+        framePath: handoff.framePath,
+        sha256: handoff.sha256,
+        width: single.width,
+        height: single.height,
+        time: single.time,
+        compName: single.compName,
+        byteLength: handoff.byteLength,
+      };
+    } else {
+      finalResult = {
+        mimeType: "image/png" as const,
+        base64: single.bytes.toString("base64"),
+        width: single.width,
+        height: single.height,
+        time: single.time,
+        compName: single.compName,
+        byteLength: single.bytes.byteLength,
+      };
+    }
 
     const validated = AeCaptureFrameResultSchema.safeParse(finalResult);
     if (!validated.success) {

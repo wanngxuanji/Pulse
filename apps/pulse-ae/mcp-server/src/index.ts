@@ -8,6 +8,7 @@ import {
   registerAeTools,
   resolveAeToolTier,
   type AeRpcInvoker,
+  type RegisterAeToolsOptions,
 } from "./tools.js";
 
 export {
@@ -16,6 +17,7 @@ export {
   registerAeResources,
   resolveAeToolTier,
   type AeRpcInvoker,
+  type RegisterAeToolsOptions,
 };
 
 export interface CreatePulseAgentInvokerOptions {
@@ -96,6 +98,7 @@ export function createPulseAgentInvoker(opts: CreatePulseAgentInvokerOptions): A
 
 export interface CreateAeMcpServerOptions {
   invoker: AeRpcInvoker;
+  visionHandoffDir?: string;
   name?: string;
   version?: string;
 }
@@ -109,7 +112,11 @@ export function createAeMcpServer(opts: CreateAeMcpServerOptions): McpServer {
     name: opts.name ?? "pulse-ae-mcp",
     version: opts.version ?? "1.0.0",
   });
-  registerAeTools(server, opts.invoker);
+  registerAeTools(
+    server,
+    opts.invoker,
+    opts.visionHandoffDir !== undefined ? { visionHandoffDir: opts.visionHandoffDir } : undefined,
+  );
   registerAeResources(server, opts.invoker);
   return server;
 }

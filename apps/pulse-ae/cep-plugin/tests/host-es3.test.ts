@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -7,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { deflateSync, inflateSync } from "node:zlib";
 import {
   AE_METHODS,
+  AeCaptureFrameResultSchema,
   AeGetEditContextResultSchema,
   PulseError,
   type ExecutionContext,
@@ -1464,5 +1466,99 @@ describe("AeCepHostAdapter", () => {
       (err: unknown) => err instanceof PulseError && err.code === "ERR_PERMISSION_DENIED",
     );
     expect(evalScript).not.toHaveBeenCalled();
+  });
+
+  it("writes file-backed loopback vision handoff for transferMode='file' on both single-frame and multi-frame contact sheets while keeping inline default", async () => {
+    const tempDir = await makeTempDir();
+    const handoffDir = path.join(tempDir, "vision-handoff");
+    const opaquePngA = createRgbaPng(
+      2,
+      2,
+      new Uint8Array([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255]),
+    );
+    const opaquePngB = createRgbaPng(
+      2,
+      2,
+      new Uint8Array([0, 255, 255, 255, 255, 0, 255, 255, 128, 128, 128, 255, 255, 255, 255, 255]),
+    );
+    const seenTempPaths: string[] = [];
+
+    const adapter = new AeCepHostAdapter({
+      tempDir,
+      visionHandoffDir: handoffDir,
+      evalScript: async (script) => {
+        const argLiteral = script.slice("__pulseAeDispatch(".length, -1);
+        const payload = JSON.parse(vm.runInNewContext(argLiteral) as string) as {
+          params: { outputPath: string; time?: number };
+        };
+        seenTempPaths.push(payload.params.outputPath);
+        const png = payload.params.time === 2 ? opaquePngB : opaquePngA;
+        await fs.writeFile(payload.params.outputPath, png);
+        return JSON.stringify({
+          ok: true,
+          data: {
+            width: 2,
+            height: 2,
+            time: payload.params.time ?? 1,
+            compName: "Handoff Comp",
+          },
+        });
+      },
+    });
+
+    // 1. Single-frame transferMode="file"
+    const singleFile = AeCaptureFrameResultSchema.parse(
+      await adapter.execute(
+        AE_METHODS.CAPTURE_FRAME,
+        { time: 1, scale: 1, transferMode: "file" },
+        defaultCtx,
+      ),
+    );
+    expect(singleFile.base64).toBeUndefined();
+    expect(singleFile.framePath).toBeDefined();
+    expect(singleFile.sha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(singleFile.compName).toBe("Handoff Comp");
+    expect(singleFile.width).toBe(2);
+    expect(singleFile.height).toBe(2);
+    expect(singleFile.time).toBe(1);
+
+    const diskSingleBytes = await fs.readFile(singleFile.framePath!);
+    expect(diskSingleBytes.byteLength).toBe(singleFile.byteLength);
+    expect(createHash("sha256").update(diskSingleBytes).digest("hex")).toBe(singleFile.sha256);
+    expect(diskSingleBytes.equals(opaquePngA)).toBe(true);
+
+    // 2. Multi-frame contact sheet transferMode="file"
+    const sheetFile = AeCaptureFrameResultSchema.parse(
+      await adapter.execute(
+        AE_METHODS.CAPTURE_FRAME,
+        { times: [1, 2], columns: 2, scale: 1, transferMode: "file" },
+        defaultCtx,
+      ),
+    );
+    expect(sheetFile.base64).toBeUndefined();
+    expect(sheetFile.framePath).toBeDefined();
+    expect(sheetFile.sha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(sheetFile.isContactSheet).toBe(true);
+    expect(sheetFile.times).toEqual([1, 2]);
+    expect(sheetFile.time).toBe(1);
+    expect(sheetFile.compName).toBe("Handoff Comp");
+
+    const diskSheetBytes = await fs.readFile(sheetFile.framePath!);
+    expect(diskSheetBytes.byteLength).toBe(sheetFile.byteLength);
+    expect(createHash("sha256").update(diskSheetBytes).digest("hex")).toBe(sheetFile.sha256);
+    expect(diskSheetBytes.subarray(0, 8).equals(PNG_SIG)).toBe(true);
+
+    // 3. Default inline transferMode still returns base64 and omits framePath/sha256
+    const inlineResult = AeCaptureFrameResultSchema.parse(
+      await adapter.execute(AE_METHODS.CAPTURE_FRAME, { time: 1, scale: 1 }, defaultCtx),
+    );
+    expect(inlineResult.base64).toBe(opaquePngA.toString("base64"));
+    expect(inlineResult.framePath).toBeUndefined();
+    expect(inlineResult.sha256).toBeUndefined();
+
+    // All intermediate AE temp PNG files were unlinked
+    for (const p of seenTempPaths) {
+      await expect(fs.access(p)).rejects.toThrow();
+    }
   });
 });

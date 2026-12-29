@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
   AE_METHODS,
+  AeCaptureFrameParamsSchema,
+  AeCaptureFrameResultSchema,
   AeGetEditContextParamsSchema,
   AeGetEditContextResultSchema,
   PREMIERE_METHODS,
   PULSE_EVENTS,
+  PremiereCaptureFrameParamsSchema,
+  PremiereCaptureFrameResultSchema,
   PremiereGetEditContextParamsSchema,
   PremiereGetEditContextResultSchema,
   PulseProgressNotificationParamsSchema,
@@ -15,6 +19,9 @@ import {
   SessionHandshakeFrameSchema,
   SessionHelloFrameSchema,
   SessionReadyFrameSchema,
+  Sha256HexSchema,
+  VISION_HANDOFF_DIR_NAME,
+  VisionTransferModeSchema,
 } from "../src/index.js";
 
 const SAMPLE_SEQUENCE = {
@@ -449,6 +456,205 @@ describe("@pulse/protocol v1.1 compound get_edit_context schemas", () => {
       AeGetEditContextResultSchema.parse({
         ...idle,
         extra: 1,
+      }),
+    ).toThrow();
+  });
+});
+
+describe("@pulse/protocol v1.1 loopback vision transfer schemas", () => {
+  const VALID_SHA256 = "a".repeat(64);
+
+  it("exports VISION_HANDOFF_DIR_NAME, VisionTransferModeSchema, and Sha256HexSchema", () => {
+    expect(VISION_HANDOFF_DIR_NAME).toBe("pulse-vision-handoff");
+    expect(VisionTransferModeSchema.parse("inline")).toBe("inline");
+    expect(VisionTransferModeSchema.parse("file")).toBe("file");
+    expect(() => VisionTransferModeSchema.parse("stream")).toThrow();
+
+    expect(Sha256HexSchema.parse(VALID_SHA256)).toBe(VALID_SHA256);
+    expect(() => Sha256HexSchema.parse("A".repeat(64))).toThrow();
+    expect(() => Sha256HexSchema.parse("a".repeat(63))).toThrow();
+    expect(() => Sha256HexSchema.parse("g".repeat(64))).toThrow();
+  });
+
+  it("validates PremiereCaptureFrameParamsSchema and ResultSchema for inline and file handoff", () => {
+    expect(PremiereCaptureFrameParamsSchema.parse({ transferMode: "file" })).toEqual({
+      format: "png",
+      transferMode: "file",
+    });
+    expect(PremiereCaptureFrameParamsSchema.parse({ transferMode: "inline" }).transferMode).toBe(
+      "inline",
+    );
+    expect(() => PremiereCaptureFrameParamsSchema.parse({ transferMode: "ipc" })).toThrow();
+    expect(() => PremiereCaptureFrameParamsSchema.parse({ extra: true })).toThrow();
+
+    const baseResult = {
+      mimeType: "image/png" as const,
+      width: 1920,
+      height: 1080,
+      timeSec: 1.25,
+      timecode: "00:00:01:07",
+      sequenceName: "Main Edit",
+      byteLength: 1024,
+    };
+
+    // Inline valid
+    expect(
+      PremiereCaptureFrameResultSchema.parse({
+        ...baseResult,
+        base64: "iVBORw0KGgo=",
+      }).base64,
+    ).toBe("iVBORw0KGgo=");
+
+    // File + sha256 valid
+    const fileRes = PremiereCaptureFrameResultSchema.parse({
+      ...baseResult,
+      framePath: "/tmp/pulse-vision-handoff/pulse-frame-1234.png",
+      sha256: VALID_SHA256,
+    });
+    expect(fileRes.framePath).toBe("/tmp/pulse-vision-handoff/pulse-frame-1234.png");
+    expect(fileRes.sha256).toBe(VALID_SHA256);
+    expect(fileRes.base64).toBeUndefined();
+
+    // Missing both inline and file handoff -> invalid
+    expect(PremiereCaptureFrameResultSchema.safeParse(baseResult).success).toBe(false);
+
+    // framePath without sha256 -> invalid
+    const missingSha = PremiereCaptureFrameResultSchema.safeParse({
+      ...baseResult,
+      framePath: "/tmp/pulse-vision-handoff/pulse-frame-1234.png",
+    });
+    expect(missingSha.success).toBe(false);
+    if (!missingSha.success) {
+      expect(missingSha.error.issues[0]?.path).toEqual(["sha256"]);
+    }
+
+    // sha256 without framePath -> invalid
+    const missingPath = PremiereCaptureFrameResultSchema.safeParse({
+      ...baseResult,
+      sha256: VALID_SHA256,
+    });
+    expect(missingPath.success).toBe(false);
+    if (!missingPath.success) {
+      expect(missingPath.error.issues[0]?.path).toEqual(["framePath"]);
+    }
+
+    // Invalid sha256 format -> invalid
+    expect(() =>
+      PremiereCaptureFrameResultSchema.parse({
+        ...baseResult,
+        framePath: "/tmp/pulse-vision-handoff/pulse-frame-1234.png",
+        sha256: "not-a-sha256",
+      }),
+    ).toThrow();
+
+    // Mutually exclusive: providing both base64 and framePath/sha256 -> invalid
+    expect(
+      PremiereCaptureFrameResultSchema.safeParse({
+        ...baseResult,
+        base64: "iVBORw0KGgo=",
+        framePath: "/tmp/pulse-vision-handoff/pulse-frame-1234.png",
+        sha256: VALID_SHA256,
+      }).success,
+    ).toBe(false);
+
+    // Extra keys rejected (.strict())
+    expect(() =>
+      PremiereCaptureFrameResultSchema.parse({
+        ...baseResult,
+        base64: "iVBORw0KGgo=",
+        extra: true,
+      }),
+    ).toThrow();
+  });
+
+  it("validates AeCaptureFrameParamsSchema and ResultSchema for inline and file handoff", () => {
+    expect(AeCaptureFrameParamsSchema.parse({ transferMode: "file" })).toEqual({
+      scale: 0.5,
+      format: "png",
+      quality: 80,
+      transferMode: "file",
+    });
+    expect(AeCaptureFrameParamsSchema.parse({ transferMode: "inline" }).transferMode).toBe(
+      "inline",
+    );
+    expect(() => AeCaptureFrameParamsSchema.parse({ transferMode: "shared_mem" })).toThrow();
+    expect(() => AeCaptureFrameParamsSchema.parse({ extra: true })).toThrow();
+
+    const baseResult = {
+      mimeType: "image/jpeg" as const,
+      width: 960,
+      height: 540,
+      time: 2.0,
+      compName: "Hero Intro",
+      byteLength: 2048,
+    };
+
+    // Inline valid
+    expect(
+      AeCaptureFrameResultSchema.parse({
+        ...baseResult,
+        base64: "/9j/4AAQSkZJRg==",
+      }).base64,
+    ).toBe("/9j/4AAQSkZJRg==");
+
+    // File + sha256 valid
+    const fileRes = AeCaptureFrameResultSchema.parse({
+      ...baseResult,
+      framePath: "/tmp/pulse-vision-handoff/pulse-frame-abcd.jpeg",
+      sha256: VALID_SHA256,
+    });
+    expect(fileRes.framePath).toBe("/tmp/pulse-vision-handoff/pulse-frame-abcd.jpeg");
+    expect(fileRes.sha256).toBe(VALID_SHA256);
+    expect(fileRes.base64).toBeUndefined();
+
+    // Missing both -> invalid
+    expect(AeCaptureFrameResultSchema.safeParse(baseResult).success).toBe(false);
+
+    // framePath without sha256 -> invalid
+    const missingSha = AeCaptureFrameResultSchema.safeParse({
+      ...baseResult,
+      framePath: "/tmp/pulse-vision-handoff/pulse-frame-abcd.jpeg",
+    });
+    expect(missingSha.success).toBe(false);
+    if (!missingSha.success) {
+      expect(missingSha.error.issues[0]?.path).toEqual(["sha256"]);
+    }
+
+    // sha256 without framePath -> invalid
+    const missingPath = AeCaptureFrameResultSchema.safeParse({
+      ...baseResult,
+      sha256: VALID_SHA256,
+    });
+    expect(missingPath.success).toBe(false);
+    if (!missingPath.success) {
+      expect(missingPath.error.issues[0]?.path).toEqual(["framePath"]);
+    }
+
+    // Invalid sha256 format -> invalid
+    expect(() =>
+      AeCaptureFrameResultSchema.parse({
+        ...baseResult,
+        framePath: "/tmp/pulse-vision-handoff/pulse-frame-abcd.jpeg",
+        sha256: "Z".repeat(64),
+      }),
+    ).toThrow();
+
+    // Mutually exclusive: providing both base64 and framePath/sha256 -> invalid
+    expect(
+      AeCaptureFrameResultSchema.safeParse({
+        ...baseResult,
+        base64: "/9j/4AAQSkZJRg==",
+        framePath: "/tmp/pulse-vision-handoff/pulse-frame-abcd.jpeg",
+        sha256: VALID_SHA256,
+      }).success,
+    ).toBe(false);
+
+    // Extra keys rejected (.strict())
+    expect(() =>
+      AeCaptureFrameResultSchema.parse({
+        ...baseResult,
+        base64: "/9j/4AAQSkZJRg==",
+        extra: true,
       }),
     ).toThrow();
   });

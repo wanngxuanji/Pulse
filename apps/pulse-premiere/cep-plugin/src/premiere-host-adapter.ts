@@ -67,6 +67,7 @@ import {
   type PermissionTier,
   type PremiereInstalledAsset,
 } from "@pulse/protocol";
+import { getDefaultVisionHandoffDir, writeVisionHandoffFile } from "@pulse/security";
 import { z } from "zod";
 import { scanLocalPremiereAssets, type LocalAssetScanOptions } from "./asset-scanner.js";
 import { stitchPngFilmstrip } from "./png-filmstrip.js";
@@ -78,6 +79,7 @@ export interface PremiereCepHostAdapterOptions {
   hostJsxPath?: string;
   hostHash?: string;
   tempDir?: string;
+  visionHandoffDir?: string;
   evalTimeoutMs?: number;
   batchEvalTimeoutMs?: number;
   captureTimeoutMs?: number;
@@ -789,6 +791,7 @@ export class PremiereCepHostAdapter implements HostAdapter {
   private readonly configuredHostJsxPath?: string;
   private readonly configuredHostHash?: string;
   private readonly tempDir: string;
+  private readonly visionHandoffDir: string;
   private readonly evalTimeoutMs: number;
   private readonly batchEvalTimeoutMs: number;
   private readonly captureTimeoutMs: number;
@@ -806,6 +809,7 @@ export class PremiereCepHostAdapter implements HostAdapter {
     this.configuredHostJsxPath = options.hostJsxPath;
     this.configuredHostHash = options.hostHash;
     this.tempDir = options.tempDir ?? os.tmpdir();
+    this.visionHandoffDir = options.visionHandoffDir ?? getDefaultVisionHandoffDir();
     this.evalTimeoutMs = options.evalTimeoutMs ?? DEFAULT_EVAL_TIMEOUT_MS;
     this.batchEvalTimeoutMs =
       options.batchEvalTimeoutMs ?? Math.max(this.evalTimeoutMs, DEFAULT_BATCH_EVAL_TIMEOUT_MS);
@@ -994,16 +998,36 @@ export class PremiereCepHostAdapter implements HostAdapter {
       const rawBytes = await waitForCapturedPng(expectedPngPath, deadlineMs, ctx.signal);
       const bytes = compositePngOverBackground(rawBytes, [0, 0, 0]);
 
-      const finalResult = {
-        mimeType: "image/png" as const,
-        base64: bytes.toString("base64"),
-        width: parsedHost.data.width,
-        height: parsedHost.data.height,
-        timeSec: parsedHost.data.timeSec,
-        timecode: parsedHost.data.timecode,
-        sequenceName: parsedHost.data.sequenceName,
-        byteLength: bytes.byteLength,
-      };
+      let finalResult: Record<string, unknown>;
+      if (params.transferMode === "file") {
+        const handoff = await writeVisionHandoffFile(bytes, {
+          handoffDir: this.visionHandoffDir,
+          extension: "png",
+          sweepStale: true,
+        });
+        finalResult = {
+          mimeType: "image/png" as const,
+          framePath: handoff.framePath,
+          sha256: handoff.sha256,
+          width: parsedHost.data.width,
+          height: parsedHost.data.height,
+          timeSec: parsedHost.data.timeSec,
+          timecode: parsedHost.data.timecode,
+          sequenceName: parsedHost.data.sequenceName,
+          byteLength: handoff.byteLength,
+        };
+      } else {
+        finalResult = {
+          mimeType: "image/png" as const,
+          base64: bytes.toString("base64"),
+          width: parsedHost.data.width,
+          height: parsedHost.data.height,
+          timeSec: parsedHost.data.timeSec,
+          timecode: parsedHost.data.timecode,
+          sequenceName: parsedHost.data.sequenceName,
+          byteLength: bytes.byteLength,
+        };
+      }
 
       const validated = PremiereCaptureFrameResultSchema.safeParse(finalResult);
       if (!validated.success) {
@@ -1060,9 +1084,16 @@ export class PremiereCepHostAdapter implements HostAdapter {
           sequenceId,
           timeSec,
           format: "png",
+          transferMode: "inline",
         },
         ctx,
       );
+      if (!captured.base64) {
+        throw new PulseError(
+          "ERR_HOST_EXECUTION",
+          "Captured filmstrip frame response missing inline PNG data",
+        );
+      }
       sequenceName = captured.sequenceName;
       width = captured.width;
       height = captured.height;

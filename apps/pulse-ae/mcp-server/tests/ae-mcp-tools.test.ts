@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -11,7 +12,7 @@ import {
   type PermissionTier,
   type RpcNotification,
 } from "@pulse/protocol";
-import type { PulseAgentClient } from "@pulse/security";
+import { writeVisionHandoffFile, type PulseAgentClient } from "@pulse/security";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseCliArgs } from "../src/cli.js";
 import {
@@ -72,6 +73,7 @@ async function createHarness(
     params: unknown,
     opts: { tier: PermissionTier; timeoutMs?: number },
   ) => Promise<unknown>,
+  serverOptions?: { visionHandoffDir?: string },
 ): Promise<TestHarness> {
   const notificationListeners = new Set<(notification: RpcNotification) => void>();
   const invokeMock = vi.fn(
@@ -92,7 +94,12 @@ async function createHarness(
     },
   };
 
-  const server = createAeMcpServer({ invoker });
+  const server = createAeMcpServer({
+    invoker,
+    ...(serverOptions?.visionHandoffDir !== undefined
+      ? { visionHandoffDir: serverOptions.visionHandoffDir }
+      : {}),
+  });
   const client = new Client({ name: "test-mcp-client", version: "0.1.0" });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
 
@@ -207,6 +214,7 @@ describe("@pulse/ae-mcp tools", () => {
     >;
     expect(captureProps).toBeDefined();
     expect(captureProps.quality).toBeUndefined();
+    expect(captureProps.transferMode).toBeUndefined();
     expect(captureProps.format?.enum).toEqual(["png"]);
     expect(captureProps.format?.default).toBe("png");
     expect(captureProps.times).toBeDefined();
@@ -605,6 +613,7 @@ describe("@pulse/ae-mcp tools", () => {
         time: 2.5,
         scale: 0.5,
         format: "png",
+        transferMode: "file",
       },
       { tier: "read", timeoutMs: 45_000 },
     );
@@ -626,11 +635,112 @@ describe("@pulse/ae-mcp tools", () => {
       mimeType: "image/png",
     });
 
-    const text = getTextBlock(content);
-    expect(text).toContain("Main Comp");
-    expect(text).toContain("2.5");
-    expect(text).toContain("960");
-    expect(text).toContain("540");
+    const meta = JSON.parse(getTextBlock(content)) as Record<string, unknown>;
+    expect(meta).toEqual({
+      compName: "Main Comp",
+      time: 2.5,
+      width: 960,
+      height: 540,
+      mimeType: "image/png",
+      byteLength: 14,
+    });
+    expect(meta).not.toHaveProperty("base64");
+    expect(meta).not.toHaveProperty("framePath");
+    expect(meta).not.toHaveProperty("sha256");
+  });
+
+  it("consumes file-backed loopback vision handoff for ae_capture_frame, unlinks temp file, omits framePath/sha256/base64 from JSON, and rejects tampered SHA-256", async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "pulse-ae-mcp-handoff-"));
+    const handoffDir = path.join(tempRoot, "handoff");
+
+    try {
+      const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 5, 6, 7, 8]);
+      let createdFramePath = "";
+      let tamperDigest = false;
+
+      const { client, invokeMock } = await createHarness(
+        async () => {
+          const handoff = await writeVisionHandoffFile(pngBytes, {
+            handoffDir,
+            extension: "png",
+            sweepStale: false,
+          });
+          createdFramePath = handoff.framePath;
+          return {
+            mimeType: "image/png" as const,
+            framePath: handoff.framePath,
+            sha256: tamperDigest ? "0".repeat(64) : handoff.sha256,
+            width: 960,
+            height: 540,
+            time: 1.25,
+            times: [1.25, 2.5],
+            isContactSheet: true,
+            compName: "Handoff Comp",
+            byteLength: handoff.byteLength,
+          };
+        },
+        { visionHandoffDir: handoffDir },
+      );
+
+      // 1. Valid file handoff
+      const okRes = await client.callTool({
+        name: "ae_capture_frame",
+        arguments: { compName: "Handoff Comp", times: [1.25, 2.5], columns: 2, scale: 0.5 },
+      });
+      expect(okRes.isError).toBeFalsy();
+      expect(invokeMock).toHaveBeenCalledWith(
+        AE_METHODS.CAPTURE_FRAME,
+        {
+          compName: "Handoff Comp",
+          times: [1.25, 2.5],
+          columns: 2,
+          scale: 0.5,
+          format: "png",
+          transferMode: "file",
+        },
+        { tier: "read", timeoutMs: 45_000 },
+      );
+
+      const content = okRes.content as ToolResultContent;
+      const imageBlock = content.find(
+        (c): c is { type: "image"; data: string; mimeType: string } => c.type === "image",
+      );
+      expect(imageBlock).toEqual({
+        type: "image",
+        mimeType: "image/png",
+        data: pngBytes.toString("base64"),
+      });
+
+      const meta = JSON.parse(getTextBlock(content)) as Record<string, unknown>;
+      expect(meta).toEqual({
+        compName: "Handoff Comp",
+        time: 1.25,
+        times: [1.25, 2.5],
+        isContactSheet: true,
+        width: 960,
+        height: 540,
+        mimeType: "image/png",
+        byteLength: pngBytes.byteLength,
+      });
+      expect(meta).not.toHaveProperty("base64");
+      expect(meta).not.toHaveProperty("framePath");
+      expect(meta).not.toHaveProperty("sha256");
+
+      // Temp handoff file must be deleted after consumption
+      await expect(fs.stat(createdFramePath)).rejects.toThrow();
+
+      // 2. Tampered SHA-256 rejected with ERR_AUTH_INVALID and temp file cleaned up
+      tamperDigest = true;
+      const badRes = await client.callTool({
+        name: "ae_capture_frame",
+        arguments: { compName: "Handoff Comp", time: 1.25 },
+      });
+      expect(badRes.isError).toBe(true);
+      expect(getTextBlock(badRes.content as ToolResultContent)).toContain("ERR_AUTH_INVALID");
+      await expect(fs.stat(createdFramePath)).rejects.toThrow();
+    } finally {
+      await fs.rm(tempRoot, { recursive: true, force: true });
+    }
   });
 
   it("returns contact-sheet image block and metadata including isContactSheet and times for ae_capture_frame", async () => {
@@ -662,6 +772,7 @@ describe("@pulse/ae-mcp tools", () => {
         columns: 3,
         scale: 0.5,
         format: "png",
+        transferMode: "file",
       },
       { tier: "read", timeoutMs: 45_000 },
     );

@@ -3,6 +3,8 @@ import {
   CaptureClipFilmstripSchema,
   CaptureClipModeSchema,
   CaptureClipQaSummarySchema,
+  Sha256HexSchema,
+  VisionTransferModeSchema,
 } from "./live-context.js";
 
 const TICKS_RE = /^\d+$/;
@@ -699,6 +701,7 @@ export const PremiereCaptureFrameParamsSchema = z
     sequenceId: z.string().min(1).optional(),
     timeSec: z.number().finite().nonnegative().optional(),
     format: z.enum(["png"]).default("png"),
+    transferMode: VisionTransferModeSchema.optional(),
   })
   .strict();
 export type PremiereCaptureFrameParams = z.infer<typeof PremiereCaptureFrameParamsSchema>;
@@ -706,7 +709,9 @@ export type PremiereCaptureFrameParams = z.infer<typeof PremiereCaptureFramePara
 export const PremiereCaptureFrameResultSchema = z
   .object({
     mimeType: z.literal("image/png"),
-    base64: z.string().min(1),
+    base64: z.string().min(1).optional(),
+    framePath: z.string().min(1).optional(),
+    sha256: Sha256HexSchema.optional(),
     width: z.number().int().positive(),
     height: z.number().int().positive(),
     timeSec: z.number().finite().nonnegative(),
@@ -714,7 +719,40 @@ export const PremiereCaptureFrameResultSchema = z
     sequenceName: z.string().min(1),
     byteLength: z.number().int().positive(),
   })
-  .strict();
+  .strict()
+  .superRefine((val, ctx) => {
+    const hasInline = val.base64 !== undefined;
+    const hasFramePath = val.framePath !== undefined;
+    const hasSha256 = val.sha256 !== undefined;
+
+    if (hasInline && (hasFramePath || hasSha256)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Provide either base64 or framePath with sha256, not both",
+      });
+      return;
+    }
+    if (hasFramePath && !hasSha256) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["sha256"],
+        message: "sha256 is required when framePath is provided",
+      });
+    }
+    if (hasSha256 && !hasFramePath) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["framePath"],
+        message: "framePath is required when sha256 is provided",
+      });
+    }
+    if (!hasInline && !hasFramePath && !hasSha256) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Either base64 or both framePath and sha256 must be provided",
+      });
+    }
+  });
 export type PremiereCaptureFrameResult = z.infer<typeof PremiereCaptureFrameResultSchema>;
 
 export const PremiereExportSequenceParamsSchema = z
