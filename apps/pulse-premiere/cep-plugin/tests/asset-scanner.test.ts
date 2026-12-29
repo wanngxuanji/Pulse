@@ -11,6 +11,8 @@ import {
 } from "@pulse/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  PremiereAssetIndexCacheSchema,
+  getDefaultPremiereAssetCachePath,
   getDefaultPremiereAssetLocations,
   readMogrtManifest,
   scanLocalPremiereAssets,
@@ -154,6 +156,221 @@ describe("getDefaultPremiereAssetLocations", () => {
     expect(locations.presetFileGlobs).toContain(
       "C:\\Users\\Editor\\Documents\\Adobe\\Premiere Pro\\25.0\\Profile-*\\Effect Presets and Custom Items.prfpset",
     );
+  });
+
+  it("returns clean POSIX macOS 2025 defaults with zero backslashes when homeDir is POSIX or platform is darwin", () => {
+    const locations = getDefaultPremiereAssetLocations({ HOME: "/Users/editor" }, "/Users/editor");
+
+    expect(locations.mogrtDirs).toEqual([
+      "/Users/editor/Library/Application Support/Adobe/Common/Motion Graphics Templates",
+      "/Applications/Adobe Premiere Pro 2025/Adobe Premiere Pro 2025.app/Contents/Essential Graphics",
+    ]);
+    expect(locations.lutDirs).toEqual([
+      "/Library/Application Support/Adobe/Common/LUTs",
+      "/Users/editor/Library/Application Support/Adobe/Common/LUTs",
+      "/Applications/Adobe Premiere Pro 2025/Adobe Premiere Pro 2025.app/Contents/Lumetri/LUTs",
+    ]);
+    expect(locations.presetFileGlobs).toEqual([
+      "/Users/editor/Documents/Adobe/Premiere Pro/25.0/Profile-*/Effect Presets and Custom Items.prfpset",
+    ]);
+
+    const allPaths = [...locations.mogrtDirs, ...locations.lutDirs, ...locations.presetFileGlobs];
+    for (const p of allPaths) {
+      expect(p).not.toContain("\\");
+    }
+  });
+
+  it("computes platform-appropriate default asset cache paths for Windows, macOS, and Linux", () => {
+    expect(
+      getDefaultPremiereAssetCachePath(
+        { LOCALAPPDATA: "C:\\Users\\Editor\\AppData\\Local" },
+        "C:\\Users\\Editor",
+        "win32",
+      ),
+    ).toBe("C:\\Users\\Editor\\AppData\\Local\\Pulse\\cache\\premiere-assets-v1.json");
+
+    expect(
+      getDefaultPremiereAssetCachePath({ HOME: "/Users/editor" }, "/Users/editor", "darwin"),
+    ).toBe("/Users/editor/Library/Caches/Pulse/premiere-assets-v1.json");
+
+    expect(
+      getDefaultPremiereAssetCachePath(
+        { XDG_CACHE_HOME: "/home/editor/.xdg-cache" },
+        "/home/editor",
+        "linux",
+      ),
+    ).toBe("/home/editor/.xdg-cache/pulse/premiere-assets-v1.json");
+  });
+});
+
+describe("Incremental asset index cache (premiere-assets-v1.json)", () => {
+  it("reuses cached MOGRT/LUT/preset metadata on warm rescan (<100ms, zero re-parses), invalidates modified entries, prunes deleted entries, and rebuilds corrupt caches", async () => {
+    const dir = await makeTempDir();
+    const mogrtDir = path.join(dir, "mogrts");
+    const lutDir = path.join(dir, "luts");
+    const presetFile = path.join(dir, "custom.prfpset");
+    const cacheFilePath = path.join(dir, "cache", "premiere-assets-v1.json");
+    await fs.mkdir(mogrtDir, { recursive: true });
+    await fs.mkdir(lutDir, { recursive: true });
+
+    const mogrtPaths: string[] = [];
+    for (let i = 1; i <= 5; i += 1) {
+      const mogrtPath = path.join(mogrtDir, `title-${i}.mogrt`);
+      mogrtPaths.push(mogrtPath);
+      await fs.writeFile(
+        mogrtPath,
+        buildSyntheticZip([
+          {
+            name: "definition.json",
+            content: Buffer.from(
+              JSON.stringify({
+                name: `Title Card ${i}`,
+                clientControls: [
+                  { id: `c-${i}`, name: `Headline ${i}`, controlType: "text", defaultValue: "Hi" },
+                ],
+              }),
+              "utf8",
+            ),
+            method: 8,
+          },
+        ]),
+      );
+    }
+
+    const lutA = path.join(lutDir, "FilmA.cube");
+    const lutB = path.join(lutDir, "FilmB.look");
+    await fs.writeFile(lutA, 'TITLE "FilmA"\n', "utf8");
+    await fs.writeFile(lutB, "<look/>", "utf8");
+    await fs.writeFile(
+      presetFile,
+      `<PremiereData><Item><Name>Whip Zoom</Name></Item><Item><Name>Glow Pulse</Name></Item></PremiereData>`,
+      "utf8",
+    );
+
+    // 1. Cold scan populates cache
+    const coldMisses: string[] = [];
+    const coldRes = await scanLocalPremiereAssets({
+      mogrtDirs: [mogrtDir],
+      lutDirs: [lutDir],
+      presetFiles: [presetFile],
+      cacheFilePath,
+      onCacheMiss: (p) => coldMisses.push(p),
+    });
+    expect(coldRes.warnings).toEqual([]);
+    expect(coldRes.assets).toHaveLength(9); // 5 mogrt + 2 lut + 2 preset
+    expect(coldMisses).toHaveLength(8); // 5 mogrt + 2 lut + 1 prfpset
+
+    const rawCache = JSON.parse(await fs.readFile(cacheFilePath, "utf8")) as unknown;
+    const parsedCache = PremiereAssetIndexCacheSchema.parse(rawCache);
+    expect(parsedCache.version).toBe(1);
+    expect(Object.keys(parsedCache.entries)).toHaveLength(8);
+
+    // 2. Warm rescan hits cache completely (zero re-inflates, < 100 ms)
+    const warmMisses: string[] = [];
+    const t0 = performance.now();
+    const warmRes = await scanLocalPremiereAssets({
+      mogrtDirs: [mogrtDir],
+      lutDirs: [lutDir],
+      presetFiles: [presetFile],
+      cacheFilePath,
+      onCacheMiss: (p) => warmMisses.push(p),
+    });
+    const elapsedMs = performance.now() - t0;
+    expect(warmMisses).toEqual([]);
+    expect(warmRes.assets).toEqual(coldRes.assets);
+    expect(elapsedMs).toBeLessThan(100);
+
+    // 3. Modifying one .mogrt invalidates ONLY that entry
+    const targetMogrt = mogrtPaths[0]!;
+    await fs.writeFile(
+      targetMogrt,
+      buildSyntheticZip([
+        {
+          name: "definition.json",
+          content: Buffer.from(
+            JSON.stringify({
+              name: "Title Card 1 Updated",
+              clientControls: [{ id: "c-1-v2", name: "New Headline", controlType: "text" }],
+            }),
+            "utf8",
+          ),
+          method: 8,
+        },
+      ]),
+    );
+    const futureTime = new Date(Date.now() + 5_000);
+    await fs.utimes(targetMogrt, futureTime, futureTime);
+
+    const modMisses: string[] = [];
+    const modRes = await scanLocalPremiereAssets({
+      mogrtDirs: [mogrtDir],
+      lutDirs: [lutDir],
+      presetFiles: [presetFile],
+      cacheFilePath,
+      onCacheMiss: (p) => modMisses.push(p),
+    });
+    expect(modMisses).toEqual([targetMogrt]);
+    expect(modRes.assets.find((a) => a.path === targetMogrt)?.name).toBe("Title Card 1 Updated");
+
+    // 4. Partial scan (includeMogrt only) does NOT prune cached LUTs or presets
+    await scanLocalPremiereAssets({
+      mogrtDirs: [mogrtDir],
+      includeMogrt: true,
+      includeLuts: false,
+      includePresets: false,
+      cacheFilePath,
+    });
+    const afterPartial = PremiereAssetIndexCacheSchema.parse(
+      JSON.parse(await fs.readFile(cacheFilePath, "utf8")),
+    );
+    expect(Object.keys(afterPartial.entries)).toHaveLength(8);
+
+    // 5. Deleting a .mogrt and a LUT prunes them from the cache on next full scan
+    await fs.unlink(mogrtPaths[4]!);
+    await fs.unlink(lutB);
+    const prunedMisses: string[] = [];
+    const prunedRes = await scanLocalPremiereAssets({
+      mogrtDirs: [mogrtDir],
+      lutDirs: [lutDir],
+      presetFiles: [presetFile],
+      cacheFilePath,
+      onCacheMiss: (p) => prunedMisses.push(p),
+    });
+    expect(prunedMisses).toEqual([]);
+    expect(prunedRes.assets).toHaveLength(7); // 4 mogrt + 1 lut + 2 preset
+    const afterPrune = PremiereAssetIndexCacheSchema.parse(
+      JSON.parse(await fs.readFile(cacheFilePath, "utf8")),
+    );
+    expect(Object.keys(afterPrune.entries)).toHaveLength(6); // 4 mogrt + 1 lut + 1 prfpset
+
+    // 6. Corrupt cache JSON rebuilds cleanly without failing scan
+    await fs.writeFile(cacheFilePath, "{corrupt-json!!", "utf8");
+    const rebuiltMisses: string[] = [];
+    const rebuiltRes = await scanLocalPremiereAssets({
+      mogrtDirs: [mogrtDir],
+      lutDirs: [lutDir],
+      presetFiles: [presetFile],
+      cacheFilePath,
+      onCacheMiss: (p) => rebuiltMisses.push(p),
+    });
+    expect(rebuiltRes.warnings).toEqual([]);
+    expect(rebuiltRes.assets).toHaveLength(7);
+    expect(rebuiltMisses).toHaveLength(6);
+    const rebuiltCache = PremiereAssetIndexCacheSchema.parse(
+      JSON.parse(await fs.readFile(cacheFilePath, "utf8")),
+    );
+    expect(Object.keys(rebuiltCache.entries)).toHaveLength(6);
+
+    // 7. cacheFilePath: null disables cache completely
+    const disabledMisses: string[] = [];
+    await scanLocalPremiereAssets({
+      mogrtDirs: [mogrtDir],
+      lutDirs: [lutDir],
+      presetFiles: [presetFile],
+      cacheFilePath: null,
+      onCacheMiss: (p) => disabledMisses.push(p),
+    });
+    expect(disabledMisses).toHaveLength(6);
   });
 });
 
@@ -381,6 +598,7 @@ describe("readMogrtManifest & .mogrt ZIP scanner", () => {
       mogrtDirs: [dir],
       lutDirs: [],
       presetFiles: [],
+      cacheFilePath: null,
     });
 
     expect(scanResult.assets).toHaveLength(1);
@@ -419,6 +637,7 @@ describe("LUT and .prfpset scanners", () => {
       mogrtDirs: [],
       lutDirs: [dir],
       presetFiles: [],
+      cacheFilePath: null,
     });
 
     expect(result.warnings).toEqual([]);
@@ -455,6 +674,7 @@ describe("LUT and .prfpset scanners", () => {
       mogrtDirs: [],
       lutDirs: [],
       presetFiles: [prfpsetPath],
+      cacheFilePath: null,
     });
 
     expect(result.warnings).toEqual([]);
@@ -500,6 +720,7 @@ describe("LUT and .prfpset scanners", () => {
       mogrtDirs: [],
       lutDirs: [],
       presetFiles: [prfpsetPath],
+      cacheFilePath: null,
     });
 
     expect(result.warnings).toEqual([]);
@@ -659,6 +880,7 @@ describe("ES3 host handleListInstalledEffects & PremiereCepHostAdapter integrati
         mogrtDirs: [mogrtDir],
         lutDirs: [lutDir],
         presetFiles: [presetFile],
+        cacheFilePath: path.join(dir, "premiere-assets-v1.json"),
       },
     });
 

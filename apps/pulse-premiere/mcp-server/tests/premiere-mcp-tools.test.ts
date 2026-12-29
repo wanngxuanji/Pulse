@@ -21,7 +21,7 @@ import {
   type SilenceAnalysis,
   type TranscriptResult,
 } from "@pulse/protocol";
-import type { PulseAgentClient } from "@pulse/security";
+import { writeVisionHandoffFile, type PulseAgentClient } from "@pulse/security";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseCliArgs } from "../src/cli.js";
 import {
@@ -226,6 +226,7 @@ async function createHarness(
     opts: { tier: PermissionTier; timeoutMs?: number },
   ) => Promise<unknown>,
   mediaOverrides?: Partial<PremiereMediaServices>,
+  opts?: { visionHandoffDir?: string },
 ): Promise<TestHarness> {
   const notificationListeners = new Set<(notification: RpcNotification) => void>();
   const invokeMock = vi.fn(
@@ -247,7 +248,11 @@ async function createHarness(
   };
   const mediaServices = createMockMediaServices(mediaOverrides);
 
-  const server = createPremiereMcpServer({ invoker, mediaServices });
+  const server = createPremiereMcpServer({
+    invoker,
+    mediaServices,
+    ...(opts?.visionHandoffDir !== undefined ? { visionHandoffDir: opts.visionHandoffDir } : {}),
+  });
   const client = new Client({ name: "test-premiere-mcp-client", version: "0.1.0" });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
 
@@ -758,7 +763,7 @@ describe("@pulse/premiere-mcp tools", () => {
     expect(resolvePremiereToolTier(PREMIERE_METHODS.CHECKPOINT_SEQUENCE)).toBe("mutate");
   });
 
-  it("emits native MCP image block and concise JSON metadata for premiere_capture_frame", async () => {
+  it("emits native MCP image block and concise JSON metadata for premiere_capture_frame (inline fallback)", async () => {
     const fakeBase64 = Buffer.from("fake-premiere-png").toString("base64");
     const capturePayload = {
       mimeType: "image/png" as const,
@@ -772,6 +777,10 @@ describe("@pulse/premiere-mcp tools", () => {
     };
 
     const { client, invokeMock } = await createHarness(async () => capturePayload);
+    const { tools } = await client.listTools();
+    const captureTool = tools.find((t) => t.name === "premiere_capture_frame");
+    expect(Object.keys(captureTool?.inputSchema.properties ?? {})).not.toContain("transferMode");
+
     const result = await client.callTool({
       name: "premiere_capture_frame",
       arguments: { sequenceId: "seq-1", timeSec: 3.5, format: "png" },
@@ -780,7 +789,7 @@ describe("@pulse/premiere-mcp tools", () => {
     expect(result.isError).toBeFalsy();
     expect(invokeMock).toHaveBeenCalledWith(
       PREMIERE_METHODS.CAPTURE_FRAME,
-      { sequenceId: "seq-1", timeSec: 3.5, format: "png" },
+      { sequenceId: "seq-1", timeSec: 3.5, format: "png", transferMode: "file" },
       { tier: "read", timeoutMs: 45_000 },
     );
 
@@ -803,6 +812,94 @@ describe("@pulse/premiere-mcp tools", () => {
       height: 1080,
       byteLength: 17,
     });
+    expect(meta).not.toHaveProperty("base64");
+    expect(meta).not.toHaveProperty("framePath");
+  });
+
+  it("consumes file-backed loopback vision handoff for premiere_capture_frame, unlinks temp file, omits framePath/base64 from JSON, and rejects tampered SHA-256", async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "pulse-premiere-mcp-handoff-"));
+    const handoffDir = path.join(tempRoot, "handoff");
+
+    try {
+      const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+      let createdFramePath = "";
+      let tamperDigest = false;
+
+      const { client, invokeMock } = await createHarness(
+        async () => {
+          const handoff = await writeVisionHandoffFile(pngBytes, {
+            handoffDir,
+            extension: "png",
+            sweepStale: false,
+          });
+          createdFramePath = handoff.framePath;
+          return {
+            mimeType: "image/png" as const,
+            framePath: handoff.framePath,
+            sha256: tamperDigest ? "0".repeat(64) : handoff.sha256,
+            width: 1920,
+            height: 1080,
+            timeSec: 4.25,
+            timecode: "00:00:04:07",
+            sequenceName: "Handoff Seq",
+            byteLength: handoff.byteLength,
+          };
+        },
+        undefined,
+        { visionHandoffDir: handoffDir },
+      );
+
+      // 1. Valid file handoff
+      const okRes = await client.callTool({
+        name: "premiere_capture_frame",
+        arguments: { sequenceId: "seq-1", timeSec: 4.25 },
+      });
+      expect(okRes.isError).toBeFalsy();
+      expect(invokeMock).toHaveBeenCalledWith(
+        PREMIERE_METHODS.CAPTURE_FRAME,
+        { sequenceId: "seq-1", timeSec: 4.25, format: "png", transferMode: "file" },
+        { tier: "read", timeoutMs: 45_000 },
+      );
+
+      const content = okRes.content as ToolResultContent;
+      const imageBlock = content.find(
+        (c): c is { type: "image"; data: string; mimeType: string } => c.type === "image",
+      );
+      expect(imageBlock).toEqual({
+        type: "image",
+        mimeType: "image/png",
+        data: pngBytes.toString("base64"),
+      });
+
+      const meta = JSON.parse(getTextBlock(content)) as Record<string, unknown>;
+      expect(meta).toEqual({
+        sequenceName: "Handoff Seq",
+        timeSec: 4.25,
+        timecode: "00:00:04:07",
+        width: 1920,
+        height: 1080,
+        mimeType: "image/png",
+        byteLength: pngBytes.byteLength,
+      });
+      expect(meta).not.toHaveProperty("base64");
+      expect(meta).not.toHaveProperty("framePath");
+      expect(meta).not.toHaveProperty("sha256");
+
+      // Handoff file must be deleted after consumption
+      await expect(fs.stat(createdFramePath)).rejects.toThrow();
+
+      // 2. Tampered SHA-256 rejected with ERR_AUTH_INVALID and temp file cleaned up
+      tamperDigest = true;
+      const badRes = await client.callTool({
+        name: "premiere_capture_frame",
+        arguments: { sequenceId: "seq-1", timeSec: 4.25 },
+      });
+      expect(badRes.isError).toBe(true);
+      expect(getTextBlock(badRes.content as ToolResultContent)).toContain("ERR_AUTH_INVALID");
+      await expect(fs.stat(createdFramePath)).rejects.toThrow();
+    } finally {
+      await fs.rm(tempRoot, { recursive: true, force: true });
+    }
   });
 
   it("emits JSON metadata (with clipPath, without base64 bloat) plus native MCP image block for premiere_capture_clip", async () => {

@@ -1,9 +1,15 @@
-import type { Dirent } from "node:fs";
+import { randomUUID } from "node:crypto";
+import type { Dirent, Stats } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { inflateRawSync } from "node:zlib";
-import type { PremiereInstalledAsset, PremiereMogrtControl } from "@pulse/protocol";
+import {
+  PremiereInstalledAssetSchema,
+  type PremiereInstalledAsset,
+  type PremiereMogrtControl,
+} from "@pulse/protocol";
+import { z } from "zod";
 
 const EOCD_SIGNATURE = 0x06054b50;
 const CDH_SIGNATURE = 0x02014b50;
@@ -17,6 +23,26 @@ const MAX_DIR_DEPTH = 16;
 const MAX_CONTROL_DEPTH = 8;
 const MOGRT_EXT_RE = /\.mogrt$/i;
 const LUT_EXT_RE = /\.(cube|look)$/i;
+const CACHE_RENAME_RETRY_LIMIT = 5;
+
+export const PremiereAssetIndexCacheEntrySchema = z
+  .object({
+    mtimeMs: z.number().finite(),
+    size: z.number().int().nonnegative(),
+    includeMogrtControls: z.boolean().optional(),
+    assets: z.array(PremiereInstalledAssetSchema),
+    warnings: z.array(z.string()),
+  })
+  .strict();
+export type PremiereAssetIndexCacheEntry = z.infer<typeof PremiereAssetIndexCacheEntrySchema>;
+
+export const PremiereAssetIndexCacheSchema = z
+  .object({
+    version: z.literal(1),
+    entries: z.record(z.string(), PremiereAssetIndexCacheEntrySchema),
+  })
+  .strict();
+export type PremiereAssetIndexCache = z.infer<typeof PremiereAssetIndexCacheSchema>;
 
 export interface LocalAssetScanOptions {
   mogrtDirs?: string[];
@@ -27,6 +53,8 @@ export interface LocalAssetScanOptions {
   includePresets?: boolean;
   includeMogrtControls?: boolean;
   maxMogrtBytes?: number;
+  cacheFilePath?: string | null;
+  onCacheMiss?: (filePath: string) => void;
 }
 
 export interface LocalAssetScanResult {
@@ -34,32 +62,109 @@ export interface LocalAssetScanResult {
   warnings: string[];
 }
 
+function isWindowsPathStyle(
+  env: NodeJS.ProcessEnv,
+  homeDir?: string,
+  platform?: NodeJS.Platform,
+): boolean {
+  if (platform !== undefined) {
+    return platform === "win32";
+  }
+  if (homeDir !== undefined) {
+    if (homeDir.startsWith("/")) {
+      return false;
+    }
+    if (homeDir.includes("\\") || /^[a-zA-Z]:/.test(homeDir)) {
+      return true;
+    }
+  }
+  if (env.APPDATA && /^[a-zA-Z]:/.test(env.APPDATA)) {
+    return true;
+  }
+  if (env.USERPROFILE && (env.USERPROFILE.includes("\\") || /^[a-zA-Z]:/.test(env.USERPROFILE))) {
+    return true;
+  }
+  if (env.HOME && env.HOME.startsWith("/") && !env.USERPROFILE && !env.APPDATA) {
+    return false;
+  }
+  return process.platform === "win32";
+}
+
+export function getDefaultPremiereAssetCachePath(
+  env: NodeJS.ProcessEnv = process.env,
+  homeDir?: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  if (platform === "win32") {
+    const resolvedHome = homeDir ?? env.USERPROFILE ?? env.HOME ?? os.homedir();
+    const localAppData = env.LOCALAPPDATA ?? path.win32.join(resolvedHome, "AppData", "Local");
+    return path.win32.join(localAppData, "Pulse", "cache", "premiere-assets-v1.json");
+  }
+
+  const resolvedHome = homeDir ?? env.HOME ?? env.USERPROFILE ?? os.homedir();
+  if (platform === "darwin") {
+    return path.posix.join(resolvedHome, "Library", "Caches", "Pulse", "premiere-assets-v1.json");
+  }
+
+  const xdgCache = env.XDG_CACHE_HOME ?? path.posix.join(resolvedHome, ".cache");
+  return path.posix.join(xdgCache, "pulse", "premiere-assets-v1.json");
+}
+
 export function getDefaultPremiereAssetLocations(
   env: NodeJS.ProcessEnv = process.env,
   homeDir?: string,
+  platform?: NodeJS.Platform,
 ): { mogrtDirs: string[]; lutDirs: string[]; presetFileGlobs: string[] } {
-  const resolvedHome = homeDir ?? env.USERPROFILE ?? env.HOME ?? os.homedir();
-  const useWin32 =
-    process.platform === "win32" ||
-    resolvedHome.includes("\\") ||
-    /^[a-zA-Z]:/.test(resolvedHome) ||
-    Boolean(env.APPDATA && /^[a-zA-Z]:/.test(env.APPDATA));
-  const joinPath = useWin32 ? path.win32.join : path.join;
+  const useWin32 = isWindowsPathStyle(env, homeDir, platform);
 
-  const appData = env.APPDATA ?? joinPath(resolvedHome, "AppData", "Roaming");
-  const programFiles = env.ProgramFiles ?? "C:\\Program Files";
+  if (useWin32) {
+    const resolvedHome = homeDir ?? env.USERPROFILE ?? env.HOME ?? os.homedir();
+    const appData = env.APPDATA ?? path.win32.join(resolvedHome, "AppData", "Roaming");
+    const programFiles = env.ProgramFiles ?? "C:\\Program Files";
 
+    return {
+      mogrtDirs: [
+        path.win32.join(appData, "Adobe", "Common", "Motion Graphics Templates"),
+        path.win32.join(programFiles, "Adobe", "Adobe Premiere Pro 2025", "Essential Graphics"),
+      ],
+      lutDirs: [
+        path.win32.join(programFiles, "Adobe", "Adobe Premiere Pro 2025", "Lumetri", "LUTs"),
+        path.win32.join(appData, "Adobe", "Common", "LUTs"),
+      ],
+      presetFileGlobs: [
+        path.win32.join(
+          resolvedHome,
+          "Documents",
+          "Adobe",
+          "Premiere Pro",
+          "25.0",
+          "Profile-*",
+          "Effect Presets and Custom Items.prfpset",
+        ),
+      ],
+    };
+  }
+
+  const resolvedHome = homeDir ?? env.HOME ?? env.USERPROFILE ?? os.homedir();
   return {
     mogrtDirs: [
-      joinPath(appData, "Adobe", "Common", "Motion Graphics Templates"),
-      path.win32.join(programFiles, "Adobe", "Adobe Premiere Pro 2025", "Essential Graphics"),
+      path.posix.join(
+        resolvedHome,
+        "Library",
+        "Application Support",
+        "Adobe",
+        "Common",
+        "Motion Graphics Templates",
+      ),
+      "/Applications/Adobe Premiere Pro 2025/Adobe Premiere Pro 2025.app/Contents/Essential Graphics",
     ],
     lutDirs: [
-      path.win32.join(programFiles, "Adobe", "Adobe Premiere Pro 2025", "Lumetri", "LUTs"),
-      joinPath(appData, "Adobe", "Common", "LUTs"),
+      "/Library/Application Support/Adobe/Common/LUTs",
+      path.posix.join(resolvedHome, "Library", "Application Support", "Adobe", "Common", "LUTs"),
+      "/Applications/Adobe Premiere Pro 2025/Adobe Premiere Pro 2025.app/Contents/Lumetri/LUTs",
     ],
     presetFileGlobs: [
-      joinPath(
+      path.posix.join(
         resolvedHome,
         "Documents",
         "Adobe",
@@ -275,18 +380,23 @@ interface InternalMogrtParseResult {
 async function parseMogrtArchive(
   filePath: string,
   maxMogrtBytes: number,
+  preStat?: Stats,
 ): Promise<InternalMogrtParseResult> {
   const fallbackName = getFallbackMogrtName(filePath);
   const warnings: string[] = [];
 
-  let stat: Awaited<ReturnType<typeof fs.stat>>;
-  try {
-    stat = await fs.stat(filePath);
-  } catch (err) {
-    warnings.push(
-      `Failed to stat .mogrt archive "${filePath}": ${err instanceof Error ? err.message : String(err)}`,
-    );
-    return { valid: false, name: fallbackName, controls: [], warnings };
+  let stat: Stats;
+  if (preStat) {
+    stat = preStat;
+  } else {
+    try {
+      stat = await fs.stat(filePath);
+    } catch (err) {
+      warnings.push(
+        `Failed to stat .mogrt archive "${filePath}": ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return { valid: false, name: fallbackName, controls: [], warnings };
+    }
   }
 
   if (stat.size > maxMogrtBytes) {
@@ -622,32 +732,18 @@ function decodeXmlEntities(text: string): string {
   );
 }
 
-async function scanPrfpsetFile(
+async function parsePrfpsetFile(
   filePath: string,
-  assets: PremiereInstalledAsset[],
-  warnings: string[],
-): Promise<void> {
-  let stat: Awaited<ReturnType<typeof fs.stat>>;
-  try {
-    stat = await fs.stat(filePath);
-  } catch (err) {
-    const code =
-      typeof err === "object" && err !== null && "code" in err
-        ? (err as { code?: unknown }).code
-        : undefined;
-    if (code !== "ENOENT") {
-      warnings.push(
-        `Failed to access preset file "${filePath}": ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-    return;
-  }
+  stat: Stats,
+): Promise<{ assets: PremiereInstalledAsset[]; warnings: string[] }> {
+  const assets: PremiereInstalledAsset[] = [];
+  const warnings: string[] = [];
 
   if (stat.size > MAX_PRFSET_BYTES) {
     warnings.push(
       `Skipped oversized .prfpset file "${filePath}" (${stat.size} bytes exceeds ${MAX_PRFSET_BYTES}-byte limit)`,
     );
-    return;
+    return { assets, warnings };
   }
 
   let xml: string;
@@ -657,7 +753,7 @@ async function scanPrfpsetFile(
     warnings.push(
       `Failed to read .prfpset file "${filePath}": ${err instanceof Error ? err.message : String(err)}`,
     );
-    return;
+    return { assets, warnings };
   }
 
   const seen = new Set<string>();
@@ -678,6 +774,87 @@ async function scanPrfpsetFile(
       readOnly: true,
     });
   }
+
+  return { assets, warnings };
+}
+
+function normalizeCacheKey(filePath: string): string {
+  const resolved = path.resolve(filePath);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function classifyCacheKeyKind(key: string): "mogrt" | "lut" | "preset" {
+  if (MOGRT_EXT_RE.test(key)) {
+    return "mogrt";
+  }
+  if (LUT_EXT_RE.test(key)) {
+    return "lut";
+  }
+  return "preset";
+}
+
+function getErrorCode(err: unknown): string | undefined {
+  if (typeof err === "object" && err !== null && "code" in err) {
+    const code = (err as { code?: unknown }).code;
+    return typeof code === "string" ? code : undefined;
+  }
+  return undefined;
+}
+
+async function loadAssetIndexCache(
+  cacheFilePath: string,
+): Promise<{ cache: PremiereAssetIndexCache; needsRewrite: boolean }> {
+  const emptyCache: PremiereAssetIndexCache = { version: 1, entries: {} };
+  let raw: string;
+  try {
+    raw = await fs.readFile(cacheFilePath, "utf8");
+  } catch (err) {
+    if (getErrorCode(err) === "ENOENT") {
+      return { cache: emptyCache, needsRewrite: false };
+    }
+    return { cache: emptyCache, needsRewrite: true };
+  }
+
+  let json: unknown;
+  try {
+    json = JSON.parse(raw);
+  } catch {
+    return { cache: emptyCache, needsRewrite: true };
+  }
+
+  const parsed = PremiereAssetIndexCacheSchema.safeParse(json);
+  if (!parsed.success) {
+    return { cache: emptyCache, needsRewrite: true };
+  }
+
+  return { cache: parsed.data, needsRewrite: false };
+}
+
+async function writeAssetIndexCacheAtomically(
+  cacheFilePath: string,
+  cache: PremiereAssetIndexCache,
+): Promise<void> {
+  const dir = path.dirname(cacheFilePath);
+  const tmpPath = `${cacheFilePath}.${randomUUID()}.tmp`;
+  try {
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(tmpPath, JSON.stringify(cache), "utf8");
+    for (let attempt = 0; attempt < CACHE_RENAME_RETRY_LIMIT; attempt += 1) {
+      try {
+        await fs.rename(tmpPath, cacheFilePath);
+        return;
+      } catch (err) {
+        const code = getErrorCode(err);
+        if ((code === "EPERM" || code === "EBUSY") && attempt < CACHE_RENAME_RETRY_LIMIT - 1) {
+          await new Promise((resolve) => setTimeout(resolve, 10 * (attempt + 1)));
+          continue;
+        }
+        throw err;
+      }
+    }
+  } catch {
+    await fs.unlink(tmpPath).catch(() => undefined);
+  }
 }
 
 export async function scanLocalPremiereAssets(
@@ -689,9 +866,22 @@ export async function scanLocalPremiereAssets(
   const includePresets = options.includePresets ?? true;
   const includeMogrtControls = options.includeMogrtControls ?? true;
   const maxMogrtBytes = options.maxMogrtBytes ?? DEFAULT_MAX_MOGRT_BYTES;
+  const cacheFilePath =
+    options.cacheFilePath === null
+      ? null
+      : (options.cacheFilePath ?? getDefaultPremiereAssetCachePath());
+
+  let cache: PremiereAssetIndexCache = { version: 1, entries: {} };
+  let cacheDirty = false;
+  if (cacheFilePath !== null) {
+    const loaded = await loadAssetIndexCache(cacheFilePath);
+    cache = loaded.cache;
+    cacheDirty = loaded.needsRewrite;
+  }
 
   const assets: PremiereInstalledAsset[] = [];
   const warnings: string[] = [];
+  const seenKeys = new Set<string>();
 
   if (includeMogrt) {
     const mogrtDirs = options.mogrtDirs ?? defaults.mogrtDirs;
@@ -702,22 +892,61 @@ export async function scanLocalPremiereAssets(
     mogrtFiles.sort();
 
     for (const filePath of mogrtFiles) {
-      const parsed = await parseMogrtArchive(filePath, maxMogrtBytes);
+      const key = normalizeCacheKey(filePath);
+      let st: Stats;
+      try {
+        st = await fs.stat(filePath);
+      } catch (err) {
+        warnings.push(
+          `Failed to stat .mogrt archive "${filePath}": ${err instanceof Error ? err.message : String(err)}`,
+        );
+        continue;
+      }
+
+      seenKeys.add(key);
+      const cached = cacheFilePath !== null ? cache.entries[key] : undefined;
+      if (
+        cached !== undefined &&
+        cached.mtimeMs === st.mtimeMs &&
+        cached.size === st.size &&
+        cached.includeMogrtControls === includeMogrtControls
+      ) {
+        assets.push(...cached.assets);
+        warnings.push(...cached.warnings);
+        continue;
+      }
+
+      options.onCacheMiss?.(filePath);
+      const parsed = await parseMogrtArchive(filePath, maxMogrtBytes, st);
+      const fileAssets: PremiereInstalledAsset[] = parsed.valid
+        ? [
+            {
+              kind: "mogrt",
+              name: parsed.name,
+              category: "Graphics Templates (.mogrt)",
+              path: filePath,
+              source: "filesystem",
+              readOnly: false,
+              ...(includeMogrtControls ? { controls: parsed.controls } : {}),
+            },
+          ]
+        : [];
+
       if (parsed.warnings.length > 0) {
         warnings.push(...parsed.warnings);
       }
-      if (!parsed.valid) {
-        continue;
+      assets.push(...fileAssets);
+
+      if (cacheFilePath !== null) {
+        cache.entries[key] = {
+          mtimeMs: st.mtimeMs,
+          size: st.size,
+          includeMogrtControls,
+          assets: fileAssets,
+          warnings: parsed.warnings,
+        };
+        cacheDirty = true;
       }
-      assets.push({
-        kind: "mogrt",
-        name: parsed.name,
-        category: "Graphics Templates (.mogrt)",
-        path: filePath,
-        source: "filesystem",
-        readOnly: false,
-        ...(includeMogrtControls ? { controls: parsed.controls } : {}),
-      });
     }
   }
 
@@ -730,16 +959,51 @@ export async function scanLocalPremiereAssets(
     lutFiles.sort();
 
     for (const filePath of lutFiles) {
+      const key = normalizeCacheKey(filePath);
+      let st: Stats;
+      try {
+        st = await fs.stat(filePath);
+      } catch (err) {
+        if (getErrorCode(err) !== "ENOENT") {
+          warnings.push(
+            `Failed to stat LUT file "${filePath}": ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+        continue;
+      }
+
+      seenKeys.add(key);
+      const cached = cacheFilePath !== null ? cache.entries[key] : undefined;
+      if (cached !== undefined && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+        assets.push(...cached.assets);
+        warnings.push(...cached.warnings);
+        continue;
+      }
+
+      options.onCacheMiss?.(filePath);
       const base = path.basename(filePath);
       const name = base.replace(LUT_EXT_RE, "").trim() || base;
-      assets.push({
-        kind: "lut",
-        name,
-        category: "Lumetri LUTs",
-        path: filePath,
-        source: "filesystem",
-        readOnly: false,
-      });
+      const fileAssets: PremiereInstalledAsset[] = [
+        {
+          kind: "lut",
+          name,
+          category: "Lumetri LUTs",
+          path: filePath,
+          source: "filesystem",
+          readOnly: false,
+        },
+      ];
+      assets.push(...fileAssets);
+
+      if (cacheFilePath !== null) {
+        cache.entries[key] = {
+          mtimeMs: st.mtimeMs,
+          size: st.size,
+          assets: fileAssets,
+          warnings: [],
+        };
+        cacheDirty = true;
+      }
     }
   }
 
@@ -747,7 +1011,64 @@ export async function scanLocalPremiereAssets(
     const presetFiles =
       options.presetFiles ?? (await expandPresetFileGlobs(defaults.presetFileGlobs));
     for (const presetFile of presetFiles) {
-      await scanPrfpsetFile(presetFile, assets, warnings);
+      const key = normalizeCacheKey(presetFile);
+      let st: Stats;
+      try {
+        st = await fs.stat(presetFile);
+      } catch (err) {
+        if (getErrorCode(err) !== "ENOENT") {
+          warnings.push(
+            `Failed to access preset file "${presetFile}": ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+        continue;
+      }
+
+      seenKeys.add(key);
+      const cached = cacheFilePath !== null ? cache.entries[key] : undefined;
+      if (cached !== undefined && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+        assets.push(...cached.assets);
+        warnings.push(...cached.warnings);
+        continue;
+      }
+
+      options.onCacheMiss?.(presetFile);
+      const parsed = await parsePrfpsetFile(presetFile, st);
+      assets.push(...parsed.assets);
+      if (parsed.warnings.length > 0) {
+        warnings.push(...parsed.warnings);
+      }
+
+      if (cacheFilePath !== null) {
+        cache.entries[key] = {
+          mtimeMs: st.mtimeMs,
+          size: st.size,
+          assets: parsed.assets,
+          warnings: parsed.warnings,
+        };
+        cacheDirty = true;
+      }
+    }
+  }
+
+  if (cacheFilePath !== null) {
+    for (const existingKey of Object.keys(cache.entries)) {
+      if (seenKeys.has(existingKey)) {
+        continue;
+      }
+      const kind = classifyCacheKeyKind(existingKey);
+      if (
+        (kind === "mogrt" && includeMogrt) ||
+        (kind === "lut" && includeLuts) ||
+        (kind === "preset" && includePresets)
+      ) {
+        delete cache.entries[existingKey];
+        cacheDirty = true;
+      }
+    }
+
+    if (cacheDirty) {
+      await writeAssetIndexCacheAtomically(cacheFilePath, cache);
     }
   }
 

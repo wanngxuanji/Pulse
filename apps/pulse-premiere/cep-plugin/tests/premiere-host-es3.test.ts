@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -31,6 +32,7 @@ import {
   PulseError,
   type ExecutionContext,
 } from "@pulse/protocol";
+import { readAndConsumeVisionHandoffFile } from "@pulse/security";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { PremiereCepHostAdapter, resolvePremiereMethodTier } from "../src/premiere-host-adapter.js";
 
@@ -2842,7 +2844,10 @@ describe("PremiereCepHostAdapter", () => {
     expect(path.basename(capturedStem)).toMatch(/^pulseframe_[a-f0-9]+$/);
 
     // Composited over [0, 0, 0]: output alpha must be 255 on all pixels
-    const decoded = decodeRgbaPng(Buffer.from(parsed.base64, "base64"));
+    expect(parsed.base64).toBeDefined();
+    expect(parsed.framePath).toBeUndefined();
+    expect(parsed.sha256).toBeUndefined();
+    const decoded = decodeRgbaPng(Buffer.from(parsed.base64!, "base64"));
     expect(decoded.width).toBe(2);
     expect(decoded.height).toBe(1);
     expect(decoded.pixels[0]).toBe(Math.round((200 * 128) / 255));
@@ -2856,6 +2861,83 @@ describe("PremiereCepHostAdapter", () => {
 
     // Temp PNG must be unlinked in finally
     await expect(fs.stat(writtenPngPath)).rejects.toThrow();
+  });
+
+  it("capture_frame supports transferMode='file' loopback handoff (writes opaque PNG + SHA-256, omits base64) and transferMode='inline'", async () => {
+    const tempDir = await makeTempDir();
+    const handoffDir = path.join(tempDir, "vision-handoff");
+    let writtenPngPath = "";
+
+    const adapter = new PremiereCepHostAdapter({
+      tempDir,
+      visionHandoffDir: handoffDir,
+      hostJsxPath: "C:\\Pulse\\host.jsx",
+      hostHash: "d".repeat(64),
+      evalScript: async (script) => {
+        const match = /__pulsePremiereDispatch\(("(?:\\.|[^"\\])*")\)/.exec(script);
+        expect(match).not.toBeNull();
+        const payload = JSON.parse(JSON.parse(match![1]!) as string) as {
+          method: string;
+          params: { outputStem: string };
+        };
+        writtenPngPath = `${payload.params.outputStem}.png`;
+        const rgba = new Uint8Array([120, 60, 240, 128, 0, 255, 0, 0]);
+        await fs.writeFile(writtenPngPath, createRgbaPng(2, 1, rgba));
+
+        return JSON.stringify({
+          ok: true,
+          data: {
+            outputPath: writtenPngPath,
+            width: 2,
+            height: 1,
+            timeSec: 2.25,
+            timecode: "00:00:02:07",
+            sequenceName: "Main Edit",
+          },
+        });
+      },
+    });
+
+    // 1. File-backed loopback handoff
+    const fileRes = PremiereCaptureFrameResultSchema.parse(
+      await adapter.execute(
+        PREMIERE_METHODS.CAPTURE_FRAME,
+        { timeSec: 2.25, format: "png", transferMode: "file" },
+        readCtx,
+      ),
+    );
+    expect(fileRes.base64).toBeUndefined();
+    expect(fileRes.framePath).toBeDefined();
+    expect(fileRes.sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(path.dirname(fileRes.framePath!)).toBe(await fs.realpath(handoffDir));
+    // Raw ExtendScript export temp PNG is already unlinked
+    await expect(fs.stat(writtenPngPath)).rejects.toThrow();
+
+    const diskBytes = await fs.readFile(fileRes.framePath!);
+    expect(createHash("sha256").update(diskBytes).digest("hex")).toBe(fileRes.sha256);
+    expect(fileRes.byteLength).toBe(diskBytes.byteLength);
+
+    const consumed = await readAndConsumeVisionHandoffFile(fileRes.framePath!, fileRes.sha256!, {
+      handoffDir,
+    });
+    const decoded = decodeRgbaPng(consumed);
+    expect(decoded.pixels[0]).toBe(Math.round((120 * 128) / 255));
+    expect(decoded.pixels[3]).toBe(255);
+    expect(decoded.pixels[7]).toBe(255);
+    // Handoff file consumed & deleted
+    await expect(fs.stat(fileRes.framePath!)).rejects.toThrow();
+
+    // 2. Explicit inline mode returns base64 and omits framePath/sha256
+    const inlineRes = PremiereCaptureFrameResultSchema.parse(
+      await adapter.execute(
+        PREMIERE_METHODS.CAPTURE_FRAME,
+        { timeSec: 2.25, format: "png", transferMode: "inline" },
+        readCtx,
+      ),
+    );
+    expect(inlineRes.base64).toBeDefined();
+    expect(inlineRes.framePath).toBeUndefined();
+    expect(inlineRes.sha256).toBeUndefined();
   });
 
   it("prevents concurrent execute() TOCTOU races before host bootstrap metadata is cached", async () => {

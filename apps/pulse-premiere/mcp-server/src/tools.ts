@@ -73,6 +73,7 @@ import {
   type SilenceAnalysis,
   type TranscriptResult,
 } from "@pulse/protocol";
+import { readAndConsumeVisionHandoffFile } from "@pulse/security";
 import { extractPremiereProjectStyle, extractReferenceBreakdown } from "@pulse/skill-manager";
 import { z } from "zod";
 
@@ -138,6 +139,10 @@ const DESTRUCTIVE_ANNOTATIONS = {
   destructiveHint: true,
   idempotentHint: false,
 } as const;
+
+const PremiereCaptureFramePublicParamsSchema = PremiereCaptureFrameParamsSchema.omit({
+  transferMode: true,
+});
 
 const PremiereCheckpointSequenceAdvertisedSchema = z
   .object({
@@ -549,6 +554,10 @@ export function registerPremiereResources(server: McpServer, invoker: PremiereRp
   }
 }
 
+export interface RegisterPremiereToolsOptions {
+  visionHandoffDir?: string;
+}
+
 /**
  * Registers all 32 Premiere Pro MCP tools (24 Premiere Pro bridge tools + 8 local media/SFX tools).
  */
@@ -556,6 +565,7 @@ export function registerPremiereTools(
   server: McpServer,
   invoker: PremiereRpcInvoker,
   mediaServices: PremiereMediaServices,
+  options?: RegisterPremiereToolsOptions,
 ): void {
   // ── 24 Premiere Pro Bridge Tools ────────────────────────────────────────────
 
@@ -705,33 +715,52 @@ export function registerPremiereTools(
     {
       description:
         "Capture a Premiere Pro sequence frame as an opaque PNG (alpha composited over black) and return both a native MCP image block and concise metadata JSON.",
-      inputSchema: PremiereCaptureFrameParamsSchema,
+      inputSchema: PremiereCaptureFramePublicParamsSchema,
       annotations: READ_ANNOTATIONS,
     },
     async (args: unknown) => {
       try {
-        const parsedParams = PremiereCaptureFrameParamsSchema.safeParse(args ?? {});
+        const parsedParams = PremiereCaptureFramePublicParamsSchema.safeParse(args ?? {});
         if (!parsedParams.success) {
           throw new PulseError(
             "ERR_INVALID_PARAMS",
             parsedParams.error.issues.map((i) => i.message).join("; ") || "Invalid tool arguments",
           );
         }
-        const raw = await invoker.invoke(PREMIERE_METHODS.CAPTURE_FRAME, parsedParams.data, {
-          tier: "read",
-          timeoutMs: CAPTURE_FRAME_TIMEOUT_MS,
-        });
+        const raw = await invoker.invoke(
+          PREMIERE_METHODS.CAPTURE_FRAME,
+          { ...parsedParams.data, transferMode: "file" },
+          {
+            tier: "read",
+            timeoutMs: CAPTURE_FRAME_TIMEOUT_MS,
+          },
+        );
         const result = validateResult(
           PREMIERE_METHODS.CAPTURE_FRAME,
           PremiereCaptureFrameResultSchema,
           raw,
         );
+        let base64Data: string;
+        if (result.framePath && result.sha256) {
+          const pngBytes = await readAndConsumeVisionHandoffFile(
+            result.framePath,
+            result.sha256,
+            options?.visionHandoffDir !== undefined
+              ? { handoffDir: options.visionHandoffDir }
+              : undefined,
+          );
+          base64Data = pngBytes.toString("base64");
+        } else if (result.base64) {
+          base64Data = result.base64;
+        } else {
+          throw new PulseError("ERR_HOST_EXECUTION", "Captured frame response missing image data");
+        }
         return {
           content: [
             {
               type: "image",
               mimeType: result.mimeType,
-              data: result.base64,
+              data: base64Data,
             },
             {
               type: "text",

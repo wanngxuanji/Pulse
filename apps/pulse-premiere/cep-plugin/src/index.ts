@@ -1,9 +1,14 @@
 export {
+  PremiereAssetIndexCacheEntrySchema,
+  PremiereAssetIndexCacheSchema,
+  getDefaultPremiereAssetCachePath,
   getDefaultPremiereAssetLocations,
   readMogrtManifest,
   scanLocalPremiereAssets,
   type LocalAssetScanOptions,
   type LocalAssetScanResult,
+  type PremiereAssetIndexCache,
+  type PremiereAssetIndexCacheEntry,
 } from "./asset-scanner.js";
 export {
   PremiereCepHostAdapter,
@@ -16,4 +21,5 @@ export {
   PremierePanelRuntime,
   type PremierePanelRuntimeOptions,
   type PremierePanelRuntimeSnapshot,
+  type VisibilitySource,
 } from "./panel-runtime.js";
