@@ -33,3 +33,33 @@ export {
   resolvePremiereUxpMethodTier,
   type PremiereUxpHostAdapterOptions,
 } from "./premiere-uxp-host-adapter.js";
+export {
+  computeUxpBridgeMac,
+  decodeBase64Url,
+  encodeBase64Url,
+  generateUxpNonce,
+  verifyUxpBridgeMac,
+  type UxpBridgeMacDomain,
+} from "./uxp-crypto.js";
+export {
+  UxpBridgeSessionSchema,
+  getDefaultUxpBridgeSessionPath,
+  readUxpBridgeSession,
+  removeUxpBridgeSession,
+  writeUxpBridgeSession,
+  type UxpBridgeSession,
+} from "./uxp-bridge-session.js";
+export {
+  DEFAULT_UXP_BRIDGE_PORT,
+  PulseUxpBridge,
+  type PulseUxpBridgeOptions,
+  type PulseUxpBridgeStatus,
+} from "./uxp-bridge-server.js";
+export {
+  UxpPanelClient,
+  type UxpPanelClientOptions,
+  type UxpPanelVisibilitySource,
+  type UxpWebSocketCloseEventLike,
+  type UxpWebSocketLike,
+  type UxpWebSocketMessageEventLike,
+} from "./uxp-panel-client.js";

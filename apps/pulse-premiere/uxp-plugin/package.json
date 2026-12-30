@@ -13,7 +13,8 @@
     }
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build:uxp": "node scripts/build-uxp-bundle.mjs",
+    "build": "tsc -p tsconfig.json && pnpm build:uxp",
     "typecheck": "tsc -p tsconfig.test.json --noEmit",
     "test": "vitest run"
   },
