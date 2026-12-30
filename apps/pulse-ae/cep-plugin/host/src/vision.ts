@@ -69,7 +69,13 @@ export function handleRenderOverlay(params: Record<string, unknown>): Record<str
         }
       }
     } finally {
-      rqItem.remove();
+      if (rqItem && typeof rqItem.remove === "function") {
+        try {
+          rqItem.remove();
+        } catch {
+          // Ignore renderQueue cleanup failure so primary error is preserved
+        }
+      }
     }
 
     return {

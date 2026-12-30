@@ -93,7 +93,7 @@ const DEFAULT_RENDER_OVERLAY_TIMEOUT_MS = 120_000;
 const OVERLAY_PROBE_TIMEOUT_MS = 30_000;
 const ALPHA_PIX_FMT_RE = /^(?:yuva|rgba|argb|bgra|abgr|gbra|gbrap|ya\d|pal8)/i;
 const TEMPLATE_UNAVAILABLE_RE =
-  /\b(?:template|output\s*module|omtemplate|codec|prores|format|not\s+found|no\s+such|cannot\s+find|unavailable|unsupported)\b/i;
+  /(?:(?:output\s*module|omtemplate|template|prores|codec).{0,60}(?:not\s+found|no\s+such|cannot\s+find|unavailable|unsupported|invalid|unknown|missing)|(?:no|missing|invalid|unknown|cannot\s+find|could\s+not\s+find)\s+(?:output\s*module|omtemplate|template|prores|codec))/i;
 const MAX_PREVIEW_FILES = 20;
 const CAPTURE_POLL_INTERVAL_MS = 25;
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -709,6 +709,7 @@ export async function runDefaultOverlayProbe(
   filePath: string,
   runner: FfmpegRunner = new FfmpegRunner(),
   signal?: AbortSignal,
+  timeoutMs: number = OVERLAY_PROBE_TIMEOUT_MS,
 ): Promise<AeOverlayProbeResult> {
   const ffprobeResult = await runner.runFfprobe(
     [
@@ -726,7 +727,7 @@ export async function runDefaultOverlayProbe(
       "json",
       filePath,
     ],
-    { timeoutMs: OVERLAY_PROBE_TIMEOUT_MS, signal },
+    { timeoutMs, signal },
   );
 
   let parsed: OverlayFfprobeJson;
@@ -1290,13 +1291,25 @@ export class AeCepHostAdapter implements HostAdapter {
       throw new PulseError("ERR_TIMEOUT", "Host execution aborted");
     }
 
+    const deadlineMs = Date.now() + this.renderOverlayTimeoutMs;
+    const getRemainingBudgetMs = (capMs: number): number => {
+      const remaining = deadlineMs - Date.now();
+      if (remaining <= 0) {
+        throw new PulseError(
+          "ERR_TIMEOUT",
+          `After Effects overlay render exceeded ${this.renderOverlayTimeoutMs}ms budget`,
+        );
+      }
+      return Math.min(capMs, remaining);
+    };
+
     const rawLive = await this.invokeHost(
       AE_METHODS.GET_LIVE_CONTEXT,
       {
         ...(params.compId !== undefined ? { compId: params.compId } : {}),
         ...(params.compName !== undefined ? { compName: params.compName } : {}),
       },
-      this.evalTimeoutMs,
+      getRemainingBudgetMs(this.evalTimeoutMs),
       ctx.signal,
     );
     const parsedLive = AeGetLiveContextResultSchema.safeParse(rawLive);
@@ -1550,13 +1563,25 @@ export class AeCepHostAdapter implements HostAdapter {
       }
     }
 
+    const deadlineMs = Date.now() + this.renderOverlayTimeoutMs;
+    const getRemainingBudgetMs = (capMs: number): number => {
+      const remaining = deadlineMs - Date.now();
+      if (remaining <= 0) {
+        throw new PulseError(
+          "ERR_TIMEOUT",
+          `After Effects overlay render exceeded ${this.renderOverlayTimeoutMs}ms budget`,
+        );
+      }
+      return Math.min(capMs, remaining);
+    };
+
     const rawLive = await this.invokeHost(
       AE_METHODS.GET_LIVE_CONTEXT,
       {
         ...(params.compId !== undefined ? { compId: params.compId } : {}),
         ...(params.compName !== undefined ? { compName: params.compName } : {}),
       },
-      this.evalTimeoutMs,
+      getRemainingBudgetMs(this.evalTimeoutMs),
       ctx.signal,
     );
     const parsedLive = AeGetLiveContextResultSchema.safeParse(rawLive);
@@ -1648,14 +1673,20 @@ export class AeCepHostAdapter implements HostAdapter {
 
     let preExisting: ExistingFileFingerprint | null = null;
     try {
-      const existingStat = await fs.stat(targetOutputPath);
-      if (existingStat.isDirectory()) {
+      const existingLstat = await fs.lstat(targetOutputPath);
+      if (existingLstat.isSymbolicLink()) {
+        throw new PulseError(
+          "ERR_PERMISSION_DENIED",
+          `outputPath must not be a symbolic link: ${targetOutputPath}`,
+        );
+      }
+      if (existingLstat.isDirectory()) {
         throw new PulseError(
           "ERR_INVALID_PARAMS",
           `outputPath points to an existing directory: ${targetOutputPath}`,
         );
       }
-      preExisting = { size: existingStat.size, mtimeMs: existingStat.mtimeMs };
+      preExisting = { size: existingLstat.size, mtimeMs: existingLstat.mtimeMs };
     } catch (err) {
       if (err instanceof PulseError) {
         throw err;
@@ -1682,6 +1713,11 @@ export class AeCepHostAdapter implements HostAdapter {
     }
 
     if (params.format === "mogrt") {
+      if (params.startSec !== undefined || params.endSec !== undefined) {
+        warnings.push(
+          "format 'mogrt' exports the full composition duration; startSec/endSec trim bounds are ignored",
+        );
+      }
       await fs.mkdir(path.dirname(targetOutputPath), { recursive: true });
       try {
         const rawExport = await this.invokeHost(
@@ -1693,7 +1729,7 @@ export class AeCepHostAdapter implements HostAdapter {
             outputPath: targetOutputPath,
             overwrite: params.overwrite,
           },
-          this.renderOverlayTimeoutMs,
+          getRemainingBudgetMs(this.renderOverlayTimeoutMs),
           ctx.signal,
         );
         const parsedExport = RawExportMogrtHostResultSchema.safeParse(rawExport);
@@ -1719,6 +1755,7 @@ export class AeCepHostAdapter implements HostAdapter {
           );
         }
 
+        const mogrtDuration = Math.max(0, Number(parsedExport.data.durationSec.toFixed(4)));
         const validatedMogrt = AeRenderOverlayResultSchema.safeParse({
           compName: parsedExport.data.compName,
           format: "mogrt",
@@ -1728,9 +1765,9 @@ export class AeCepHostAdapter implements HostAdapter {
           width: parsedExport.data.width,
           height: parsedExport.data.height,
           fps: parsedExport.data.fps,
-          startSec,
-          endSec,
-          durationSec,
+          startSec: 0,
+          endSec: mogrtDuration,
+          durationSec: mogrtDuration,
           outputModuleTemplate: null,
           usedFallbackFormat: false,
           usedSoftwareFallback: false,
@@ -1775,7 +1812,7 @@ export class AeCepHostAdapter implements HostAdapter {
             ...(params.compId !== undefined ? { compId: params.compId } : {}),
             ...(params.compName !== undefined ? { compName: params.compName } : {}),
           },
-          this.evalTimeoutMs,
+          getRemainingBudgetMs(this.evalTimeoutMs),
           ctx.signal,
         );
         const parsedProbe = RawProbeTemplatesHostResultSchema.safeParse(rawProbe);
@@ -1818,7 +1855,7 @@ export class AeCepHostAdapter implements HostAdapter {
         outputPath: targetOutputPath,
         outputModuleTemplate: templateName,
         preferSoftwareFallback: params.preferSoftwareFallback,
-        timeoutMs: this.renderOverlayTimeoutMs,
+        timeoutMs: getRemainingBudgetMs(this.renderOverlayTimeoutMs),
         signal: ctx.signal,
       });
 
@@ -1879,7 +1916,12 @@ export class AeCepHostAdapter implements HostAdapter {
         try {
           probe = this.overlayProber
             ? await this.overlayProber(targetOutputPath)
-            : await runDefaultOverlayProbe(targetOutputPath, undefined, ctx.signal);
+            : await runDefaultOverlayProbe(
+                targetOutputPath,
+                undefined,
+                ctx.signal,
+                getRemainingBudgetMs(OVERLAY_PROBE_TIMEOUT_MS),
+              );
           if (probe) {
             alphaVerified = probe.verifiedAlpha;
             if (!probe.verifiedAlpha) {
@@ -1895,7 +1937,7 @@ export class AeCepHostAdapter implements HostAdapter {
                 `Rendered overlay dimensions (${probe.width ?? "?"}x${probe.height ?? "?"}) do not match composition dimensions (${comp.width}x${comp.height})`,
               );
             }
-            if (probe.fps !== null && Math.abs(probe.fps - fps) > 0.1) {
+            if (probe.fps !== null && Math.abs(probe.fps - fps) > 0.01) {
               warnings.push(
                 `Rendered overlay frame rate (${probe.fps.toFixed(3)} fps) differs from composition frame rate (${fps} fps)`,
               );

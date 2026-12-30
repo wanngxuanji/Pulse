@@ -13,9 +13,9 @@ Build motion graphics in Adobe After Effects that match an active Adobe Premiere
 
 Call `premiere_get_edit_context` (or `premiere_get_live_context`) on `pulse-premiere` before creating anything in After Effects:
 
-- Record exact `sequence.width`, `sequence.height`, and `sequence.frameRate` (preserve fractional rates such as `29.97` vs `30` or `23.976` vs `24`).
+- Record exact `sequence.width`, `sequence.height`, and `sequence.frameRate` (preserve fractional rates such as `29.97` vs `30` or `23.976` vs `24`). Note: `premiere_get_edit_context` nests `sequence`, `playheadSec`, `timecode`, and `selectedVideoClips` under `liveContext.*`, whereas `premiere_get_live_context` exposes them at top level.
 - Record the insertion point (`playheadSec` / `timecode`) and any `selectedVideoClips` span (`startSec`..`endSec`) that determines the overlay duration.
-- Inspect `nearbyClips` (or call `premiere_get_timeline_state`) to choose an unoccupied upper video track (`V2`, `V3`, etc.) so the overlay never collides with A-roll or existing B-roll.
+- Inspect `nearbyClips` (or call `premiere_get_timeline_state`) to choose an unoccupied 0-indexed upper video track (`V2` = `trackIndex: 1`, `V3` = `trackIndex: 2`) so the overlay never collides with A-roll or existing B-roll.
 
 ## 2. Match After Effects Comp to Premiere Spec
 
@@ -43,6 +43,6 @@ Call `ae_create_comp` on `pulse-ae` using the exact Premiere sequence spec:
 
 1. **Checkpoint first:** call `premiere_checkpoint_sequence` (`action: "create"`) to snapshot the active sequence into `_Pulse_Backups` while keeping the editor's active sequence focused.
 2. **Place on upper track at exact `playheadSec`:**
-   - **For `.mov` alpha overlays:** call `premiere_import_media` with the rendered `outputPath` (into a dedicated bin such as `AE_Overlays`), then call `premiere_place_clips` (`mediaType: "video"`, target upper track `V2`/`V3`, `startSec: playheadSec`).
+   - **For `.mov` alpha overlays:** call `premiere_import_media` with `files: [outputPath]` and `targetBinPath: "AE_Overlays"`, then call `premiere_place_clips` with `items: [{ projectItemNodeId, mediaType: "video", trackIndex: 1, timeSec: playheadSec }]` (using 0-indexed track indices: `V2` = `1`, `V3` = `2`).
    - **For `.mogrt` templates:** call `premiere_place_mogrt` with `mogrtPath`, `timeSec: playheadSec`, `videoTrackOffset` for the upper track, and `textParams` / `params` for Essential Graphics text and control updates. Check `updatedParams`, `availableControls`, and `warnings`.
 3. **Verify final composite:** call `premiere_capture_frame` (entrance, peak, exit timestamps) or `premiere_capture_clip` on the placed window to confirm clean alpha edges (no black/opaque background box), accurate alignment over underlying footage, safe-zone compliance, and zero unintended black frames.
