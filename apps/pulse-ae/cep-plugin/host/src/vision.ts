@@ -1,5 +1,5 @@
 /* eslint-disable no-var */
-import { makeHostError, resolveComp, type CompSelector } from "./introspect";
+import { makeHostError, requireProject, resolveComp, type CompSelector } from "./introspect";
 
 function readResolutionFactor(comp: AeCompItem): [number, number] {
   var raw = comp.resolutionFactor as unknown as number[] | null | undefined;
@@ -39,4 +39,83 @@ export function handleCaptureFrame(params: Record<string, unknown>): Record<stri
     time: captureTime,
     compName: comp.name,
   };
+}
+
+export function handleRenderOverlay(params: Record<string, unknown>): Record<string, unknown> {
+  var mode = typeof params.mode === "string" ? params.mode : "";
+
+  if (mode === "probe_templates") {
+    var probeComp = resolveComp(params as CompSelector);
+    var project = requireProject();
+    if (
+      !project.renderQueue ||
+      !project.renderQueue.items ||
+      typeof project.renderQueue.items.add !== "function"
+    ) {
+      throw makeHostError("ERR_HOST_EXECUTION", "After Effects renderQueue is unavailable");
+    }
+
+    var rqItem = project.renderQueue.items.add(probeComp);
+    var templates: string[] = [];
+    try {
+      var om = rqItem.outputModule(1);
+      var rawTemplates = om && om.templates ? om.templates : null;
+      if (rawTemplates && typeof rawTemplates.length === "number") {
+        for (var i = 0; i < rawTemplates.length; i += 1) {
+          var tpl = rawTemplates[i];
+          if (typeof tpl === "string" && tpl.length > 0) {
+            templates.push(tpl);
+          }
+        }
+      }
+    } finally {
+      rqItem.remove();
+    }
+
+    return {
+      compName: probeComp.name,
+      outputModuleTemplates: templates,
+    };
+  }
+
+  if (mode === "export_mogrt") {
+    var outputPath = typeof params.outputPath === "string" ? params.outputPath : "";
+    if (outputPath.length === 0) {
+      throw makeHostError("ERR_INVALID_PARAMS", "outputPath is required for MOGRT export");
+    }
+
+    var mogrtComp = resolveComp(params as CompSelector);
+    if (typeof mogrtComp.exportAsMotionGraphicsTemplate !== "function") {
+      throw makeHostError(
+        "ERR_HOST_EXECUTION",
+        "After Effects host does not support comp.exportAsMotionGraphicsTemplate",
+      );
+    }
+
+    var outFile = new File(outputPath);
+    if (outFile.parent && !outFile.parent.exists) {
+      outFile.parent.create();
+    }
+
+    var overwrite = params.overwrite !== false;
+    var exported = mogrtComp.exportAsMotionGraphicsTemplate(overwrite, outFile.fsName);
+    if (!exported) {
+      throw makeHostError(
+        "ERR_HOST_EXECUTION",
+        "After Effects failed to export Motion Graphics Template: " + outFile.fsName,
+      );
+    }
+
+    return {
+      compName: mogrtComp.name,
+      outputPath: outFile.fsName,
+      width: mogrtComp.width,
+      height: mogrtComp.height,
+      fps: mogrtComp.frameRate > 0 ? mogrtComp.frameRate : 30,
+      durationSec: mogrtComp.duration,
+      exported: true,
+    };
+  }
+
+  throw makeHostError("ERR_INVALID_PARAMS", "Unsupported ae.render_overlay host mode: " + mode);
 }

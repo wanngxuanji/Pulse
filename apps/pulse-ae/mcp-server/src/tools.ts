@@ -32,6 +32,8 @@ import {
   AePrecomposeParamsSchema,
   AePrecomposeResultSchema,
   AeProjectStateSchema,
+  AeRenderOverlayParamsSchema,
+  AeRenderOverlayResultSchema,
   AeSetPropertyParamsSchema,
   AeSetPropertyResultSchema,
   AeStyleTextParamsSchema,
@@ -66,6 +68,7 @@ const EmptyParamsSchema = z.object({});
 const READ_TIMEOUT_MS = 30_000;
 const CAPTURE_FRAME_TIMEOUT_MS = 45_000;
 const CAPTURE_CLIP_TIMEOUT_MS = 95_000;
+const RENDER_OVERLAY_TIMEOUT_MS = 125_000;
 const MUTATION_TIMEOUT_MS = 75_000;
 
 const AeCaptureFramePublicParamsSchema = AeCaptureFrameParamsSchema.omit({
@@ -296,6 +299,7 @@ interface JsonToolSpec<TResult> {
   inputSchema: z.ZodTypeAny;
   advertisedSchema?: z.ZodTypeAny | z.ZodRawShape;
   resultSchema: z.ZodType<TResult>;
+  timeoutMs?: number;
   progressMessages?: {
     start: string;
     complete: string;
@@ -333,7 +337,7 @@ function registerJsonTool<TResult>(
         const tier = resolveAeToolTier(spec.method, parsedParams.data);
         const raw = await invoker.invoke<unknown, unknown>(spec.method, parsedParams.data, {
           tier,
-          timeoutMs: timeoutMsForTier(tier),
+          timeoutMs: spec.timeoutMs ?? timeoutMsForTier(tier),
         });
         const validated = validateResult(spec.method, spec.resultSchema, raw);
         if (spec.progressMessages) {
@@ -406,7 +410,7 @@ export interface RegisterAeToolsOptions {
   visionHandoffDir?: string;
 }
 
-/** Registers all 21 dedicated After Effects MCP tools on the provided `McpServer`. */
+/** Registers all 22 dedicated After Effects MCP tools on the provided `McpServer`. */
 export function registerAeTools(
   server: McpServer,
   invoker: AeRpcInvoker,
@@ -753,6 +757,22 @@ export function registerAeTools(
     progressMessages: {
       start: "Executing After Effects batch...",
       complete: "After Effects batch execution complete.",
+    },
+  });
+
+  registerJsonTool(server, invoker, {
+    name: "ae_render_overlay",
+    description:
+      "Render an After Effects composition as a durable alpha-channel overlay (.mov via aerender with ProRes 4444 + Alpha or PNG + Alpha and ffprobe alpha verification) or export a Motion Graphics Template (.mogrt) for Premiere Pro round-trips.",
+    method: AE_METHODS.RENDER_OVERLAY,
+    annotations: MUTATE_ANNOTATIONS,
+    inputSchema: AeRenderOverlayParamsSchema,
+    advertisedSchema: (unwrapEffectsSchema(AeRenderOverlayParamsSchema) as z.AnyZodObject).shape,
+    resultSchema: AeRenderOverlayResultSchema,
+    timeoutMs: RENDER_OVERLAY_TIMEOUT_MS,
+    progressMessages: {
+      start: "Starting After Effects overlay render...",
+      complete: "After Effects overlay render complete.",
     },
   });
 

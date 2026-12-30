@@ -1,7 +1,31 @@
+interface AeFolder {
+  exists: boolean;
+  fsName?: string;
+  create(): boolean;
+}
+
 interface AeFile {
   name: string;
   fsName: string;
   exists: boolean;
+  parent?: AeFolder | null;
+}
+
+interface AeOutputModule {
+  templates?: string[];
+}
+
+interface AeRenderQueueItem {
+  outputModule(index: number): AeOutputModule;
+  remove(): void;
+}
+
+interface AeRenderQueueItemCollection {
+  add(comp: AeCompItem): AeRenderQueueItem;
+}
+
+interface AeRenderQueue {
+  items: AeRenderQueueItemCollection;
 }
 
 interface AePreferences {
@@ -198,6 +222,7 @@ interface AeCompItem extends AeItem {
   layer(index: number): AeLayer;
   openInViewer?(): unknown;
   saveFrameToPng(time: number, file: AeFile): void;
+  exportAsMotionGraphicsTemplate?(doOverWriteFileIfExisting: boolean, filePath: string): boolean;
 }
 
 interface AeImportOptionsInstance {
@@ -220,6 +245,7 @@ interface AeProject {
   numItems: number;
   activeItem: AeItem | null;
   items: AeItemCollection;
+  renderQueue?: AeRenderQueue;
   item(index: number): AeItem | null;
   importFile?(importOptions: AeImportOptionsInstance): AeItem;
 }

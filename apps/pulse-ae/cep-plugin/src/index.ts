@@ -1,6 +1,9 @@
 export {
   AeCepHostAdapter,
+  isAlphaPixelFormat,
   resolveAeMethodTier,
+  runDefaultOverlayProbe,
+  selectOverlayOutputModuleTemplate,
   type AeCepHostAdapterOptions,
   type EvalScriptFn,
 } from "./ae-host-adapter.js";

@@ -33,6 +33,7 @@ export interface AerenderClipOptions {
   startFrame: number;
   endFrame: number;
   outputPath: string;
+  outputModuleTemplate?: string;
   preferSoftwareFallback?: boolean;
   timeoutMs?: number;
   signal?: AbortSignal;
@@ -378,6 +379,9 @@ export async function runAerenderClip(options: AerenderClipOptions): Promise<Aer
   assertSafeArg(options.projectPath, "projectPath");
   assertSafeArg(options.compName, "compName");
   assertSafeArg(options.outputPath, "outputPath");
+  if (options.outputModuleTemplate !== undefined) {
+    assertSafeArg(options.outputModuleTemplate, "outputModuleTemplate");
+  }
 
   if (!Number.isInteger(options.startFrame) || options.startFrame < 0) {
     throw new PulseError("ERR_INVALID_PARAMS", "startFrame must be a non-negative integer");
@@ -409,6 +413,9 @@ export async function runAerenderClip(options: AerenderClipOptions): Promise<Aer
     String(options.startFrame),
     "-e",
     String(options.endFrame),
+    ...(options.outputModuleTemplate !== undefined
+      ? ["-OMtemplate", options.outputModuleTemplate]
+      : []),
     "-output",
     options.outputPath,
   ];

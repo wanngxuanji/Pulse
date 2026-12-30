@@ -26,7 +26,7 @@ import {
   handleStyleText,
   handleTextAnimate,
 } from "./pro-motion";
-import { handleCaptureFrame } from "./vision";
+import { handleCaptureFrame, handleRenderOverlay } from "./vision";
 
 function isKnownErrorCode(code: string): boolean {
   return (
@@ -105,6 +105,9 @@ function dispatch(jsonPayload: string): string {
         break;
       case "ae.capture_frame":
         data = handleCaptureFrame(params);
+        break;
+      case "ae.render_overlay":
+        data = handleRenderOverlay(params);
         break;
       case "ae.modify_layer":
         data = handleModifyLayer(params);
