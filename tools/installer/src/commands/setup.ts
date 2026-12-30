@@ -2,10 +2,12 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import {
   ClientIdSchema,
+  PremiereRuntimeSchema,
   PulseAppIdSchema,
   PulseError,
   SkillInstallScopeSchema,
   SkillTargetAgentSchema,
+  type PremiereRuntime,
   type PulseAppId,
   type SkillInstallResult,
   type SkillInstallScope,
@@ -27,12 +29,19 @@ import {
   type McpMergeResult,
 } from "../mcp-config.js";
 import { resolveMcpConfigPath, resolvePulsePaths } from "../paths.js";
+import {
+  MIN_PREMIERE_UXP_VERSION,
+  MIN_UDT_VERSION,
+  deployUxpBundle,
+  type DeployUxpBundleResult,
+} from "../uxp-deploy.js";
 
 const DEFAULT_APPS: PulseAppId[] = ["premiere", "after-effects"];
 const DEFAULT_CLIENTS: SkillTargetAgent[] = ["claude", "antigravity", "codex"];
 const DEFAULT_CLIENT_ID = "mcp-client";
 
 export interface SetupOptions {
+  runtime?: PremiereRuntime;
   apps?: PulseAppId[];
   clients?: SkillTargetAgent[];
   scope?: SkillInstallScope;
@@ -41,6 +50,8 @@ export interface SetupOptions {
   projectDir?: string;
   homeDir?: string;
   extensionsDir?: string;
+  uxpStagingDir?: string;
+  uxpSourceDir?: string;
   skillsRoot?: string;
   cepSources?: Partial<Record<PulseAppId, string>>;
   nodeExecPath?: string;
@@ -63,12 +74,14 @@ export interface SetupMcpClientReceipt {
 }
 
 export interface SetupResult {
+  runtime: PremiereRuntime;
   scope: SkillInstallScope;
   dryRun: boolean;
   apps: PulseAppId[];
   clients: SkillTargetAgent[];
   clientId: string;
   cepDeployments: DeployCepExtensionResult[];
+  uxpDeployment: DeployUxpBundleResult | null;
   debugMode: EnableCsxsDebugModeResult;
   mcpConfigs: SetupMcpClientReceipt[];
   skills: SkillInstallResult | null;
@@ -201,6 +214,15 @@ async function assertProjectMcpConfigContainment(
  * modified unless `--scope user` is explicitly requested.
  */
 export async function runSetup(options: SetupOptions = {}): Promise<SetupResult> {
+  const parsedRuntime = PremiereRuntimeSchema.safeParse(options.runtime ?? "cep");
+  if (!parsedRuntime.success) {
+    throw new PulseError(
+      "ERR_INVALID_PARAMS",
+      `Invalid setup runtime '${String(options.runtime)}' (expected: cep, uxp)`,
+    );
+  }
+  const runtime = parsedRuntime.data;
+
   const parsedScope = SkillInstallScopeSchema.safeParse(options.scope ?? "project");
   if (!parsedScope.success) {
     throw new PulseError("ERR_INVALID_PARAMS", `Invalid setup scope '${String(options.scope)}'`);
@@ -230,13 +252,20 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
   const extensionsDir = options.extensionsDir
     ? path.resolve(options.extensionsDir)
     : paths.cepExtensionsDir;
+  const uxpStagingDir = options.uxpStagingDir
+    ? path.resolve(options.uxpStagingDir)
+    : paths.uxpStagingDir;
+  const uxpSourceDir = options.uxpSourceDir
+    ? path.resolve(options.uxpSourceDir)
+    : paths.uxpSourceDir;
   const skillsRoot = options.skillsRoot ? path.resolve(options.skillsRoot) : paths.skillsRoot;
 
   const warnings: string[] = [];
   const cepDeployments: DeployCepExtensionResult[] = [];
+  const cepApps = runtime === "uxp" ? apps.filter((app) => app !== "premiere") : apps;
 
   if (!options.skipCep) {
-    for (const app of apps) {
+    for (const app of cepApps) {
       const sourceDir = options.cepSources?.[app] ?? paths.cepSources[app];
       const deployment = await deployCepExtension({
         app,
@@ -250,6 +279,17 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
     }
   }
 
+  let uxpDeployment: DeployUxpBundleResult | null = null;
+  if (runtime === "uxp" && apps.includes("premiere")) {
+    uxpDeployment = await deployUxpBundle({
+      sourceDir: uxpSourceDir,
+      uxpStagingDir,
+      symlink: options.symlink,
+      dryRun,
+      platform,
+    });
+  }
+
   let debugMode: EnableCsxsDebugModeResult;
   if (options.skipCep) {
     debugMode = {
@@ -257,6 +297,13 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
       dryRun,
       keys: [],
       skippedReason: "Skipped because --skip-cep was set",
+    };
+  } else if (cepApps.length === 0) {
+    debugMode = {
+      applied: false,
+      dryRun,
+      keys: [],
+      skippedReason: "Skipped because no CEP extensions were selected (runtime=uxp)",
     };
   } else if (options.noDebugMode) {
     debugMode = {
@@ -342,12 +389,14 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
   }
 
   return {
+    runtime,
     scope,
     dryRun,
     apps,
     clients,
     clientId,
     cepDeployments,
+    uxpDeployment,
     debugMode,
     mcpConfigs,
     skills,
@@ -359,7 +408,7 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
 export function formatSetupResult(result: SetupResult): string {
   const lines: string[] = [];
   lines.push(
-    `Pulse setup ${result.dryRun ? "(dry-run) " : ""}complete [scope=${result.scope}, clientId=${result.clientId}]`,
+    `Pulse setup ${result.dryRun ? "(dry-run) " : ""}complete [runtime=${result.runtime}, scope=${result.scope}, clientId=${result.clientId}]`,
   );
 
   if (result.cepDeployments.length > 0) {
@@ -367,6 +416,18 @@ export function formatSetupResult(result: SetupResult): string {
     for (const dep of result.cepDeployments) {
       lines.push(`  - ${dep.bundleId} (${dep.mode}) -> ${dep.destDir}`);
     }
+  }
+
+  if (result.uxpDeployment !== null) {
+    lines.push("UXP bundle:");
+    lines.push(
+      `  - ${result.uxpDeployment.bundleId} (${result.uxpDeployment.mode}) -> ${result.uxpDeployment.destDir}`,
+    );
+    lines.push("Next steps (Premiere Pro UXP):");
+    lines.push(
+      `  - Load ${path.join(result.uxpDeployment.destDir, "manifest.json")} in Adobe UXP Developer Tool (>= ${MIN_UDT_VERSION}) on Premiere Pro >= ${MIN_PREMIERE_UXP_VERSION}.`,
+    );
+    lines.push("  - Start the local sidecar bridge with: pulse uxp-bridge");
   }
 
   if (result.debugMode.applied) {

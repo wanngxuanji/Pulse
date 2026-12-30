@@ -315,6 +315,9 @@ importers:
 
   tools/installer:
     dependencies:
+      '@pulse/premiere-uxp-plugin':
+        specifier: workspace:*
+        version: link:../../apps/pulse-premiere/uxp-plugin
       '@pulse/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol

@@ -4,10 +4,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   ClientIdSchema,
+  PremiereRuntimeSchema,
   PulseAppIdSchema,
   PulseError,
   SkillInstallScopeSchema,
   SkillTargetAgentSchema,
+  type PremiereRuntime,
   type PulseAppId,
   type SkillInstallScope,
   type SkillTargetAgent,
@@ -28,6 +30,11 @@ import {
   runSkillsInstall,
   runSkillsList,
 } from "./commands/skills.js";
+import {
+  formatUxpBridgeStatus,
+  runUxpBridge,
+  type RunUxpBridgeOptions,
+} from "./commands/uxp-bridge.js";
 import { resolvePulsePaths } from "./paths.js";
 
 export const PULSE_CLI_VERSION = "1.2.0";
@@ -37,6 +44,7 @@ export type ParsedCliCommand =
   | { kind: "version" }
   | {
       kind: "setup";
+      runtime: PremiereRuntime;
       apps?: PulseAppId[];
       clients?: SkillTargetAgent[];
       scope: SkillInstallScope;
@@ -51,6 +59,16 @@ export type ParsedCliCommand =
       skipSkills: boolean;
       overwriteSkills: boolean;
       dryRun: boolean;
+      json: boolean;
+    }
+  | {
+      kind: "uxp-bridge";
+      port?: number;
+      bridgePort?: number;
+      discoveryFilePath?: string;
+      sessionFilePath?: string;
+      confirmMutations?: boolean;
+      allowDestructive?: boolean;
       json: boolean;
     }
   | {
@@ -96,6 +114,11 @@ export interface CliRuntimeDeps {
   homeDir?: string;
   extensionsDir?: string;
   endpointsFile?: string;
+  uxpStagingDir?: string;
+  uxpSourceDir?: string;
+  uxpSessionFile?: string;
+  udtSearchPaths?: string[];
+  premiereVersionOverride?: string | null;
   secretsDir?: string;
   secretStore?: SecretStore;
   platform?: NodeJS.Platform;
@@ -105,6 +128,8 @@ export interface CliRuntimeDeps {
   adobeSearchDirs?: { premiere?: string[]; afterEffects?: string[] };
   execFileImpl?: ExecFileFn;
   verifyClientFactory?: (opts: PairVerificationClientOptions) => PairVerificationClient;
+  uxpBridgeFactory?: RunUxpBridgeOptions["bridgeFactory"];
+  uxpBridgeSignal?: AbortSignal;
 }
 
 export function getCliHelpText(): string {
@@ -112,7 +137,8 @@ export function getCliHelpText(): string {
     `Pulse CLI v${PULSE_CLI_VERSION}`,
     "",
     "Usage:",
-    "  pulse setup [options]           Deploy CEP bundles, merge MCP configs, install skills",
+    "  pulse setup [options]           Deploy CEP or UXP bundles, merge MCP configs, install skills",
+    "  pulse uxp-bridge [options]      Run the local Premiere Pro 25.6+ UXP sidecar bridge",
     "  pulse pair --key <k> --pin <p>  Pair an agent client using a Pulse panel pairing bundle",
     "  pulse doctor [--json]           Run read-only environment and integration diagnostics",
     "  pulse skills list [--json]      List available local Pulse skills",
@@ -123,6 +149,7 @@ export function getCliHelpText(): string {
     "  -v, --version                   Print CLI version",
     "",
     "Common options:",
+    "  --runtime <cep|uxp>             Premiere Pro plugin runtime for setup (default: cep)",
     "  --scope <project|user>          Install scope (default: project)",
     "  --clients <list>                Comma-separated: claude,antigravity,codex",
     "  --apps <list>                   Comma-separated: premiere,after-effects",
@@ -197,6 +224,25 @@ function parseScopeFlag(raw: string): SkillInstallScope {
   return parsed.data;
 }
 
+function parseRuntimeFlag(raw: string): PremiereRuntime {
+  const parsed = PremiereRuntimeSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new PulseError("ERR_INVALID_PARAMS", `Invalid --runtime '${raw}' (expected: cep, uxp)`);
+  }
+  return parsed.data;
+}
+
+function parsePortFlag(raw: string, flagName: string): number {
+  if (!/^\d+$/.test(raw)) {
+    throw new PulseError("ERR_INVALID_PARAMS", `Invalid ${flagName} '${raw}'`);
+  }
+  const parsedPort = Number.parseInt(raw, 10);
+  if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+    throw new PulseError("ERR_INVALID_PARAMS", `Invalid ${flagName} '${raw}'`);
+  }
+  return parsedPort;
+}
+
 /** Deterministically parses CLI arguments into a typed command structure. */
 export function parseCliCommand(argv: string[]): ParsedCliCommand {
   if (argv.length === 0) {
@@ -217,6 +263,7 @@ export function parseCliCommand(argv: string[]): ParsedCliCommand {
   }
 
   if (first === "setup") {
+    let runtime: PremiereRuntime = "cep";
     let apps: PulseAppId[] | undefined;
     let clients: SkillTargetAgent[] | undefined;
     let scope: SkillInstallScope = "project";
@@ -235,7 +282,11 @@ export function parseCliCommand(argv: string[]): ParsedCliCommand {
 
     for (let i = 0; i < rest.length; i += 1) {
       const arg = rest[i]!;
-      if (matchFlag(arg, "--apps") || matchFlag(arg, "--app")) {
+      if (matchFlag(arg, "--runtime")) {
+        const [val, nextIdx] = readFlagValue(rest, i, "--runtime");
+        runtime = parseRuntimeFlag(val);
+        i = nextIdx;
+      } else if (matchFlag(arg, "--apps") || matchFlag(arg, "--app")) {
         const flag = matchFlag(arg, "--apps") ? "--apps" : "--app";
         const [val, nextIdx] = readFlagValue(rest, i, flag);
         apps = [...(apps ?? []), ...parseAppsList(val)];
@@ -292,6 +343,7 @@ export function parseCliCommand(argv: string[]): ParsedCliCommand {
 
     return {
       kind: "setup",
+      runtime,
       ...(apps !== undefined ? { apps } : {}),
       ...(clients !== undefined ? { clients } : {}),
       scope,
@@ -306,6 +358,58 @@ export function parseCliCommand(argv: string[]): ParsedCliCommand {
       skipSkills,
       overwriteSkills,
       dryRun,
+      json,
+    };
+  }
+
+  if (first === "uxp-bridge") {
+    let port: number | undefined;
+    let bridgePort: number | undefined;
+    let discoveryFilePath: string | undefined;
+    let sessionFilePath: string | undefined;
+    let confirmMutations: boolean | undefined;
+    let allowDestructive: boolean | undefined;
+    let json = false;
+
+    for (let i = 0; i < rest.length; i += 1) {
+      const arg = rest[i]!;
+      if (matchFlag(arg, "--port")) {
+        const [val, nextIdx] = readFlagValue(rest, i, "--port");
+        port = parsePortFlag(val, "--port");
+        i = nextIdx;
+      } else if (matchFlag(arg, "--bridge-port")) {
+        const [val, nextIdx] = readFlagValue(rest, i, "--bridge-port");
+        bridgePort = parsePortFlag(val, "--bridge-port");
+        i = nextIdx;
+      } else if (matchFlag(arg, "--discovery-file")) {
+        const [val, nextIdx] = readFlagValue(rest, i, "--discovery-file");
+        discoveryFilePath = val;
+        i = nextIdx;
+      } else if (matchFlag(arg, "--session-file")) {
+        const [val, nextIdx] = readFlagValue(rest, i, "--session-file");
+        sessionFilePath = val;
+        i = nextIdx;
+      } else if (arg === "--confirm-mutations") {
+        confirmMutations = true;
+      } else if (arg === "--no-confirm-mutations") {
+        confirmMutations = false;
+      } else if (arg === "--allow-destructive") {
+        allowDestructive = true;
+      } else if (arg === "--json") {
+        json = true;
+      } else {
+        throw new PulseError("ERR_INVALID_PARAMS", `Unknown option for 'uxp-bridge': ${arg}`);
+      }
+    }
+
+    return {
+      kind: "uxp-bridge",
+      ...(port !== undefined ? { port } : {}),
+      ...(bridgePort !== undefined ? { bridgePort } : {}),
+      ...(discoveryFilePath !== undefined ? { discoveryFilePath } : {}),
+      ...(sessionFilePath !== undefined ? { sessionFilePath } : {}),
+      ...(confirmMutations !== undefined ? { confirmMutations } : {}),
+      ...(allowDestructive !== undefined ? { allowDestructive } : {}),
       json,
     };
   }
@@ -335,14 +439,7 @@ export function parseCliCommand(argv: string[]): ParsedCliCommand {
         i = nextIdx;
       } else if (matchFlag(arg, "--port")) {
         const [val, nextIdx] = readFlagValue(rest, i, "--port");
-        if (!/^\d+$/.test(val)) {
-          throw new PulseError("ERR_INVALID_PARAMS", `Invalid --port '${val}'`);
-        }
-        const parsedPort = Number.parseInt(val, 10);
-        if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
-          throw new PulseError("ERR_INVALID_PARAMS", `Invalid --port '${val}'`);
-        }
-        port = parsedPort;
+        port = parsePortFlag(val, "--port");
         i = nextIdx;
       } else if (arg === "--verify") {
         verify = true;
@@ -544,6 +641,7 @@ export async function runCli(argv: string[], deps: CliRuntimeDeps = {}): Promise
 
       case "setup": {
         const result = await runSetup({
+          runtime: command.runtime,
           apps: command.apps,
           clients: command.clients,
           scope: command.scope,
@@ -553,6 +651,8 @@ export async function runCli(argv: string[], deps: CliRuntimeDeps = {}): Promise
           skillsRoot: command.skillsRoot,
           homeDir: deps.homeDir,
           extensionsDir: deps.extensionsDir,
+          uxpStagingDir: deps.uxpStagingDir,
+          uxpSourceDir: deps.uxpSourceDir,
           nodeExecPath: deps.nodeExecPath,
           symlink: command.symlink,
           noDebugMode: command.noDebugMode,
@@ -566,6 +666,48 @@ export async function runCli(argv: string[], deps: CliRuntimeDeps = {}): Promise
           execFileImpl: deps.execFileImpl,
         });
         stdout(command.json ? `${JSON.stringify(result, null, 2)}\n` : formatSetupResult(result));
+        return 0;
+      }
+
+      case "uxp-bridge": {
+        const controller = deps.uxpBridgeSignal ? null : new AbortController();
+        const signal = deps.uxpBridgeSignal ?? controller!.signal;
+        const onStopSignal = () => {
+          controller?.abort();
+        };
+        if (controller !== null) {
+          process.once("SIGINT", onStopSignal);
+          process.once("SIGTERM", onStopSignal);
+        }
+        try {
+          await runUxpBridge({
+            port: command.port,
+            bridgePort: command.bridgePort,
+            discoveryFilePath: command.discoveryFilePath ?? deps.endpointsFile,
+            sessionFilePath: command.sessionFilePath ?? deps.uxpSessionFile,
+            secretStore: deps.secretStore,
+            secretsDir: deps.secretsDir,
+            homeDir: deps.homeDir,
+            platform: deps.platform,
+            env: deps.env,
+            confirmMutations: command.confirmMutations,
+            allowDestructive: command.allowDestructive,
+            signal,
+            bridgeFactory: deps.uxpBridgeFactory,
+            onReady: (status) => {
+              stdout(
+                command.json
+                  ? `${JSON.stringify(status, null, 2)}\n`
+                  : formatUxpBridgeStatus(status),
+              );
+            },
+          });
+        } finally {
+          if (controller !== null) {
+            process.off("SIGINT", onStopSignal);
+            process.off("SIGTERM", onStopSignal);
+          }
+        }
         return 0;
       }
 
@@ -605,6 +747,10 @@ export async function runCli(argv: string[], deps: CliRuntimeDeps = {}): Promise
           homeDir: deps.homeDir,
           extensionsDir: deps.extensionsDir,
           endpointsFile: deps.endpointsFile,
+          uxpStagingDir: deps.uxpStagingDir,
+          uxpSessionFile: deps.uxpSessionFile,
+          udtSearchPaths: deps.udtSearchPaths,
+          premiereVersionOverride: deps.premiereVersionOverride,
           secretStore: deps.secretStore,
           platform: deps.platform,
           env: deps.env,
