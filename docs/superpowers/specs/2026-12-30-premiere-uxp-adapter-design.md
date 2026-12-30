@@ -24,6 +24,7 @@ From the AI agent's perspective, MCP tool latency is already `< 5 ms` over Pulse
 ## 2. Goals, Non-Goals & Anti-Goals
 
 ### Goals
+
 - Produce a **Phase 0 Premiere Pro `25.6+` UXP API Parity Audit** (`docs/architecture/premiere-uxp-parity-audit.md`) mapping all 23 `PREMIERE_METHODS` (`supported`, `partial`, `unsupported`) with exact UXP DOM calls and fallback behavior.
 - Add a new workspace package `apps/pulse-premiere/uxp-plugin` (`@pulse/premiere-uxp-plugin`) implementing:
   - `manifest.json` (`manifestVersion: 5`, `host.app: "premierepro"`, `minVersion: "25.6.0"`).
@@ -34,12 +35,14 @@ From the AI agent's perspective, MCP tool latency is already `< 5 ms` over Pulse
 - Keep **CEP 12 (`apps/pulse-premiere/cep-plugin`) untouched and default** across Windows 11, macOS, and Ubuntu CI.
 
 ### Non-Goals
+
 - Removing or deprecating CEP 12 in `v2.0.0`.
 - Rewriting `@pulse/premiere-mcp` tool schemas or changing MCP tool names/arguments.
 - Adding UXP support for After Effects (After Effects does not ship a Premiere-equivalent UXP DOM).
 - Faking unsupported UXP capabilities with silent no-ops.
 
 ### Anti-Goals
+
 - **No silent stubs:** Any method unavailable on Premiere Pro `25.6` UXP (or missing on a specific host build) must return an explicit `PulseError("ERR_UNSUPPORTED", ...)` explaining the gap and recommending CEP 12 when needed.
 - **No security downgrade:** Zero unauthenticated loopback sockets, zero raw secret logging, zero `node-gyp` native addons, and zero bypass of `confirmMutations` / `allowDestructive` approval gates.
 - **No breaking tuple schemas:** Every new Zod schema in `@pulse/protocol` must remain `z.tuple(...)`-free for Antigravity/Gemini MCP compatibility.
@@ -60,7 +63,7 @@ From the AI agent's perspective, MCP tool latency is already `< 5 ms` over Pulse
 
 ## 4. Approaches Considered
 
-### Option A — Local Sidecar Bridge (`PulseUxpBridge`) *(Selected)*
+### Option A — Local Sidecar Bridge (`PulseUxpBridge`) _(Selected)_
 
 ```text
 AI Agent (Antigravity / Claude Code / Codex)
@@ -83,7 +86,8 @@ UXP Panel inside Premiere Pro 25.6+ (WebSocket client + PremiereUxpHostAdapter -
 - **Trade-offs:**
   - Requires running a lightweight local bridge process (`pulse uxp-bridge`) alongside Premiere Pro when using `--runtime uxp`.
 
-### Option B — Embed WebSocket Server Directly in `pulse-premiere-mcp --runtime uxp` *(Rejected)*
+### Option B — Embed WebSocket Server Directly in `pulse-premiere-mcp --runtime uxp` _(Rejected)_
+
 - **Pros:** One fewer process.
 - **Cons:** Breaks `@pulse/premiere-mcp`'s client architecture, causes `EADDRINUSE` port collisions during MCP reload overlap or multi-window IDE sessions, forces duplicating pairing/approval/action-log/DPAPI state outside `PulsePanelServer`, and leaves the UXP Panel offline whenever no MCP stdio process is active.
 
@@ -95,11 +99,11 @@ UXP Panel inside Premiere Pro 25.6+ (WebSocket client + PremiereUxpHostAdapter -
 
 Maps all **23 `PREMIERE_METHODS`** against Premiere Pro `25.6+` UXP APIs (`require("premierepro")`):
 
-| Parity Status | Methods | Implementation Notes |
-| :--- | :--- | :--- |
-| **Supported (`14`)** | `health_check`, `get_project_state`, `get_timeline_state`, `get_live_context`, `get_edit_context`, `import_media`, `create_sequence`, `checkpoint_sequence`, `manage_tracks`, `place_clips`, `edit_clips`, `manage_markers`, `inspect_clip_effects`, `batch_execute` | Uses `ppro.Project.getActiveProject()`, `Sequence`, `SequenceEditor.getEditor(seq)`, `Markers.getMarkers()`, `ComponentChain`, `ComponentParam`, `TickTime`, wrapped in `project.lockedAccess()` + `project.executeTransaction()`. `batch_execute` runs all mutating steps inside **one** atomic transaction with `$steps[i].*` reference resolution and fail-closed destructive guards. |
-| **Partial (`6`)** | `list_installed_assets`, `set_clip_motion`, `apply_effect_or_transition`, `razor_timeline`, `export_sequence`, `capture_frame` | `list_installed_assets`: combines UXP `VideoFilterFactory` + `TransitionFactory` with sidecar filesystem cache for `.mogrt`/LUTs/presets.<br>`set_clip_motion`: mutates `Motion` / `Opacity` / `Volume` `ComponentParam` values & keyframes via `createSetValueAction` / `createAddKeyframeAction` (host-dependent easing curves return explicit notes).<br>`apply_effect_or_transition`: supports video filters (`VideoFilterFactory.createComponent`) and video transitions (`TransitionFactory.createVideoTransition`); audio QE-only transitions/effects return `ERR_UNSUPPORTED` when unavailable.<br>`razor_timeline`: supports splitting clips via UXP `SequenceEditor` / clip trim+duplicate transaction when available, otherwise `ERR_UNSUPPORTED`.<br>`export_sequence` & `capture_frame`: uses `EncoderManager` / `Exporter` when exposed by the host build, with explicit `ERR_UNSUPPORTED` when frame-PNG export or preset direct export is absent on that `25.6.x` build. |
-| **Unsupported (`3`)** | `place_mogrt`, `create_caption_track`, `capture_clip` (when direct H.264 preset export is unavailable) | Premiere Pro `25.6` UXP does not expose complete programmatic MOGRT import/text-property mutation or native caption-stream creation. Adapter fails cleanly with `PulseError("ERR_UNSUPPORTED", ...)` noting CEP 12 fallback (`--runtime cep`). |
+| Parity Status         | Methods                                                                                                                                                                                                                                                              | Implementation Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| :-------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Supported (`14`)**  | `health_check`, `get_project_state`, `get_timeline_state`, `get_live_context`, `get_edit_context`, `import_media`, `create_sequence`, `checkpoint_sequence`, `manage_tracks`, `place_clips`, `edit_clips`, `manage_markers`, `inspect_clip_effects`, `batch_execute` | Uses `ppro.Project.getActiveProject()`, `Sequence`, `SequenceEditor.getEditor(seq)`, `Markers.getMarkers()`, `ComponentChain`, `ComponentParam`, `TickTime`, wrapped in `project.lockedAccess()` + `project.executeTransaction()`. `batch_execute` runs all mutating steps inside **one** atomic transaction with `$steps[i].*` reference resolution and fail-closed destructive guards.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| **Partial (`6`)**     | `list_installed_assets`, `set_clip_motion`, `apply_effect_or_transition`, `razor_timeline`, `export_sequence`, `capture_frame`                                                                                                                                       | `list_installed_assets`: combines UXP `VideoFilterFactory` + `TransitionFactory` with sidecar filesystem cache for `.mogrt`/LUTs/presets.<br>`set_clip_motion`: mutates `Motion` / `Opacity` / `Volume` `ComponentParam` values & keyframes via `createSetValueAction` / `createAddKeyframeAction` (host-dependent easing curves return explicit notes).<br>`apply_effect_or_transition`: supports video filters (`VideoFilterFactory.createComponent`) and video transitions (`TransitionFactory.createVideoTransition`); audio QE-only transitions/effects return `ERR_UNSUPPORTED` when unavailable.<br>`razor_timeline`: supports splitting clips via UXP `SequenceEditor` / clip trim+duplicate transaction when available, otherwise `ERR_UNSUPPORTED`.<br>`export_sequence` & `capture_frame`: uses `EncoderManager` / `Exporter` when exposed by the host build, with explicit `ERR_UNSUPPORTED` when frame-PNG export or preset direct export is absent on that `25.6.x` build. |
+| **Unsupported (`3`)** | `place_mogrt`, `create_caption_track`, `capture_clip` (when direct H.264 preset export is unavailable)                                                                                                                                                               | Premiere Pro `25.6` UXP does not expose complete programmatic MOGRT import/text-property mutation or native caption-stream creation. Adapter fails cleanly with `PulseError("ERR_UNSUPPORTED", ...)` noting CEP 12 fallback (`--runtime cep`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
 ### 5.2 `@pulse/protocol` Additions (Backwards-Compatible, Tuple-Free)
 
@@ -119,6 +123,7 @@ Maps all **23 `PREMIERE_METHODS`** against Premiere Pro `25.6+` UXP APIs (`requi
 ### 5.3 `apps/pulse-premiere/uxp-plugin` (`@pulse/premiere-uxp-plugin`)
 
 Clean internal separation into 4 focused modules:
+
 1. **`src/premiere-uxp-api.ts`** — Typed facade interface (`PremiereUxpApi`) matching Premiere Pro `25.6+` `require("premierepro")` surface (`Project`, `Sequence`, `SequenceEditor`, `TickTime`, `Markers`, `VideoFilterFactory`, `TransitionFactory`, `EncoderManager`, `Exporter`) plus runtime loader `loadPremiereUxpApi()` for the real UXP environment.
 2. **`src/premiere-uxp-host-adapter.ts`** — `PremiereUxpHostAdapter` implementing `HostAdapter`:
    - Reports `adapterKind: "uxp"`, `supportsAtomicUndoGroup: true`, `supportsSequenceSnapshot: true`, `canEnumerateInstalledEffects`, and `canCaptureFrame` dynamically probed from `PremiereUxpApi`.

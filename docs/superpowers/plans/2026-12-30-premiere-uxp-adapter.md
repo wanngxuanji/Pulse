@@ -34,12 +34,14 @@
 ### Task 1: Phase 0 API Parity Audit Doc + `@pulse/protocol` UXP Runtime & Bridge Schemas
 
 **Files:**
+
 - Create: `docs/architecture/premiere-uxp-parity-audit.md`
 - Create: `packages/protocol/src/uxp-bridge.ts`
 - Modify: `packages/protocol/src/index.ts`
 - Test: `packages/protocol/tests/uxp-bridge.test.ts`
 
 **Interfaces:**
+
 - Consumes: `HostCapabilitiesSchema`, `ActionLogEntrySchema`, `ApprovalRequestSchema`, `ApprovalDecisionSchema`, `PermissionTierSchema`, `PulseErrorCodeSchema`, `ExecutionContext` from `packages/protocol/src/{host-adapter,action-log,approval,rpc,errors}.ts`.
 - Produces (exported from `@pulse/protocol`):
   - `PremiereRuntimeSchema = z.enum(["cep", "uxp"])` and `type PremiereRuntime`
@@ -49,7 +51,7 @@
   - `UxpBridgeMessageSchema` / `type UxpBridgeMessage` (discriminated union on `type`: `uxp_hello`, `uxp_challenge`, `uxp_auth`, `uxp_ready`, `uxp_rpc_request`, `uxp_rpc_response`, `uxp_event`, `uxp_panel_state`, `uxp_panel_command`, `uxp_error`)
 
 - [ ] **Step 1: Write Phase 0 API Parity Audit document (`docs/architecture/premiere-uxp-parity-audit.md`)**
-  Document all 23 `PREMIERE_METHODS` from `packages/protocol/src/premiere.ts` in a structured table mapping each method to:
+      Document all 23 `PREMIERE_METHODS` from `packages/protocol/src/premiere.ts` in a structured table mapping each method to:
   - Status (`supported` = 14, `partial` = 6, `unsupported` = 3)
   - Premiere Pro `25.6+` UXP API surface (`ppro.Project`, `Sequence`, `SequenceEditor`, `Markers`, `ComponentChain`, `ComponentParam`, `VideoFilterFactory`, `TransitionFactory`, `TickTime`, `EncoderManager`, `Exporter`)
   - Atomic transaction behavior (`project.lockedAccess` + `project.executeTransaction`)
@@ -57,7 +59,7 @@
   - Host prerequisites (`Premiere Pro >= 25.6.0`, `UXP Developer Tool >= 2.2.1`) and UDT live smoke-test checklist.
 
 - [ ] **Step 2: Write failing protocol schema tests (`packages/protocol/tests/uxp-bridge.test.ts`)**
-  Test:
+      Test:
   1. `PremiereRuntimeSchema` accepts `"cep"` and `"uxp"`, rejects `"es3"` / `""`.
   2. Every variant of `UxpBridgeMessageSchema` parses valid payloads and rejects unknown extra keys (`.strict()`).
   3. `uxp_rpc_request` requires non-empty `id`, `method`, and valid `ctx` (`requestId`, `clientId`, `tier`).
@@ -65,15 +67,15 @@
   5. Recursive inspection confirms zero `ZodTuple` instances in `PremiereRuntimeSchema`, `UxpBridgeMessageSchema`, `UxpPanelStateSnapshotSchema`, and `UxpPanelCommandSchema`.
 
 - [ ] **Step 3: Run test to verify failure**
-  Run: `pnpm --filter @pulse/protocol test`
-  Expected: FAIL because `uxp-bridge.ts` does not exist yet.
+      Run: `pnpm --filter @pulse/protocol test`
+      Expected: FAIL because `uxp-bridge.ts` does not exist yet.
 
 - [ ] **Step 4: Implement `packages/protocol/src/uxp-bridge.ts` and export from `packages/protocol/src/index.ts`**
-  Define all schemas strictly (`z.object(...).strict()`), tuple-free, with `UXP_BRIDGE_PROTOCOL_VERSION = 1`.
+      Define all schemas strictly (`z.object(...).strict()`), tuple-free, with `UXP_BRIDGE_PROTOCOL_VERSION = 1`.
 
 - [ ] **Step 5: Verify protocol package build, typecheck, lint, and tests**
-  Run: `pnpm --filter @pulse/protocol build && pnpm --filter @pulse/protocol typecheck && pnpm --filter @pulse/protocol test`
-  Expected: PASS (0 errors).
+      Run: `pnpm --filter @pulse/protocol build && pnpm --filter @pulse/protocol typecheck && pnpm --filter @pulse/protocol test`
+      Expected: PASS (0 errors).
 
 - [ ] **Step 6: Commit Task 1**
   ```bash
@@ -86,6 +88,7 @@
 ### Task 2: `@pulse/premiere-uxp-plugin` Core Package — `manifest.json` v5, `PremiereUxpApi` Facade & `PremiereUxpHostAdapter`
 
 **Files:**
+
 - Create: `apps/pulse-premiere/uxp-plugin/package.json`
 - Create: `apps/pulse-premiere/uxp-plugin/tsconfig.json`
 - Create: `apps/pulse-premiere/uxp-plugin/tsconfig.test.json`
@@ -99,6 +102,7 @@
 - Test: `apps/pulse-premiere/uxp-plugin/tests/premiere-uxp-host-adapter.test.ts`
 
 **Interfaces:**
+
 - Consumes: `HostAdapter`, `HostCapabilities`, `ExecutionContext`, `PREMIERE_METHODS`, all `Premiere*ParamsSchema` / `Premiere*ResultSchema`, `PulseError` from `@pulse/protocol`.
 - Produces (exported from `@pulse/premiere-uxp-plugin`):
   - `PremiereUxpApi` interface + sub-interfaces (`UxpProject`, `UxpSequence`, `UxpTrack`, `UxpTrackItem`, `UxpProjectItem`, `UxpMarker`, `UxpComponent`, `UxpComponentParam`, `UxpCompoundAction`, `UxpSequenceEditor`) and `loadPremiereUxpApi(): PremiereUxpApi`
@@ -111,7 +115,7 @@
   - Run `pnpm install --offline` (or `pnpm install --frozen-lockfile=false`) so pnpm workspace links the new 11th package cleanly.
 
 - [ ] **Step 2: Write failing tests (`tests/manifest.test.ts` and `tests/premiere-uxp-host-adapter.test.ts`)**
-  Test:
+      Test:
   1. `manifest.json` structure: `manifestVersion === 5`, `host.app === "premierepro"`, `minVersion === "25.6.0"`, loopback-only `network.domains` (no `"all"` wildcard or external hosts), panel entrypoint present.
   2. `getCapabilities()` returns `app: "premiere"`, `adapterKind: "uxp"`, `supportsAtomicUndoGroup: true`, `supportsSequenceSnapshot: true`, dynamically reflects `canEnumerateInstalledEffects` and `canCaptureFrame` from `PremiereUxpApi`.
   3. All 14 supported methods work end-to-end against a deterministic in-memory mock `PremiereUxpApi` and match their `@pulse/protocol` result schemas.
@@ -121,15 +125,15 @@
   7. `$steps[0].*` and `$<id>.<path>` chaining resolves cleanly; `__proto__` / `prototype` / `constructor` segments fail with `ERR_INVALID_PARAMS`; `$...` indirection on `step.params.action` is rejected with `ERR_INVALID_PARAMS`; NUL bytes in any string param are rejected with `ERR_INVALID_PARAMS`.
 
 - [ ] **Step 3: Run tests to verify failure**
-  Run: `pnpm --filter @pulse/premiere-uxp-plugin test`
-  Expected: FAIL because implementation files are not written yet.
+      Run: `pnpm --filter @pulse/premiere-uxp-plugin test`
+      Expected: FAIL because implementation files are not written yet.
 
 - [ ] **Step 4: Implement `premiere-uxp-api.ts`, `batch-resolver.ts`, `premiere-uxp-host-adapter.ts`, and initial `index.ts`**
-  Keep every method schema-validated with `@pulse/protocol`, wrap mutations in `project.lockedAccess` + `project.executeTransaction`, never swallow host errors, and ensure clean TypeScript strict types with `noUncheckedIndexedAccess`.
+      Keep every method schema-validated with `@pulse/protocol`, wrap mutations in `project.lockedAccess` + `project.executeTransaction`, never swallow host errors, and ensure clean TypeScript strict types with `noUncheckedIndexedAccess`.
 
 - [ ] **Step 5: Run build, typecheck, and tests for `@pulse/premiere-uxp-plugin`**
-  Run: `pnpm --filter @pulse/premiere-uxp-plugin build && pnpm --filter @pulse/premiere-uxp-plugin typecheck && pnpm --filter @pulse/premiere-uxp-plugin test`
-  Expected: PASS.
+      Run: `pnpm --filter @pulse/premiere-uxp-plugin build && pnpm --filter @pulse/premiere-uxp-plugin typecheck && pnpm --filter @pulse/premiere-uxp-plugin test`
+      Expected: PASS.
 
 - [ ] **Step 6: Commit Task 2**
   ```bash
@@ -142,6 +146,7 @@
 ### Task 3: `PulseUxpBridge` Local Sidecar Bridge + UXP Panel Client & Dark Studio Bundle
 
 **Files:**
+
 - Create: `apps/pulse-premiere/uxp-plugin/src/uxp-crypto.ts`
 - Create: `apps/pulse-premiere/uxp-plugin/src/uxp-bridge-session.ts`
 - Create: `apps/pulse-premiere/uxp-plugin/src/uxp-bridge-server.ts`
@@ -155,6 +160,7 @@
 - Test: `apps/pulse-premiere/uxp-plugin/tests/uxp-bridge-integration.test.ts`
 
 **Interfaces:**
+
 - Consumes:
   - `PulsePanelServer`, `PulseAgentClient`, `SecretStore`, `createPairingBundle`, `writeVisionHandoffFile`, `getDefaultVisionHandoffDir`, `DEFAULT_PORTS` from `@pulse/security`
   - `resolvePremiereMethodTier`, `scanLocalPremiereAssets`, `type LocalAssetScanOptions` from `@pulse/premiere-cep-plugin`
@@ -168,7 +174,7 @@
   - Built UXP bundle at `apps/pulse-premiere/uxp-plugin/dist/uxp-bundle/` (`manifest.json`, `index.html`, `panel.css`, `panel.js` with zero `node:*` imports)
 
 - [ ] **Step 1: Write failing integration & security tests (`tests/uxp-bridge-integration.test.ts`)**
-  Test:
+      Test:
   1. Pure-JS/WebCrypto `uxp-crypto` HMAC-SHA256 matches Node `node:crypto` HMAC-SHA256 and constant-time verifies tags (rejects length mismatch or single-bit flip).
   2. `uxp-bridge-session.ts` writes `0o600` (on POSIX), reads back valid session, rejects symlinked session files on write/read, and removes session file cleanly on `stop()`.
   3. Full loopback chain: `PulseAgentClient` → `PulsePanelServer` (HKDF-SHA256) → `PulseUxpBridge` → HMAC-authenticated `UxpPanelClient` → `PremiereUxpHostAdapter`:
@@ -181,8 +187,8 @@
   4. Bundle isolation check: built `dist/uxp-bundle/panel.js` exists, contains no `require("node:` or `from "node:` imports, and `dist/uxp-bundle/manifest.json` is present.
 
 - [ ] **Step 2: Run test to verify failure**
-  Run: `pnpm --filter @pulse/premiere-uxp-plugin test`
-  Expected: FAIL because bridge and panel client modules do not exist yet.
+      Run: `pnpm --filter @pulse/premiere-uxp-plugin test`
+      Expected: FAIL because bridge and panel client modules do not exist yet.
 
 - [ ] **Step 3: Implement `uxp-crypto.ts`, `uxp-bridge-session.ts`, `uxp-bridge-server.ts`, `uxp-panel-client.ts`**
   - `uxp-crypto.ts`: zero `node:*` imports; pure-JS SHA-256 + HMAC-SHA256 + constant-time byte comparison + base64url helpers usable identically in UXP V8 sandbox and Node.js.
@@ -194,8 +200,8 @@
   - `scripts/build-uxp-bundle.mjs` bundles `src/panel-entry.ts` with `esbuild` (`platform: "browser"`, `format: "iife"`, `external: ["premierepro", "uxp"]`) into `dist/uxp-bundle/panel.js` and copies `manifest.json`, `index.html`, `panel.css`.
 
 - [ ] **Step 5: Run build, typecheck, and tests for `@pulse/premiere-uxp-plugin`**
-  Run: `pnpm --filter @pulse/premiere-uxp-plugin build && pnpm --filter @pulse/premiere-uxp-plugin typecheck && pnpm --filter @pulse/premiere-uxp-plugin test`
-  Expected: PASS.
+      Run: `pnpm --filter @pulse/premiere-uxp-plugin build && pnpm --filter @pulse/premiere-uxp-plugin typecheck && pnpm --filter @pulse/premiere-uxp-plugin test`
+      Expected: PASS.
 
 - [ ] **Step 6: Commit Task 3**
   ```bash
@@ -208,6 +214,7 @@
 ### Task 4: `@pulse/cli` (`tools/installer`) — `--runtime <cep|uxp>`, `pulse uxp-bridge`, & `pulse doctor` UXP Diagnostics
 
 **Files:**
+
 - Create: `tools/installer/src/uxp-deploy.ts`
 - Create: `tools/installer/src/commands/uxp-bridge.ts`
 - Modify: `tools/installer/package.json`
@@ -219,6 +226,7 @@
 - Test: `tools/installer/tests/uxp-cli.test.ts`
 
 **Interfaces:**
+
 - Consumes:
   - `PremiereRuntimeSchema`, `type PremiereRuntime` from `@pulse/protocol`
   - `DEFAULT_UXP_BRIDGE_PORT`, `PulseUxpBridge`, `readUxpBridgeSession` from `@pulse/premiere-uxp-plugin`
@@ -231,7 +239,7 @@
   - `pulse doctor` UXP readiness checks (`premiere-uxp-version`, `adobe-udt`, `premiere-uxp-bundle`) — always non-blocking (`pass` or `warn`, never `fail`) so CEP 12 setups stay healthy.
 
 - [ ] **Step 1: Write failing CLI & UXP deploy/doctor tests (`tools/installer/tests/uxp-cli.test.ts`)**
-  Test:
+      Test:
   1. `parseCliArgs(["setup", "--runtime", "uxp"])` parses `runtime: "uxp"`; omitting `--runtime` defaults to `runtime: "cep"`; `--runtime invalid` throws `PulseError("ERR_INVALID_PARAMS", ...)`.
   2. `parseCliArgs(["uxp-bridge", "--port", "19521", "--bridge-port", "19523", "--json"])` parses `kind: "uxp-bridge"` with exact port values; invalid port throws `ERR_INVALID_PARAMS`.
   3. `runSetup({ runtime: "uxp", apps: ["premiere"], ... })` stages `com.pulse.premiere.uxp` (`manifest.json`, `index.html`, `panel.css`, `panel.js`) to `<homeDir>/.pulse/uxp/com.pulse.premiere.uxp`, does NOT deploy Premiere CEP bundle, still configures `pulse-premiere` MCP server cleanly, and supports `--dry-run`.
@@ -240,16 +248,16 @@
   6. `runDoctor(...)` on a Premiere `25.0.0.61` host without UDT returns `ok: true` with `warn` status (not `fail`) for UXP version / UDT checks; on Premiere `25.6.0` with UDT + staged UXP bundle, returns `pass` for UXP readiness checks.
 
 - [ ] **Step 2: Run test to verify failure**
-  Run: `pnpm --filter @pulse/cli test`
-  Expected: FAIL because `uxp-deploy.ts` and `--runtime` / `uxp-bridge` options do not exist yet.
+      Run: `pnpm --filter @pulse/cli test`
+      Expected: FAIL because `uxp-deploy.ts` and `--runtime` / `uxp-bridge` options do not exist yet.
 
 - [ ] **Step 3: Implement `uxp-deploy.ts`, `commands/uxp-bridge.ts`, and update `paths.ts`, `setup.ts`, `doctor.ts`, `cli.ts`, `index.ts`, `package.json`**
   - Keep `pnpm install --offline` / workspace lock updated after adding `@pulse/premiere-uxp-plugin: workspace:*` to `tools/installer/package.json`.
   - Keep `formatSetupResult`, `formatDoctorReport`, and `getCliHelpText` concise and clear with zero AI-slop prose.
 
 - [ ] **Step 4: Run build, typecheck, and tests for `@pulse/cli`**
-  Run: `pnpm --filter @pulse/cli build && pnpm --filter @pulse/cli typecheck && pnpm --filter @pulse/cli test`
-  Expected: PASS.
+      Run: `pnpm --filter @pulse/cli build && pnpm --filter @pulse/cli typecheck && pnpm --filter @pulse/cli test`
+      Expected: PASS.
 
 - [ ] **Step 5: Commit Task 4**
   ```bash
@@ -262,6 +270,7 @@
 ## Final Whole-Branch Verification
 
 After all 4 tasks pass per-task review and the final `pro` whole-branch review is clean:
+
 1. Run full monorepo gates:
    - `pnpm build`
    - `pnpm typecheck`
