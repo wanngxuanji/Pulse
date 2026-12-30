@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Pulse — Premiere Pro</title>
+    <link rel="stylesheet" href="./panel.css" />
+  </head>
+  <body>
+    <div class="panel-root">
+      <header class="panel-header">
+        <div class="brand-row">
+          <span class="brand-title">PULSE</span>
+          <span id="status-meta" class="status-meta">UXP · —</span>
+        </div>
+        <div class="status-pill">
+          <span id="status-dot" class="status-dot status-offline"></span>
+          <span id="status-text" class="status-text">Offline</span>
+        </div>
+      </header>
+
+      <div id="error-banner" class="error-banner" style="display: none"></div>
+
+      <section class="card">
+        <div class="card-header">
+          <span class="card-title">Live Context</span>
+          <span id="live-tc" class="mono-tc">--:--:--:--</span>
+        </div>
+        <div id="live-seq" class="live-seq">No active sequence</div>
+        <div id="live-selection" class="live-selection">Idle</div>
+      </section>
+
+      <section id="approval-card" class="card card-approval" style="display: none">
+        <div class="card-header">
+          <span class="card-title">Pending Approval</span>
+          <span id="approval-tier" class="badge badge-mutate">MUTATE</span>
+        </div>
+        <div id="approval-method" class="approval-method"></div>
+        <div id="approval-preview" class="approval-preview"></div>
+        <div class="button-row">
+          <button id="btn-approve-once" class="btn btn-approve" type="button">Approve</button>
+          <button id="btn-approve-5m" class="btn btn-warn" type="button">5m Window</button>
+          <button id="btn-approve-deny" class="btn btn-deny" type="button">Deny</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <span class="card-title">Local Bridge</span>
+          <button id="btn-pick-session" class="btn btn-ghost btn-xs" type="button">
+            Load Session
+          </button>
+        </div>
+        <div class="field-row">
+          <input
+            id="bridge-port-input"
+            class="text-input port-input"
+            type="text"
+            placeholder="19423"
+          />
+          <input
+            id="bridge-secret-input"
+            class="text-input secret-input"
+            type="password"
+            placeholder="Bridge secret"
+          />
+          <button id="btn-connect" class="btn btn-primary" type="button">Connect</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <span class="card-title">Agents &amp; Pairing</span>
+        </div>
+        <div class="field-row">
+          <input
+            id="pair-client-id"
+            class="text-input"
+            type="text"
+            value="claude-desktop"
+            placeholder="Client ID"
+          />
+          <button id="btn-pair-start" class="btn btn-primary" type="button">Pair Agent</button>
+        </div>
+        <div id="pairing-active" class="pairing-box" style="display: none">
+          <div class="pairing-row">
+            <span class="pairing-label">PIN</span>
+            <span id="pairing-pin" class="pairing-pin"></span>
+          </div>
+          <div class="pairing-row">
+            <span class="pairing-label">Key</span>
+            <span id="pairing-key" class="pairing-key"></span>
+          </div>
+          <button id="btn-pair-cancel" class="btn btn-ghost btn-xs" type="button">Cancel</button>
+        </div>
+        <div id="paired-agents-list" class="agents-list"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <span class="card-title">Safety</span>
+        </div>
+        <label class="toggle-row">
+          <span>Confirm mutations</span>
+          <input id="toggle-confirm-mutations" type="checkbox" />
+        </label>
+        <label class="toggle-row">
+          <span>Allow destructive</span>
+          <input id="toggle-allow-destructive" type="checkbox" />
+        </label>
+      </section>
+
+      <section class="card card-log">
+        <div class="card-header">
+          <span class="card-title">Action Log</span>
+          <button id="btn-clear-logs" class="btn btn-ghost btn-xs" type="button">Clear</button>
+        </div>
+        <div id="action-log-list" class="log-list"></div>
+      </section>
+    </div>
+
+    <script src="./panel.js"></script>
+  </body>
+</html>

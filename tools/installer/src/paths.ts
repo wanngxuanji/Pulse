@@ -15,6 +15,8 @@ export const CEP_BUNDLE_IDS: Record<PulseAppId, string> = {
   "after-effects": "com.pulse.ae",
 };
 
+export const UXP_BUNDLE_ID = "com.pulse.premiere.uxp";
+
 export const CEP_HOST_JSX_FILES: Record<PulseAppId, string> = {
   premiere: path.join("host", "pulse-premiere-host.jsx"),
   "after-effects": path.join("host", "pulse-ae-host.jsx"),
@@ -38,6 +40,9 @@ export interface PulsePaths {
   secretsDir: string;
   endpointsFile: string;
   cepExtensionsDir: string;
+  uxpStagingDir: string;
+  uxpBridgeSessionFile: string;
+  uxpSourceDir: string;
   skillsRoot: string;
   cepSources: Record<PulseAppId, string>;
   mcpEntrypoints: Record<PulseAppId, string>;
@@ -162,6 +167,7 @@ export function resolvePulsePaths(options: ResolvePulsePathsOptions = {}): Pulse
   const homeDir = assertNonEmptyPath(options.homeDir ?? os.homedir(), "homeDir");
   const dataDir = resolvePulseDataDir(platform, env, homeDir);
   const cepExtensionsDir = resolveCepExtensionsDir(platform, env, homeDir);
+  const pulseDir = path.join(homeDir, ".pulse");
 
   return {
     repoRoot,
@@ -171,6 +177,9 @@ export function resolvePulsePaths(options: ResolvePulsePathsOptions = {}): Pulse
     secretsDir: path.join(dataDir, "secrets"),
     endpointsFile: path.join(dataDir, "endpoints.json"),
     cepExtensionsDir,
+    uxpStagingDir: path.join(pulseDir, "uxp"),
+    uxpBridgeSessionFile: path.join(pulseDir, "uxp-bridge-session.json"),
+    uxpSourceDir: path.join(repoRoot, "apps", "pulse-premiere", "uxp-plugin", "dist", "uxp-bundle"),
     skillsRoot: path.join(repoRoot, ".agents", "skills"),
     cepSources: {
       premiere: path.join(repoRoot, "apps", "pulse-premiere", "cep-plugin", "dist", "cep"),

@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { readUxpBridgeSession } from "@pulse/premiere-uxp-plugin";
 import {
   PulseError,
   SkillInstallScopeSchema,
@@ -24,9 +25,18 @@ import {
 import {
   CEP_BUNDLE_IDS,
   MACOS_ADOBE_APP_BUNDLES,
+  UXP_BUNDLE_ID,
   resolveMcpConfigPath,
   resolvePulsePaths,
 } from "../paths.js";
+import {
+  MIN_PREMIERE_UXP_VERSION,
+  MIN_UDT_VERSION,
+  compareSemver,
+  detectPremiereVersion,
+  detectUxpDeveloperTool,
+  inspectUxpBundle,
+} from "../uxp-deploy.js";
 
 const MIN_NODE_MAJOR = 20;
 const DEFAULT_CLIENTS: SkillTargetAgent[] = ["claude", "antigravity", "codex"];
@@ -60,6 +70,10 @@ export interface DoctorOptions {
   nodeVersion?: string;
   extensionsDir?: string;
   endpointsFile?: string;
+  uxpStagingDir?: string;
+  uxpSessionFile?: string;
+  udtSearchPaths?: string[];
+  premiereVersionOverride?: string | null;
   secretStore?: SecretStore;
   adobeSearchDirs?: {
     premiere?: string[];
@@ -503,6 +517,164 @@ async function checkMcpConfigs(
   };
 }
 
+async function checkPremiereUxpVersion(
+  premiereInstallPath: string | null,
+  premiereVersionOverride: string | null | undefined,
+  platform: NodeJS.Platform,
+  execImpl: ExecFileFn,
+): Promise<DoctorCheck> {
+  const detectedVersion =
+    premiereVersionOverride !== undefined
+      ? premiereVersionOverride
+      : premiereInstallPath !== null
+        ? await detectPremiereVersion(premiereInstallPath, { platform, execFileImpl: execImpl })
+        : null;
+
+  if (detectedVersion !== null) {
+    let meetsMinimum = false;
+    try {
+      meetsMinimum = compareSemver(detectedVersion, MIN_PREMIERE_UXP_VERSION) >= 0;
+    } catch {
+      meetsMinimum = false;
+    }
+
+    if (meetsMinimum) {
+      return {
+        id: "premiere-uxp-version",
+        name: "Premiere Pro UXP Compatibility",
+        status: "pass",
+        message: `Premiere Pro ${detectedVersion} meets UXP minimum (>= ${MIN_PREMIERE_UXP_VERSION})`,
+        details: {
+          version: detectedVersion,
+          minVersion: MIN_PREMIERE_UXP_VERSION,
+          uxpSupported: true,
+        },
+      };
+    }
+
+    return {
+      id: "premiere-uxp-version",
+      name: "Premiere Pro UXP Compatibility",
+      status: "warn",
+      message: `Premiere Pro ${detectedVersion} is below UXP minimum (${MIN_PREMIERE_UXP_VERSION}); CEP 12 is recommended`,
+      hint: `Keep default CEP 12 (--runtime cep) on Premiere Pro < ${MIN_PREMIERE_UXP_VERSION}, or upgrade to >= ${MIN_PREMIERE_UXP_VERSION} for --runtime uxp.`,
+      details: {
+        version: detectedVersion,
+        minVersion: MIN_PREMIERE_UXP_VERSION,
+        uxpSupported: false,
+      },
+    };
+  }
+
+  return {
+    id: "premiere-uxp-version",
+    name: "Premiere Pro UXP Compatibility",
+    status: "warn",
+    message: `Unable to verify Premiere Pro version for UXP (UXP requires >= ${MIN_PREMIERE_UXP_VERSION}; CEP 12 is recommended on < ${MIN_PREMIERE_UXP_VERSION})`,
+    hint: `Default CEP 12 (--runtime cep) works across Premiere Pro 2025 builds; UXP requires >= ${MIN_PREMIERE_UXP_VERSION}.`,
+    details: {
+      version: null,
+      minVersion: MIN_PREMIERE_UXP_VERSION,
+      uxpSupported: false,
+    },
+  };
+}
+
+async function checkAdobeUdt(
+  platform: NodeJS.Platform,
+  env: NodeJS.ProcessEnv,
+  searchPaths?: string[],
+): Promise<DoctorCheck> {
+  const udt = await detectUxpDeveloperTool({ platform, env, searchPaths });
+  if (udt.found && udt.path !== null) {
+    return {
+      id: "adobe-udt",
+      name: "Adobe UXP Developer Tool (optional)",
+      status: "pass",
+      message: `Found at ${udt.path} (UDT >= ${MIN_UDT_VERSION} required for --runtime uxp)`,
+      details: { found: true, path: udt.path, minVersion: MIN_UDT_VERSION },
+    };
+  }
+
+  return {
+    id: "adobe-udt",
+    name: "Adobe UXP Developer Tool (optional)",
+    status: "warn",
+    message: `Adobe UXP Developer Tool (>= ${MIN_UDT_VERSION}) not found; only required for --runtime uxp`,
+    hint: `Install Adobe UXP Developer Tool >= ${MIN_UDT_VERSION} if you plan to load the Premiere Pro UXP panel.`,
+    details: { found: false, path: null, minVersion: MIN_UDT_VERSION },
+  };
+}
+
+async function checkPremiereUxpBundle(
+  uxpStagingDir: string,
+  uxpSessionFile: string,
+): Promise<DoctorCheck> {
+  const inspection = await inspectUxpBundle(uxpStagingDir);
+  let session: Awaited<ReturnType<typeof readUxpBridgeSession>> = null;
+  try {
+    session = await readUxpBridgeSession(uxpSessionFile);
+  } catch {
+    session = null;
+  }
+
+  // Security invariant: NEVER include session.secret anywhere in doctor output.
+  const bridgeSession =
+    session !== null
+      ? {
+          active: true,
+          host: session.host,
+          bridgePort: session.bridgePort,
+          panelPort: session.panelPort,
+          pid: session.pid,
+          updatedAt: session.updatedAt,
+        }
+      : { active: false };
+
+  if (inspection.valid && inspection.manifest !== null) {
+    const sessionNote =
+      session !== null
+        ? `; active uxp-bridge on ${session.host}:${session.bridgePort} (panel ${session.panelPort}, pid ${session.pid})`
+        : " (no active uxp-bridge session)";
+    return {
+      id: "premiere-uxp-bundle",
+      name: "Premiere Pro UXP Bundle & Bridge (optional)",
+      status: "pass",
+      message: `Staged ${UXP_BUNDLE_ID} v${inspection.manifest.version} at ${inspection.bundleDir}${sessionNote}`,
+      details: {
+        bundleId: UXP_BUNDLE_ID,
+        path: inspection.bundleDir,
+        version: inspection.manifest.version,
+        sessionFile: uxpSessionFile,
+        bridgeSession,
+      },
+    };
+  }
+
+  const sessionNote =
+    session !== null ? `; active uxp-bridge on ${session.host}:${session.bridgePort}` : "";
+  const invalidManifestOnly =
+    inspection.missingFiles.length === 0 && typeof inspection.error === "string";
+  const message = invalidManifestOnly
+    ? `Staged UXP bundle at ${inspection.bundleDir} is invalid (${inspection.error})${sessionNote}`
+    : `UXP bundle not staged at ${inspection.bundleDir}${sessionNote}`;
+  return {
+    id: "premiere-uxp-bundle",
+    name: "Premiere Pro UXP Bundle & Bridge (optional)",
+    status: "warn",
+    message,
+    hint: `Run 'pulse setup --runtime uxp --apps premiere' to stage ${UXP_BUNDLE_ID} (requires Premiere Pro >= ${MIN_PREMIERE_UXP_VERSION}).`,
+    details: {
+      bundleId: UXP_BUNDLE_ID,
+      path: inspection.bundleDir,
+      missingFiles: inspection.missingFiles,
+      ...(inspection.error !== undefined ? { error: inspection.error } : {}),
+      sessionFile: uxpSessionFile,
+      bridgeSession,
+    },
+  };
+}
+
 /**
  * Runs a strictly non-mutating diagnostic suite covering Node.js, Adobe 2025 apps,
  * deployed CEP bundles, Windows CSXS debug flags, FFmpeg/ffprobe, optional faster-whisper,
@@ -543,6 +715,12 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
   const endpointsFile = options.endpointsFile
     ? path.resolve(options.endpointsFile)
     : paths.endpointsFile;
+  const uxpStagingDir = options.uxpStagingDir
+    ? path.resolve(options.uxpStagingDir)
+    : paths.uxpStagingDir;
+  const uxpSessionFile = options.uxpSessionFile
+    ? path.resolve(options.uxpSessionFile)
+    : paths.uxpBridgeSessionFile;
   let secretStore: SecretStore | null = options.secretStore ?? null;
   let secretStoreUnavailableReason: string | null = null;
   if (secretStore === null) {
@@ -592,13 +770,31 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
         ? "Install FFmpeg (includes ffprobe) on macOS: brew install ffmpeg"
         : "Install FFmpeg (includes ffprobe) and ensure it is available on PATH.";
 
+  const premiereInstallCheck = await checkAdobeInstall(
+    "adobe-premiere",
+    "Adobe Premiere Pro 2025",
+    premiereCandidates,
+  );
+  const premiereInstallPath =
+    premiereInstallCheck.status === "pass" && typeof premiereInstallCheck.details?.path === "string"
+      ? premiereInstallCheck.details.path
+      : null;
+
   const checks: DoctorCheck[] = [
     nodeCheck,
-    await checkAdobeInstall("adobe-premiere", "Adobe Premiere Pro 2025", premiereCandidates),
+    premiereInstallCheck,
     await checkAdobeInstall("adobe-ae", "Adobe After Effects 2025", aeCandidates),
     await checkDeployedCep("premiere", extensionsDir),
     await checkDeployedCep("after-effects", extensionsDir),
     await checkCsxsDebugMode(platform, execImpl),
+    await checkPremiereUxpVersion(
+      premiereInstallPath,
+      options.premiereVersionOverride,
+      platform,
+      execImpl,
+    ),
+    await checkAdobeUdt(platform, env, options.udtSearchPaths),
+    await checkPremiereUxpBundle(uxpStagingDir, uxpSessionFile),
     await checkBinaryTool("ffmpeg", "FFmpeg", "ffmpeg", execImpl, ffmpegHint),
     await checkBinaryTool("ffprobe", "FFprobe", "ffprobe", execImpl, ffprobeHint),
     await checkFasterWhisper(platform, execImpl),

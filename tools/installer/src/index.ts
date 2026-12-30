@@ -3,6 +3,7 @@ export {
   CEP_HOST_JSX_FILES,
   MACOS_ADOBE_APP_BUNDLES,
   MACOS_ADOBE_APP_DIRS,
+  UXP_BUNDLE_ID,
   resolveCepExtensionsDir,
   resolveDefaultRepoRoot,
   resolveMcpConfigPath,
@@ -39,6 +40,30 @@ export {
   type ExecFileFn,
   type ExecFileOptions,
 } from "./cep-deploy.js";
+
+export {
+  MIN_PREMIERE_UXP_VERSION,
+  MIN_UDT_VERSION,
+  UXP_REQUIRED_FILES,
+  compareSemver,
+  deployUxpBundle,
+  detectPremiereVersion,
+  detectUxpDeveloperTool,
+  inspectUxpBundle,
+  type DeployUxpBundleOptions,
+  type DeployUxpBundleResult,
+  type DetectPremiereVersionOptions,
+  type DetectUxpDeveloperToolOptions,
+  type DetectUxpDeveloperToolResult,
+  type InspectUxpBundleResult,
+  type UxpManifestSummary,
+} from "./uxp-deploy.js";
+
+export {
+  formatUxpBridgeStatus,
+  runUxpBridge,
+  type RunUxpBridgeOptions,
+} from "./commands/uxp-bridge.js";
 
 export {
   formatSetupResult,

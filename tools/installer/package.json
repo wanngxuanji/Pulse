@@ -21,6 +21,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@pulse/premiere-uxp-plugin": "workspace:*",
     "@pulse/protocol": "workspace:*",
     "@pulse/security": "workspace:*",
     "@pulse/skill-manager": "workspace:*"
