@@ -89,9 +89,11 @@ export async function runUxpBridge(
 
   const status = await bridge.start();
   try {
-    options.onReady?.(status);
-    if (options.signal) {
-      await waitForAbort(options.signal);
+    if (!options.signal?.aborted) {
+      options.onReady?.(status);
+      if (options.signal) {
+        await waitForAbort(options.signal);
+      }
     }
   } finally {
     await bridge.stop();

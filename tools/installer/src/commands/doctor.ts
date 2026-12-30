@@ -653,16 +653,22 @@ async function checkPremiereUxpBundle(
 
   const sessionNote =
     session !== null ? `; active uxp-bridge on ${session.host}:${session.bridgePort}` : "";
+  const invalidManifestOnly =
+    inspection.missingFiles.length === 0 && typeof inspection.error === "string";
+  const message = invalidManifestOnly
+    ? `Staged UXP bundle at ${inspection.bundleDir} is invalid (${inspection.error})${sessionNote}`
+    : `UXP bundle not staged at ${inspection.bundleDir}${sessionNote}`;
   return {
     id: "premiere-uxp-bundle",
     name: "Premiere Pro UXP Bundle & Bridge (optional)",
     status: "warn",
-    message: `UXP bundle not staged at ${inspection.bundleDir}${sessionNote}`,
+    message,
     hint: `Run 'pulse setup --runtime uxp --apps premiere' to stage ${UXP_BUNDLE_ID} (requires Premiere Pro >= ${MIN_PREMIERE_UXP_VERSION}).`,
     details: {
       bundleId: UXP_BUNDLE_ID,
       path: inspection.bundleDir,
       missingFiles: inspection.missingFiles,
+      ...(inspection.error !== undefined ? { error: inspection.error } : {}),
       sessionFile: uxpSessionFile,
       bridgeSession,
     },

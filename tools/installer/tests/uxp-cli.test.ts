@@ -282,21 +282,100 @@ describe("paths & semver & UXP bundle deployment helpers", () => {
     expect(inspected.missingFiles).toEqual([]);
   });
 
+  it("rejects overlapping sourceDir/destDir and symlinked or non-directory uxpStagingDir", async () => {
+    const root = await makeTempDir("pulse-uxp-overlap-");
+
+    // 1. sourceDir inside destDir (destDir = <root>/stage/com.pulse.premiere.uxp)
+    const stage1 = path.join(root, "stage1");
+    const dest1 = path.join(stage1, UXP_BUNDLE_ID);
+    const nestedSource = path.join(dest1, "nested-src");
+    await createMockUxpBundle(nestedSource);
+    await expect(
+      deployUxpBundle({ sourceDir: nestedSource, uxpStagingDir: stage1 }),
+    ).rejects.toMatchObject({ code: "ERR_INVALID_PARAMS" });
+    // Source must remain intact (not wiped!)
+    await expect(fs.stat(path.join(nestedSource, "panel.js"))).resolves.toBeDefined();
+
+    // 2. destDir inside sourceDir (uxpStagingDir = <sourceDir>/sub)
+    const outerSource = path.join(root, "outer-src");
+    await createMockUxpBundle(outerSource);
+    await expect(
+      deployUxpBundle({ sourceDir: outerSource, uxpStagingDir: path.join(outerSource, "sub") }),
+    ).rejects.toMatchObject({ code: "ERR_INVALID_PARAMS" });
+
+    // 3. uxpStagingDir is a regular file (non-directory)
+    const validSource = path.join(root, "valid-src");
+    await createMockUxpBundle(validSource);
+    const fileAsStaging = path.join(root, "not-a-dir");
+    await fs.writeFile(fileAsStaging, "sentinel", "utf8");
+    await expect(
+      deployUxpBundle({ sourceDir: validSource, uxpStagingDir: fileAsStaging }),
+    ).rejects.toMatchObject({ code: "ERR_INVALID_PARAMS" });
+
+    // 4. uxpStagingDir is a symlink/junction pointing elsewhere
+    const realTarget = path.join(root, "real-target");
+    await fs.mkdir(realTarget, { recursive: true });
+    const symlinkStaging = path.join(root, "symlink-staging");
+    await fs.symlink(realTarget, symlinkStaging, process.platform === "win32" ? "junction" : "dir");
+    await expect(
+      deployUxpBundle({ sourceDir: validSource, uxpStagingDir: symlinkStaging }),
+    ).rejects.toMatchObject({ code: "ERR_INVALID_PARAMS" });
+    expect(await fs.readdir(realTarget)).toEqual([]);
+  });
+
   it("detects Premiere version on Windows/macOS safely and detects UDT via injectable searchPaths", async () => {
     const root = await makeTempDir("pulse-uxp-detect-");
 
-    // Windows version detection via execFileImpl
+    // Windows version detection via execFileImpl — path with ASCII/Unicode curly quotes and $(...)
+    const trickyWinPath =
+      "C:\\Program Files\\Adobe\\O'Brien \u2018Premiere\u2019 $(calc.exe)\\Adobe Premiere Pro.exe";
     const winExec = vi.fn<ExecFileFn>().mockResolvedValue({ stdout: "25.6.0.12\r\n", stderr: "" });
-    const winVer = await detectPremiereVersion(
-      "C:\\Program Files\\Adobe\\Adobe Premiere Pro 2025\\Adobe Premiere Pro.exe",
-      { platform: "win32", execFileImpl: winExec },
-    );
+    const winVer = await detectPremiereVersion(trickyWinPath, {
+      platform: "win32",
+      execFileImpl: winExec,
+    });
     expect(winVer).toBe("25.6.0.12");
     expect(winExec).toHaveBeenCalledWith(
       "powershell.exe",
       expect.arrayContaining(["-NoProfile", "-NonInteractive", "-Command"]),
       expect.objectContaining({ windowsHide: true }),
     );
+    const psArgs = winExec.mock.calls[0]?.[1] ?? [];
+    const psCommand = psArgs[psArgs.length - 1] ?? "";
+    const expectedB64 = Buffer.from(trickyWinPath, "utf8").toString("base64");
+    expect(psCommand).toContain(`FromBase64String('${expectedB64}')`);
+    expect(psCommand).not.toContain("$(calc.exe)");
+    expect(psCommand).not.toContain("\u2018");
+    expect(psCommand).not.toContain("\u2019");
+    expect(psCommand).not.toContain("O'Brien");
+
+    // Control characters in Windows path are rejected without spawning PowerShell
+    const controlExec = vi.fn<ExecFileFn>().mockResolvedValue({ stdout: "25.6.0", stderr: "" });
+    expect(
+      await detectPremiereVersion("C:\\bad\u0000path\\Adobe Premiere Pro.exe", {
+        platform: "win32",
+        execFileImpl: controlExec,
+      }),
+    ).toBeNull();
+    expect(
+      await detectPremiereVersion("C:\\bad\npath\\Adobe Premiere Pro.exe", {
+        platform: "win32",
+        execFileImpl: controlExec,
+      }),
+    ).toBeNull();
+    expect(controlExec).not.toHaveBeenCalled();
+
+    // macOS plutil fallback resolves leading '-' paths to absolute paths
+    const macExec = vi.fn<ExecFileFn>().mockResolvedValue({ stdout: "25.7.0\n", stderr: "" });
+    const dashedMacVer = await detectPremiereVersion("-weird-bundle.app", {
+      platform: "darwin",
+      execFileImpl: macExec,
+    });
+    expect(dashedMacVer).toBe("25.7.0");
+    const plutilArgs = macExec.mock.calls[0]?.[1] ?? [];
+    const plistArg = plutilArgs[plutilArgs.length - 1] ?? "";
+    expect(path.isAbsolute(plistArg)).toBe(true);
+    expect(plistArg.startsWith("-")).toBe(false);
 
     // macOS Info.plist version detection
     const macBundle = path.join(root, "Adobe Premiere Pro 2025.app");
@@ -607,6 +686,41 @@ describe("runUxpBridge & pulse uxp-bridge CLI", () => {
     expect(await readUxpBridgeSession(sessionFilePath)).toBeNull();
   });
 
+  it("skips onReady and stops cleanly when AbortSignal is already aborted", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const onReady = vi.fn();
+    const stopMock = vi.fn().mockResolvedValue(undefined);
+
+    await runUxpBridge({
+      secretStore: new MemorySecretStore(),
+      signal: controller.signal,
+      onReady,
+      bridgeFactory: () => ({
+        start: async () => ({
+          panelPort: 19421,
+          bridgePort: 19423,
+          sessionFilePath: "/tmp/s.json",
+          uxpPanelConnected: false,
+          hostVersion: null,
+          connectedAgents: [],
+        }),
+        stop: stopMock,
+        getStatus: () => ({
+          panelPort: 0,
+          bridgePort: 0,
+          sessionFilePath: "/tmp/s.json",
+          uxpPanelConnected: false,
+          hostVersion: null,
+          connectedAgents: [],
+        }),
+      }),
+    });
+
+    expect(onReady).not.toHaveBeenCalled();
+    expect(stopMock).toHaveBeenCalledTimes(1);
+  });
+
   it("outputs valid secret-free JSON for 'pulse uxp-bridge --json' and exits 0 on abort", async () => {
     const root = await makeTempDir("pulse-uxp-bridge-cli-");
     const sessionFilePath = path.join(root, "pulse-dir", "uxp-bridge-session.json");
@@ -812,5 +926,49 @@ describe("runDoctor UXP diagnostics (non-blocking for CEP 12, zero secret leakag
 
     const serialized = `${JSON.stringify(report)}\n${formatDoctorReport(report)}`;
     expect(serialized).not.toContain(bridgeSecret);
+  });
+
+  it("includes manifest validation error in premiere-uxp-bundle warning when files exist but manifest.json is invalid", async () => {
+    const root = await makeTempDir("pulse-doctor-uxp-bad-manifest-");
+    const projectDir = path.join(root, "project");
+    const fakeHomeDir = path.join(root, "fake-home");
+    const fakeExtDir = path.join(root, "extensions");
+    const uxpStagingDir = path.join(fakeHomeDir, ".pulse", "uxp");
+
+    await fs.mkdir(projectDir, { recursive: true });
+    await fs.mkdir(fakeHomeDir, { recursive: true });
+    await createMockCepBundle(path.join(fakeExtDir, "com.pulse.premiere"), "premiere");
+    await createMockCepBundle(path.join(fakeExtDir, "com.pulse.ae"), "after-effects");
+    await createMockUxpBundle(path.join(uxpStagingDir, UXP_BUNDLE_ID), { manifestVersion: 4 });
+
+    const report = await runDoctor({
+      projectDir,
+      homeDir: fakeHomeDir,
+      extensionsDir: fakeExtDir,
+      endpointsFile: path.join(root, "endpoints.json"),
+      uxpStagingDir,
+      uxpSessionFile: path.join(fakeHomeDir, ".pulse", "uxp-bridge-session.json"),
+      udtSearchPaths: [],
+      premiereVersionOverride: "25.6.0",
+      secretStore: new MemorySecretStore(),
+      platform: "win32",
+      nodeVersion: "22.15.0",
+      adobeSearchDirs: { premiere: [], afterEffects: [] },
+      execFileImpl: async (file, args) => {
+        if (file === "reg.exe" && args[0] === "query") {
+          return { stdout: "    PlayerDebugMode    REG_SZ    1\r\n", stderr: "" };
+        }
+        if (file === "ffmpeg" || file === "ffprobe") {
+          return { stdout: `${file} version 7.1\n`, stderr: "" };
+        }
+        throw new Error("not installed");
+      },
+    });
+
+    expect(report.ok).toBe(true);
+    const bundleCheck = report.checks.find((c) => c.id === "premiere-uxp-bundle");
+    expect(bundleCheck?.status).toBe("warn");
+    expect(bundleCheck?.message).toContain("manifestVersion 5");
+    expect(bundleCheck?.details?.error).toContain("manifestVersion 5");
   });
 });

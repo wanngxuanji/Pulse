@@ -270,6 +270,14 @@ export async function inspectUxpBundle(uxpStagingDir: string): Promise<InspectUx
   return validateUxpBundleDir(bundleDir);
 }
 
+function pathsOverlap(a: string, b: string): boolean {
+  return (
+    normalizeForComparison(a) === normalizeForComparison(b) ||
+    isInsideDirectory(a, b) ||
+    isInsideDirectory(b, a)
+  );
+}
+
 /**
  * Validates a built Premiere Pro UXP bundle (`manifest.json`, `index.html`, `panel.css`, `panel.js`)
  * and stages it cleanly into `<uxpStagingDir>/com.pulse.premiere.uxp`.
@@ -291,6 +299,25 @@ export async function deployUxpBundle(
     );
   }
 
+  let realStagingDir: string | null = null;
+  try {
+    const stagingInfo = await fs.lstat(uxpStagingDir);
+    if (stagingInfo.isSymbolicLink() || !stagingInfo.isDirectory()) {
+      throw new PulseError(
+        "ERR_INVALID_PARAMS",
+        `UXP staging directory '${uxpStagingDir}' must be a real non-symlink directory`,
+      );
+    }
+    realStagingDir = await fs.realpath(uxpStagingDir);
+  } catch (err) {
+    if (err instanceof PulseError) {
+      throw err;
+    }
+    if (getErrorCode(err) !== "ENOENT") {
+      throw err;
+    }
+  }
+
   const inspection = await validateUxpBundleDir(sourceDir);
   if (!inspection.valid || inspection.manifest === null) {
     throw new PulseError(
@@ -299,11 +326,42 @@ export async function deployUxpBundle(
     );
   }
 
-  if (normalizeForComparison(sourceDir) === normalizeForComparison(destDir)) {
+  if (pathsOverlap(sourceDir, destDir)) {
     throw new PulseError(
       "ERR_INVALID_PARAMS",
-      `UXP sourceDir and destDir cannot be the same directory ('${destDir}')`,
+      `UXP sourceDir ('${sourceDir}') and destDir ('${destDir}') must not overlap`,
     );
+  }
+
+  const realSourceDir = await fs.realpath(sourceDir);
+  if (realStagingDir !== null) {
+    const realDestViaStaging = path.resolve(realStagingDir, UXP_BUNDLE_ID);
+    if (pathsOverlap(realSourceDir, realDestViaStaging)) {
+      throw new PulseError(
+        "ERR_INVALID_PARAMS",
+        `UXP sourceDir ('${sourceDir}') and destDir ('${destDir}') must not overlap`,
+      );
+    }
+  }
+
+  try {
+    const destInfo = await fs.lstat(destDir);
+    if (!destInfo.isSymbolicLink()) {
+      const realDestDir = await fs.realpath(destDir);
+      if (pathsOverlap(realSourceDir, realDestDir)) {
+        throw new PulseError(
+          "ERR_INVALID_PARAMS",
+          `UXP sourceDir ('${sourceDir}') and destDir ('${destDir}') must not overlap`,
+        );
+      }
+    }
+  } catch (err) {
+    if (err instanceof PulseError) {
+      throw err;
+    }
+    if (getErrorCode(err) !== "ENOENT") {
+      throw err;
+    }
   }
 
   if (!dryRun) {
@@ -369,8 +427,8 @@ export async function detectPremiereVersion(
 
   if (platform === "win32") {
     try {
-      const escapedLiteral = `'${premiereBinaryOrBundlePath.replace(/'/g, "''")}'`;
-      const script = `(Get-Item -LiteralPath ${escapedLiteral}).VersionInfo.ProductVersion`;
+      const encodedPath = Buffer.from(premiereBinaryOrBundlePath, "utf8").toString("base64");
+      const script = `$p = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${encodedPath}')); (Get-Item -LiteralPath $p).VersionInfo.ProductVersion`;
       const { stdout } = await execImpl(
         "powershell.exe",
         ["-NoProfile", "-NonInteractive", "-Command", script],
@@ -383,9 +441,11 @@ export async function detectPremiereVersion(
   }
 
   if (platform === "darwin") {
-    const plistPath = premiereBinaryOrBundlePath.endsWith("Info.plist")
-      ? premiereBinaryOrBundlePath
-      : path.join(premiereBinaryOrBundlePath, "Contents", "Info.plist");
+    const plistPath = path.resolve(
+      premiereBinaryOrBundlePath.endsWith("Info.plist")
+        ? premiereBinaryOrBundlePath
+        : path.join(premiereBinaryOrBundlePath, "Contents", "Info.plist"),
+    );
 
     try {
       const rawPlist = await fs.readFile(plistPath, "utf8");
