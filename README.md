@@ -5,7 +5,7 @@
 <h1 align="center">Pulse</h1>
 
 <p align="center">
-  Local MCP servers and Adobe CEP 12 panels for Premiere Pro 2025 and After Effects 2025 on Windows 11 and macOS.
+  Local MCP servers and Adobe CEP 12 panels for Premiere Pro and After Effects (2024+, tested on 2025) on Windows 10/11 and macOS.
 </p>
 
 Pulse connects local AI coding agents (Claude Code, Antigravity, Codex) to running instances of Adobe Premiere Pro and Adobe After Effects over an encrypted loopback WebSocket. Each Adobe app runs its own CEP 12 panel and pairs with a dedicated `stdio` MCP server:
@@ -19,7 +19,7 @@ Pulse connects local AI coding agents (Claude Code, Antigravity, Codex) to runni
 
 1. The CEP 12 panel runs inside Premiere Pro or After Effects and starts a WebSocket server bound strictly to `127.0.0.1`.
 2. Pairing happens once per agent client using a 5-minute key (`pulse-pair-v1.*`) and a 6-digit PIN generated inside the Adobe panel.
-3. Paired credentials stay in OS storage: Windows DPAPI (`WindowsDpapiSecretStore`) on Windows 11, or macOS Keychain (`MacOsKeychainSecretStore`) on macOS.
+3. Paired credentials stay in OS storage: Windows DPAPI (`WindowsDpapiSecretStore`) on Windows 10/11, or macOS Keychain (`MacOsKeychainSecretStore`) on macOS.
 4. On WebSocket connect, client and host run a mutual challenge-response handshake and derive an ephemeral HKDF-SHA256 session key (reading OS storage once per connection). Every subsequent RPC frame is encrypted with AES-256-GCM, authenticated with HMAC-SHA256, and checked against a `+/-30s` timestamp and nonce replay window. Browser WebSocket upgrades carrying an `Origin` header are rejected with HTTP 403.
 5. In-app controls let you inspect live sequence or composition state (active target, timecode, selected clips or layers), review every tool call in the Activity Log, keep Confirm Mode on for mutations, and block destructive actions by default.
 
@@ -36,13 +36,13 @@ _Contact sheet rendered from After Effects 2025 through `ae_capture_frame` acros
 
 ## Requirements
 
-| Dependency                                        | Windows 11                                  | macOS                                       |
-| :------------------------------------------------ | :------------------------------------------ | :------------------------------------------ |
-| Node.js                                           | `>= 20.0.0` (tested on 22 and 24)           | `>= 20.0.0` (tested on 22 and 24)           |
-| pnpm                                              | `11.21.0`                                   | `11.21.0`                                   |
-| Adobe host                                        | Premiere Pro 2025 and/or After Effects 2025 | Premiere Pro 2025 and/or After Effects 2025 |
-| FFmpeg and FFprobe (optional, for media tools)    | `winget install Gyan.FFmpeg`                | `brew install ffmpeg`                       |
-| faster-whisper (optional, for `media_transcribe`) | `pip install faster-whisper`                | `pip install faster-whisper`                |
+| Dependency                                        | Windows 10 / 11                                                            | macOS                                                                      |
+| :------------------------------------------------ | :------------------------------------------------------------------------- | :------------------------------------------------------------------------- |
+| Node.js                                           | `>= 20.0.0` (tested on 22 and 24)                                          | `>= 20.0.0` (tested on 22 and 24)                                          |
+| pnpm                                              | `11.21.0`                                                                  | `11.21.0`                                                                  |
+| Adobe host                                        | Premiere Pro / After Effects 2024+ (tested on 2025; UXP requires PR 25.6+) | Premiere Pro / After Effects 2024+ (tested on 2025; UXP requires PR 25.6+) |
+| FFmpeg and FFprobe (optional, for media tools)    | `winget install Gyan.FFmpeg` (or manual install)                           | `brew install ffmpeg`                                                      |
+| faster-whisper (optional, for `media_transcribe`) | `pip install faster-whisper`                                               | `pip install faster-whisper`                                               |
 
 Core packages use pure JavaScript and TypeScript with no `node-gyp` native addons.
 
@@ -79,7 +79,7 @@ Pass `--skip-skills` if you do not want skills copied into the selected scope. E
 
 ### 3. Pair with Premiere Pro or After Effects
 
-1. Restart Premiere Pro 2025 or After Effects 2025 after `setup` enables CSXS debug mode.
+1. Restart Premiere Pro or After Effects after `setup` enables CSXS debug mode.
 2. Open `Window > Extensions > Pulse — Premiere Pro` or `Window > Extensions > Pulse — After Effects`.
 3. Open the Security tab, enter the same client ID passed to `setup`, and click Start Pairing.
 4. Redeem the pairing bundle and verify the loopback connection:

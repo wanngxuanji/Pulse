@@ -1,19 +1,19 @@
 # Pulse Release & Security Audit Guide
 
-Complete Windows 11 & macOS onboarding guide, live MCP registration instructions, verified security audit summary, and release checklist across all **11 workspace packages** (**32 Premiere MCP tools** + **22 After Effects MCP tools**).
+Complete Windows 10/11 & macOS onboarding guide, live MCP registration instructions, security self-audit summary, and release verification steps across all **11 workspace packages** (**32 Premiere MCP tools** + **22 After Effects MCP tools**).
 
 ---
 
 ## 1. Prerequisites
 
-| Requirement                | Windows 11                                  | macOS (Apple Silicon & Intel)               |
-| :------------------------- | :------------------------------------------ | :------------------------------------------ |
-| **Node.js**                | `>= 20.0.0` (Node 22/24 recommended)        | `>= 20.0.0` (Node 22/24 recommended)        |
-| **pnpm**                   | `11.21.0` (`corepack enable`)               | `11.21.0` (`corepack enable`)               |
-| **Adobe Hosts**            | Premiere Pro 2025 and/or After Effects 2025 | Premiere Pro 2025 and/or After Effects 2025 |
-| **FFmpeg / FFprobe**       | `winget install Gyan.FFmpeg`                | `brew install ffmpeg`                       |
-| **Whisper (optional)**     | `pip install faster-whisper`                | `pip install faster-whisper`                |
-| **Native C++ Build Tools** | **Not required** (zero `node-gyp` addons)   | **Not required** (zero `node-gyp` addons)   |
+| Requirement                | Windows 10 / 11                                                            | macOS (Apple Silicon & Intel)                                              |
+| :------------------------- | :------------------------------------------------------------------------- | :------------------------------------------------------------------------- |
+| **Node.js**                | `>= 20.0.0` (Node 22/24 recommended)                                       | `>= 20.0.0` (Node 22/24 recommended)                                       |
+| **pnpm**                   | `11.21.0` (`corepack enable`)                                              | `11.21.0` (`corepack enable`)                                              |
+| **Adobe Hosts**            | Premiere Pro / After Effects 2024+ (tested on 2025; UXP requires PR 25.6+) | Premiere Pro / After Effects 2024+ (tested on 2025; UXP requires PR 25.6+) |
+| **FFmpeg / FFprobe**       | `winget install Gyan.FFmpeg` (or manual install)                           | `brew install ffmpeg`                                                      |
+| **Whisper (optional)**     | `pip install faster-whisper`                                               | `pip install faster-whisper`                                               |
+| **Native C++ Build Tools** | **Not required** (zero `node-gyp` addons)                                  | **Not required** (zero `node-gyp` addons)                                  |
 
 Build all 11 workspace packages from source:
 
@@ -26,7 +26,7 @@ You can invoke the Pulse CLI either directly from the workspace build (`node too
 
 ---
 
-## 2. Windows 11 & macOS Onboarding
+## 2. Windows 10/11 & macOS Onboarding
 
 ### Step A — Preview Setup Without Writing Files
 
@@ -45,10 +45,10 @@ node tools/installer/dist/cli.js setup --scope project --client-id claude-code
 ```
 
 - **CEP extensions deployed to:**
-  - Windows 11: `%APPDATA%\Adobe\CEP\extensions\com.pulse.premiere` & `com.pulse.ae`
+  - Windows 10/11: `%APPDATA%\Adobe\CEP\extensions\com.pulse.premiere` & `com.pulse.ae`
   - macOS: `~/Library/Application Support/Adobe/CEP/extensions/com.pulse.premiere` & `com.pulse.ae`
 - **CSXS debug mode automatically enabled (unless `--no-debug-mode`):**
-  - Windows 11: `HKCU\Software\Adobe\CSXS.11` & `CSXS.12` `PlayerDebugMode = 1`
+  - Windows 10/11: `HKCU\Software\Adobe\CSXS.11` & `CSXS.12` `PlayerDebugMode = 1`
   - macOS: `defaults write com.adobe.CSXS.11 PlayerDebugMode 1` & `defaults write com.adobe.CSXS.12 PlayerDebugMode 1`
 - **Project-scope MCP config paths (atomic `.bak` backup before merge):**
   - Claude Code: `<projectDir>/.mcp.json`
@@ -67,11 +67,11 @@ node tools/installer/dist/cli.js setup \
   --client-id claude-code
 ```
 
-| Agent         | `--scope user` Config Path (Windows 11 & macOS) | Backup Created                         |
-| :------------ | :---------------------------------------------- | :------------------------------------- |
-| `claude`      | `~/.claude.json`                                | `~/.claude.json.bak`                   |
-| `antigravity` | `~/.gemini/config/mcp_config.json`              | `~/.gemini/config/mcp_config.json.bak` |
-| `codex`       | `~/.codex/config.toml`                          | `~/.codex/config.toml.bak`             |
+| Agent         | `--scope user` Config Path (Windows 10/11 & macOS) | Backup Created                         |
+| :------------ | :------------------------------------------------- | :------------------------------------- |
+| `claude`      | `~/.claude.json`                                   | `~/.claude.json.bak`                   |
+| `antigravity` | `~/.gemini/config/mcp_config.json`                 | `~/.gemini/config/mcp_config.json.bak` |
+| `codex`       | `~/.codex/config.toml`                             | `~/.codex/config.toml.bak`             |
 
 > Existing unrelated MCP servers, top-level keys, and TOML comments are preserved verbatim. Invalid JSON/TOML fails loudly without modifying the original file.
 
@@ -100,7 +100,7 @@ node tools/installer/dist/cli.js pair \
 
 **Credential storage at rest:**
 
-- **Windows 11:** Encrypted via `WindowsDpapiSecretStore` (`CurrentUser` DPAPI) in `%LOCALAPPDATA%\Pulse\secrets\*.dpapi`.
+- **Windows 10/11:** Encrypted via `WindowsDpapiSecretStore` (`CurrentUser` DPAPI) in `%LOCALAPPDATA%\Pulse\secrets\*.dpapi`.
 - **macOS:** Stored via `MacOsKeychainSecretStore` (`/usr/bin/security -i` over stdin, service `com.pulse.mcp.<app>`) with a non-secret slot index in `~/Library/Application Support/Pulse/secrets/index.json`.
 - Zero raw secret bytes, pairing keys, or PINs are printed to stdout/stderr or written in plaintext.
 
@@ -156,13 +156,12 @@ Additional hardened parsers & host boundaries verified across the monorepo (see 
 
 ---
 
-## 5. Release Verification Checklist
+## 5. Standard Pre-Release Verification Procedure
 
-Complete each item before tagging and publishing a release on `https://github.com/wanngxuanji/Pulse`:
+Run these verification steps before cutting any new version tag on `https://github.com/wanngxuanji/Pulse`:
 
-- [ ] **CI Matrix Green:** `.github/workflows/ci.yml` passes `lint`, `format:check`, `typecheck`, `build`, and `test` across `windows-latest`, `ubuntu-latest`, and `macos-latest`.
-- [ ] **Full Local Verification:** `pnpm build`, `pnpm typecheck`, `pnpm lint`, `pnpm format:check`, `pnpm test`, and `node tools/installer/dist/cli.js doctor --json` all pass cleanly.
-- [ ] **Real Adobe Host Smoke Tests:** Complete [Premiere Pro 2025 Smoke Checklist](premiere-2025-smoke-checklist.md) and [After Effects 2025 Smoke Checklist](ae-2025-smoke-checklist.md) on Windows 11 (and macOS if a macOS Adobe host is available).
-- [ ] **Root `LICENSE` & Package Metadata:** Verify root `LICENSE` (Pulse Source-Available License) and `"license": "SEE LICENSE IN LICENSE"` in all 11 workspace `package.json` manifests.
-- [ ] **License & Secret Audit:** Confirm zero raw secrets, `.env` files, or `.dpapi` blobs exist in git history; confirm `docs/reference-skills/` remains excluded from active skill catalogs.
-- [ ] **Version Tag & Release Notes:** Bump versions consistently across workspace `package.json` files when cutting a new release, push the tag, and publish GitHub Release notes.
+1. **CI Matrix Green:** Confirm `.github/workflows/ci.yml` passes `lint`, `format:check`, `typecheck`, `build`, and `test` across `windows-latest`, `ubuntu-latest`, and `macos-latest`.
+2. **Full Local Verification:** Run `pnpm build`, `pnpm typecheck`, `pnpm lint`, `pnpm format:check`, `pnpm test`, and `node tools/installer/dist/cli.js doctor --json`.
+3. **Real Adobe Host Smoke Tests:** Spot-check [Premiere Pro 2025 Smoke Checklist](premiere-2025-smoke-checklist.md) and [After Effects 2025 Smoke Checklist](ae-2025-smoke-checklist.md) against live Adobe hosts.
+4. **License & Secret Audit:** Confirm root `LICENSE` (Pulse Source-Available License), `"license": "SEE LICENSE IN LICENSE"` across all 11 workspace `package.json` manifests, and zero committed `.env` files, pairing keys, or `.dpapi` blobs.
+5. **Version Tag & Release Notes:** Bump versions consistently across workspace `package.json` files when cutting a new release, push the tag, and publish GitHub Release notes.
