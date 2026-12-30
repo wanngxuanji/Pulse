@@ -40,6 +40,7 @@ const PULSE_NATIVE_SKILLS = [
   "pulse-ae-motion-craft",
   "pulse-learn-from-project",
   "pulse-learn-from-video",
+  "pulse-pr-ae-roundtrip",
   "pulse-premiere-coeditor",
 ] as const;
 
@@ -86,10 +87,10 @@ afterEach(async () => {
 });
 
 describe("@pulse/skill-manager catalog", () => {
-  it("lists all skills in .agents/skills/ including all 4 MIT Pulse-native skills and excludes docs/reference-skills/", async () => {
+  it("lists all skills in .agents/skills/ including all 5 MIT Pulse-native skills and excludes docs/reference-skills/", async () => {
     const skills = await listAvailableSkills(REPO_SKILLS_ROOT);
 
-    expect(skills.length).toBeGreaterThanOrEqual(69);
+    expect(skills.length).toBeGreaterThanOrEqual(70);
 
     for (const entry of skills) {
       expect(() => SkillCatalogEntrySchema.parse(entry)).not.toThrow();
@@ -105,13 +106,57 @@ describe("@pulse/skill-manager catalog", () => {
     });
     expect(skills).toEqual(sorted);
 
-    // Verify all 4 Pulse-native skills exist with license: MIT
+    // Verify all 5 Pulse-native skills exist with license: MIT
     const pulseNative = skills.filter((s) => s.isPulseNative);
     expect(pulseNative.map((s) => s.name).sort()).toEqual([...PULSE_NATIVE_SKILLS]);
     for (const nativeSkill of pulseNative) {
       expect(nativeSkill.license).toBe("MIT");
       expect(nativeSkill.description.trim().length).toBeGreaterThan(20);
     }
+
+    const roundtripSkill = pulseNative.find((s) => s.name === "pulse-pr-ae-roundtrip");
+    expect(roundtripSkill).toBeDefined();
+    expect(roundtripSkill?.license).toBe("MIT");
+    expect(roundtripSkill?.description).toContain("ae_render_overlay");
+    expect(roundtripSkill?.tags).toEqual([
+      "pulse",
+      "premiere-pro",
+      "after-effects",
+      "roundtrip",
+      "alpha-overlay",
+      "mogrt",
+      "prores-4444",
+    ]);
+  });
+
+  it("installs pulse-pr-ae-roundtrip from the repo catalog cleanly into project scope", async () => {
+    const tempProj = await makeTempDir("pulse-roundtrip-proj-");
+    const fakeHome = await makeTempDir("pulse-roundtrip-home-");
+
+    const result = await installSkills({
+      skillsRoot: REPO_SKILLS_ROOT,
+      targets: ["claude", "antigravity"],
+      projectRoot: tempProj,
+      userHomeDir: fakeHome,
+      skillNames: ["pulse-pr-ae-roundtrip"],
+    });
+
+    expect(() => SkillInstallResultSchema.parse(result)).not.toThrow();
+    expect(result.scope).toBe("project");
+
+    const claudeSkill = await fs.readFile(
+      path.join(tempProj, ".claude", "skills", "pulse-pr-ae-roundtrip", "SKILL.md"),
+      "utf8",
+    );
+    expect(claudeSkill).toContain("name: pulse-pr-ae-roundtrip");
+    expect(claudeSkill).toContain("ae_render_overlay");
+
+    const agentsSkill = await fs.readFile(
+      path.join(tempProj, ".agents", "skills", "pulse-pr-ae-roundtrip", "SKILL.md"),
+      "utf8",
+    );
+    expect(agentsSkill).toContain("name: pulse-pr-ae-roundtrip");
+    expect(await fs.readdir(fakeHome)).toEqual([]);
   });
 
   it("skips directories lacking SKILL.md and rejects docs/reference-skills/ as skillsRoot", async () => {

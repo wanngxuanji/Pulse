@@ -48,6 +48,7 @@ const EXPECTED_TOOL_NAMES = [
   "ae_text_animate",
   "ae_mask_and_matte",
   "ae_batch_execute",
+  "ae_render_overlay",
   "ae_extract_project_style",
 ] as const;
 
@@ -140,13 +141,13 @@ function getTextBlock(content: ToolResultContent): string {
 }
 
 describe("@pulse/ae-mcp tools", () => {
-  it("lists all 21 exact AE tools with descriptions and JSON schemas", async () => {
+  it("lists all 22 exact AE tools with descriptions and JSON schemas", async () => {
     const { client } = await createHarness();
     const { tools } = await client.listTools();
 
     const names = tools.map((t) => t.name).sort();
     expect(names).toEqual([...EXPECTED_TOOL_NAMES].sort());
-    expect(tools).toHaveLength(21);
+    expect(tools).toHaveLength(22);
 
     for (const tool of tools) {
       expect(typeof tool.description).toBe("string");
@@ -312,6 +313,23 @@ describe("@pulse/ae-mcp tools", () => {
       "outputPath",
       "preferSoftwareFallback",
       "startSec",
+    ]);
+
+    const renderOverlay = tools.find((t) => t.name === "ae_render_overlay");
+    expect(renderOverlay?.annotations?.readOnlyHint).toBe(false);
+    expect(renderOverlay?.annotations?.destructiveHint).toBe(false);
+    expect(Object.keys(renderOverlay?.inputSchema.properties ?? {}).sort()).toEqual([
+      "compId",
+      "compName",
+      "endSec",
+      "format",
+      "outputDir",
+      "outputModuleTemplate",
+      "outputPath",
+      "overwrite",
+      "preferSoftwareFallback",
+      "startSec",
+      "verifyAlpha",
     ]);
   });
 
@@ -1728,7 +1746,7 @@ describe("@pulse/ae-mcp tools", () => {
   it("emits tuple-free JSON Schemas (no prefixItems or array-typed items) for full Gemini/Antigravity MCP compatibility", async () => {
     const { client } = await createHarness();
     const { tools } = await client.listTools();
-    expect(tools).toHaveLength(21);
+    expect(tools).toHaveLength(22);
 
     const hasTupleSchema = (node: unknown): boolean => {
       if (node === null || typeof node !== "object") return false;
@@ -1977,5 +1995,85 @@ describe("@pulse/ae-mcp tools", () => {
     expect(batchProgress).toHaveLength(2);
     expect(batchProgress[0]).toMatchObject({ progress: 0, total: 100 });
     expect(batchProgress[1]).toMatchObject({ progress: 100, total: 100 });
+  });
+
+  it("dispatches ae_render_overlay with tier mutate, 125_000ms timeout, and emits notifications/progress (0 -> 100)", async () => {
+    expect(resolveAeToolTier(AE_METHODS.RENDER_OVERLAY)).toBe("mutate");
+
+    const overlayPayload = {
+      compName: "Lower Third",
+      format: "prores4444_alpha" as const,
+      outputPath: "D:\\Projects\\Pulse_Renders\\Lower_Third_1234.mov",
+      mimeType: "video/quicktime" as const,
+      byteLength: 524288,
+      width: 1920,
+      height: 1080,
+      fps: 30,
+      startSec: 0,
+      endSec: 4,
+      durationSec: 4,
+      outputModuleTemplate: "High Quality with Alpha",
+      usedFallbackFormat: false,
+      usedSoftwareFallback: false,
+      alphaVerified: true,
+      probe: {
+        verifiedAlpha: true,
+        pixFmt: "yuva444p10le",
+        codecName: "prores",
+        width: 1920,
+        height: 1080,
+        fps: 30,
+        durationSec: 4,
+      },
+      warnings: [],
+    };
+
+    const { client, invokeMock } = await createHarness(async () => overlayPayload);
+
+    const progressEvents: Array<{ progress: number; total?: number; message?: string }> = [];
+    const res = await client.callTool(
+      {
+        name: "ae_render_overlay",
+        arguments: {
+          compName: "Lower Third",
+          format: "prores4444_alpha",
+          startSec: 0,
+          endSec: 4,
+        },
+      },
+      undefined,
+      {
+        onprogress: (p) => {
+          progressEvents.push({ progress: p.progress, total: p.total, message: p.message });
+        },
+      },
+    );
+
+    expect(res.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenCalledWith(
+      AE_METHODS.RENDER_OVERLAY,
+      {
+        compName: "Lower Third",
+        format: "prores4444_alpha",
+        startSec: 0,
+        endSec: 4,
+        overwrite: true,
+        preferSoftwareFallback: true,
+        verifyAlpha: true,
+      },
+      { tier: "mutate", timeoutMs: 125_000 },
+    );
+    expect(JSON.parse(getTextBlock(res.content as ToolResultContent))).toEqual(overlayPayload);
+    expect(progressEvents).toHaveLength(2);
+    expect(progressEvents[0]).toMatchObject({ progress: 0, total: 100 });
+    expect(progressEvents[1]).toMatchObject({ progress: 100, total: 100 });
+
+    // Rejects refined schema errors (endSec <= startSec) without invoking host
+    const invalidRange = await client.callTool({
+      name: "ae_render_overlay",
+      arguments: { startSec: 5, endSec: 2 },
+    });
+    expect(invalidRange.isError).toBe(true);
+    expect(invokeMock).toHaveBeenCalledTimes(1);
   });
 });

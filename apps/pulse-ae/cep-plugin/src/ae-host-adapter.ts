@@ -7,6 +7,7 @@ import {
   MediaProber,
   analyzeLoudness,
   compositePngOverBackground,
+  parseRationalFrameRate,
 } from "@pulse/media-engine";
 import {
   AE_METHODS,
@@ -37,9 +38,12 @@ import {
   AeMaskAndMatteResultSchema,
   AeModifyLayerParamsSchema,
   AeModifyLayerResultSchema,
+  AeOverlayProbeResultSchema,
   AePrecomposeParamsSchema,
   AePrecomposeResultSchema,
   AeProjectStateSchema,
+  AeRenderOverlayParamsSchema,
+  AeRenderOverlayResultSchema,
   AeSetPropertyParamsSchema,
   AeSetPropertyResultSchema,
   AeStyleTextParamsSchema,
@@ -49,6 +53,7 @@ import {
   AeUndoLastResultSchema,
   PulseError,
   PulseErrorCodeSchema,
+  type AeOverlayProbeResult,
   type CaptureClipFilmstrip,
   type CaptureClipQaSummary,
   type ExecutionContext,
@@ -72,16 +77,23 @@ export interface AeCepHostAdapterOptions {
   captureTimeoutMs?: number;
   aerenderPath?: string;
   captureClipTimeoutMs?: number;
+  renderOverlayTimeoutMs?: number;
   previewDir?: string;
   aerenderRunner?: typeof runAerenderClip;
   findAerenderImpl?: typeof findAerenderBinary;
   qaAnalyzer?: (filePath: string) => Promise<CaptureClipQaSummary | undefined>;
+  overlayProber?: (filePath: string) => Promise<AeOverlayProbeResult | undefined>;
 }
 
 const DEFAULT_EVAL_TIMEOUT_MS = 15_000;
 const DEFAULT_BATCH_EVAL_TIMEOUT_MS = 75_000;
 const DEFAULT_CAPTURE_TIMEOUT_MS = 30_000;
 const DEFAULT_CAPTURE_CLIP_TIMEOUT_MS = 90_000;
+const DEFAULT_RENDER_OVERLAY_TIMEOUT_MS = 120_000;
+const OVERLAY_PROBE_TIMEOUT_MS = 30_000;
+const ALPHA_PIX_FMT_RE = /^(?:yuva|rgba|argb|bgra|abgr|gbra|gbrap|ya\d|pal8)/i;
+const TEMPLATE_UNAVAILABLE_RE =
+  /(?:(?:output\s*module|omtemplate|template|prores|codec).{0,60}(?:not\s+found|no\s+such|cannot\s+find|unavailable|unsupported|invalid|unknown|missing)|(?:no|missing|invalid|unknown|cannot\s+find|could\s+not\s+find)\s+(?:output\s*module|omtemplate|template|prores|codec))/i;
 const MAX_PREVIEW_FILES = 20;
 const CAPTURE_POLL_INTERVAL_MS = 25;
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -192,6 +204,21 @@ const RawCaptureFrameHostResultSchema = z.object({
   compName: z.string(),
 });
 
+const RawProbeTemplatesHostResultSchema = z.object({
+  compName: z.string().min(1),
+  outputModuleTemplates: z.array(z.string()),
+});
+
+const RawExportMogrtHostResultSchema = z.object({
+  compName: z.string().min(1),
+  outputPath: z.string().min(1),
+  width: z.number().int().positive(),
+  height: z.number().int().positive(),
+  fps: z.number().finite().positive(),
+  durationSec: z.number().finite().nonnegative(),
+  exported: z.literal(true),
+});
+
 const HostEnvelopeSchema = z.union([
   z.object({
     ok: z.literal(true),
@@ -266,6 +293,12 @@ const METHOD_CONTRACTS: Record<string, MethodContract> = {
     paramsSchema: AeCaptureClipParamsSchema,
     resultSchema: AeCaptureClipResultSchema,
     tier: "read",
+    allowUndefinedParams: true,
+  },
+  [AE_METHODS.RENDER_OVERLAY]: {
+    paramsSchema: AeRenderOverlayParamsSchema,
+    resultSchema: AeRenderOverlayResultSchema,
+    tier: "mutate",
     allowUndefinedParams: true,
   },
   [AE_METHODS.CREATE_COMP]: {
@@ -616,6 +649,285 @@ function computeFilmstripTimes(startSec: number, endSec: number, count: number):
 }
 
 /**
+ * Returns true if an FFprobe `pix_fmt` identifier carries an alpha channel.
+ */
+export function isAlphaPixelFormat(pixFmt: string | null | undefined): boolean {
+  if (typeof pixFmt !== "string" || pixFmt.trim().length === 0) {
+    return false;
+  }
+  return ALPHA_PIX_FMT_RE.test(pixFmt.trim());
+}
+
+/**
+ * Selects the best After Effects Output Module template name for the requested
+ * alpha overlay video format, preferring locale-probed template names when available.
+ */
+export function selectOverlayOutputModuleTemplate(
+  format: "prores4444_alpha" | "png_alpha",
+  availableTemplates: readonly string[],
+  explicitTemplate?: string,
+): string {
+  const trimmedExplicit = explicitTemplate?.trim();
+  if (trimmedExplicit && trimmedExplicit.length > 0) {
+    return trimmedExplicit;
+  }
+
+  const patterns =
+    format === "prores4444_alpha"
+      ? [/prores.*4444.*alpha/i, /4444.*alpha/i, /high quality with alpha/i, /lossless with alpha/i]
+      : [/png.*alpha/i, /lossless with alpha/i, /high quality with alpha/i];
+
+  for (const pattern of patterns) {
+    const matched = availableTemplates.find((tpl) => pattern.test(tpl));
+    if (matched !== undefined) {
+      return matched;
+    }
+  }
+
+  return format === "prores4444_alpha" ? "High Quality with Alpha" : "Lossless with Alpha";
+}
+
+interface OverlayFfprobeJson {
+  streams?: Array<{
+    codec_name?: string;
+    pix_fmt?: string;
+    width?: number;
+    height?: number;
+    avg_frame_rate?: string;
+    r_frame_rate?: string;
+  }>;
+  format?: {
+    duration?: string | number;
+  };
+}
+
+/**
+ * Probes a rendered overlay video file with `ffprobe` (`shell: false`, `file,pipe` whitelist)
+ * to verify alpha pixel format, codec, dimensions, frame rate, and duration.
+ */
+export async function runDefaultOverlayProbe(
+  filePath: string,
+  runner: FfmpegRunner = new FfmpegRunner(),
+  signal?: AbortSignal,
+  timeoutMs: number = OVERLAY_PROBE_TIMEOUT_MS,
+): Promise<AeOverlayProbeResult> {
+  const ffprobeResult = await runner.runFfprobe(
+    [
+      "-protocol_whitelist",
+      "file,pipe",
+      "-v",
+      "error",
+      "-select_streams",
+      "v:0",
+      "-show_entries",
+      "stream=codec_name,pix_fmt,width,height,avg_frame_rate,r_frame_rate",
+      "-show_entries",
+      "format=duration",
+      "-of",
+      "json",
+      filePath,
+    ],
+    { timeoutMs, signal },
+  );
+
+  let parsed: OverlayFfprobeJson;
+  try {
+    parsed = JSON.parse(ffprobeResult.stdoutText) as OverlayFfprobeJson;
+  } catch (err) {
+    throw new PulseError(
+      "ERR_HOST_EXECUTION",
+      "ffprobe returned malformed JSON output during overlay verification",
+      { path: filePath },
+      { cause: err },
+    );
+  }
+
+  const stream = Array.isArray(parsed.streams) ? parsed.streams[0] : undefined;
+  const pixFmt =
+    typeof stream?.pix_fmt === "string" && stream.pix_fmt.trim().length > 0
+      ? stream.pix_fmt.trim()
+      : null;
+  const codecName =
+    typeof stream?.codec_name === "string" && stream.codec_name.trim().length > 0
+      ? stream.codec_name.trim()
+      : null;
+  const width =
+    typeof stream?.width === "number" && Number.isSafeInteger(stream.width) && stream.width > 0
+      ? stream.width
+      : null;
+  const height =
+    typeof stream?.height === "number" && Number.isSafeInteger(stream.height) && stream.height > 0
+      ? stream.height
+      : null;
+  const parsedRate =
+    parseRationalFrameRate(stream?.avg_frame_rate) ?? parseRationalFrameRate(stream?.r_frame_rate);
+  const fps = parsedRate !== null ? parsedRate.fps : null;
+  const rawDuration = parsed.format?.duration;
+  const numericDuration =
+    rawDuration !== undefined && rawDuration !== null && String(rawDuration).trim().length > 0
+      ? Number(rawDuration)
+      : Number.NaN;
+  const durationSec =
+    Number.isFinite(numericDuration) && numericDuration >= 0 ? numericDuration : null;
+
+  return AeOverlayProbeResultSchema.parse({
+    verifiedAlpha: isAlphaPixelFormat(pixFmt),
+    pixFmt,
+    codecName,
+    width,
+    height,
+    fps,
+    durationSec,
+  });
+}
+
+function sanitizeOverlayFileStem(name: string): string {
+  let noControl = "";
+  for (let i = 0; i < name.length; i += 1) {
+    const code = name.charCodeAt(i);
+    noControl += code < 32 ? "_" : name[i]!;
+  }
+  const cleaned = noControl
+    .replace(/[<>:"/\\|?*]+/g, "_")
+    .replace(/\s+/g, "_")
+    .replace(/_+/g, "_")
+    .replace(/^[_.-]+|[_.-]+$/g, "");
+  return (cleaned.length > 0 ? cleaned : "overlay").slice(0, 64);
+}
+
+function normalizeForPathContainment(targetPath: string): string {
+  const resolved = path.resolve(targetPath);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function isStrictlyWithinDirectory(parentDir: string, candidatePath: string): boolean {
+  const normParent = normalizeForPathContainment(parentDir);
+  const normCandidate = normalizeForPathContainment(candidatePath);
+  const rel = path.relative(normParent, normCandidate);
+  if (rel.length === 0 || rel === "." || rel === "..") {
+    return false;
+  }
+  if (
+    rel.startsWith(`..${path.sep}`) ||
+    rel.startsWith("../") ||
+    rel.startsWith("..\\") ||
+    path.isAbsolute(rel)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+async function resolveNearestRealPath(targetPath: string): Promise<string> {
+  const resolved = path.resolve(targetPath);
+  const tailSegments: string[] = [];
+  let current = resolved;
+
+  while (true) {
+    try {
+      const realCurrent = await fs.realpath(current);
+      return tailSegments.length > 0
+        ? path.join(realCurrent, ...tailSegments.reverse())
+        : realCurrent;
+    } catch (err) {
+      const code =
+        typeof err === "object" && err !== null && "code" in err
+          ? (err as { code?: unknown }).code
+          : undefined;
+      if (code !== "ENOENT") {
+        throw err;
+      }
+      const parent = path.dirname(current);
+      if (parent === current) {
+        return resolved;
+      }
+      tailSegments.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
+async function assertPathStrictlyInsideDir(
+  outputDir: string,
+  candidateOutputPath: string,
+): Promise<void> {
+  if (!isStrictlyWithinDirectory(outputDir, candidateOutputPath)) {
+    throw new PulseError(
+      "ERR_PERMISSION_DENIED",
+      "outputPath must be strictly contained within outputDir",
+      { outputDir, outputPath: candidateOutputPath },
+    );
+  }
+
+  const [realParent, realCandidate] = await Promise.all([
+    resolveNearestRealPath(outputDir),
+    resolveNearestRealPath(candidateOutputPath),
+  ]);
+
+  if (!isStrictlyWithinDirectory(realParent, realCandidate)) {
+    throw new PulseError(
+      "ERR_PERMISSION_DENIED",
+      "outputPath resolves outside outputDir via symbolic link or path traversal",
+      { outputDir, outputPath: candidateOutputPath },
+    );
+  }
+}
+
+function isTemplateOrCodecUnavailableError(err: unknown): boolean {
+  if (err instanceof PulseError) {
+    if (
+      err.code === "ERR_TIMEOUT" ||
+      err.code === "ERR_DEPENDENCY_MISSING" ||
+      err.code === "ERR_INVALID_PARAMS" ||
+      err.code === "ERR_PERMISSION_DENIED"
+    ) {
+      return false;
+    }
+    const detailStderr =
+      err.details && typeof err.details === "object" && "stderr" in err.details
+        ? String((err.details as { stderr?: unknown }).stderr ?? "")
+        : "";
+    return TEMPLATE_UNAVAILABLE_RE.test(`${err.message}\n${detailStderr}`);
+  }
+  if (err instanceof Error) {
+    return TEMPLATE_UNAVAILABLE_RE.test(err.message);
+  }
+  return false;
+}
+
+interface ExistingFileFingerprint {
+  size: number;
+  mtimeMs: number;
+}
+
+async function cleanupPartialOutput(
+  targetPath: string,
+  preExisting: ExistingFileFingerprint | null,
+  err: unknown,
+): Promise<void> {
+  const isPreInvocationRejection =
+    err instanceof PulseError &&
+    (err.code === "ERR_DEPENDENCY_MISSING" || err.code === "ERR_INVALID_PARAMS");
+  if (isPreInvocationRejection) {
+    return;
+  }
+
+  if (preExisting === null) {
+    await fs.unlink(targetPath).catch(() => undefined);
+    return;
+  }
+
+  try {
+    const current = await fs.stat(targetPath);
+    if (current.size !== preExisting.size || current.mtimeMs !== preExisting.mtimeMs) {
+      await fs.unlink(targetPath).catch(() => undefined);
+    }
+  } catch {
+    // Already removed or inaccessible
+  }
+}
+
+/**
  * CEP ExtendScript host adapter for Adobe After Effects 2025 (v25.x).
  * Validates all parameters and responses against `@pulse/protocol` schemas.
  */
@@ -628,11 +940,14 @@ export class AeCepHostAdapter implements HostAdapter {
   private readonly captureTimeoutMs: number;
   private readonly aerenderPath: string | undefined;
   private readonly captureClipTimeoutMs: number;
+  private readonly renderOverlayTimeoutMs: number;
   private readonly previewDir: string;
   private readonly aerenderRunner: typeof runAerenderClip;
   private readonly findAerenderImpl: typeof findAerenderBinary;
   private readonly qaAnalyzer:
     ((filePath: string) => Promise<CaptureClipQaSummary | undefined>) | undefined;
+  private readonly overlayProber:
+    ((filePath: string) => Promise<AeOverlayProbeResult | undefined>) | undefined;
 
   constructor(options: AeCepHostAdapterOptions) {
     this.evalScript = options.evalScript;
@@ -644,10 +959,13 @@ export class AeCepHostAdapter implements HostAdapter {
     this.captureTimeoutMs = options.captureTimeoutMs ?? DEFAULT_CAPTURE_TIMEOUT_MS;
     this.aerenderPath = options.aerenderPath;
     this.captureClipTimeoutMs = options.captureClipTimeoutMs ?? DEFAULT_CAPTURE_CLIP_TIMEOUT_MS;
+    this.renderOverlayTimeoutMs =
+      options.renderOverlayTimeoutMs ?? DEFAULT_RENDER_OVERLAY_TIMEOUT_MS;
     this.previewDir = options.previewDir ?? path.join(this.tempDir, "pulse-ae-previews");
     this.aerenderRunner = options.aerenderRunner ?? runAerenderClip;
     this.findAerenderImpl = options.findAerenderImpl ?? findAerenderBinary;
     this.qaAnalyzer = options.qaAnalyzer;
+    this.overlayProber = options.overlayProber;
   }
 
   async getCapabilities(): Promise<HostCapabilities> {
@@ -711,6 +1029,13 @@ export class AeCepHostAdapter implements HostAdapter {
     if (method === AE_METHODS.CAPTURE_CLIP) {
       return (await this.executeCaptureClip(
         parsedParams.data as z.infer<typeof AeCaptureClipParamsSchema>,
+        ctx,
+      )) as TResult;
+    }
+
+    if (method === AE_METHODS.RENDER_OVERLAY) {
+      return (await this.executeRenderOverlay(
+        parsedParams.data as z.infer<typeof AeRenderOverlayParamsSchema>,
         ctx,
       )) as TResult;
     }
@@ -1197,6 +1522,457 @@ export class AeCepHostAdapter implements HostAdapter {
       );
     }
     return validatedFallback.data;
+  }
+
+  private async executeRenderOverlay(
+    params: z.infer<typeof AeRenderOverlayParamsSchema>,
+    ctx: ExecutionContext,
+  ): Promise<z.infer<typeof AeRenderOverlayResultSchema>> {
+    if (ctx.signal?.aborted) {
+      throw new PulseError("ERR_TIMEOUT", "Host execution aborted");
+    }
+
+    const expectedExt = params.format === "mogrt" ? ".mogrt" : ".mov";
+    if (params.outputDir !== undefined && !path.isAbsolute(params.outputDir)) {
+      throw new PulseError("ERR_INVALID_PARAMS", "outputDir must be an absolute path");
+    }
+    if (params.outputPath !== undefined) {
+      if (!path.isAbsolute(params.outputPath)) {
+        throw new PulseError("ERR_INVALID_PARAMS", "outputPath must be an absolute path");
+      }
+      if (path.extname(params.outputPath).toLowerCase() !== expectedExt) {
+        throw new PulseError(
+          "ERR_INVALID_PARAMS",
+          `outputPath must end with "${expectedExt}" for format "${params.format}"`,
+        );
+      }
+      if (params.outputDir !== undefined) {
+        await assertPathStrictlyInsideDir(params.outputDir, params.outputPath);
+      }
+    }
+
+    const deadlineMs = Date.now() + this.renderOverlayTimeoutMs;
+    const getRemainingBudgetMs = (capMs: number): number => {
+      const remaining = deadlineMs - Date.now();
+      if (remaining <= 0) {
+        throw new PulseError(
+          "ERR_TIMEOUT",
+          `After Effects overlay render exceeded ${this.renderOverlayTimeoutMs}ms budget`,
+        );
+      }
+      return Math.min(capMs, remaining);
+    };
+
+    const rawLive = await this.invokeHost(
+      AE_METHODS.GET_LIVE_CONTEXT,
+      {
+        ...(params.compId !== undefined ? { compId: params.compId } : {}),
+        ...(params.compName !== undefined ? { compName: params.compName } : {}),
+      },
+      getRemainingBudgetMs(this.evalTimeoutMs),
+      ctx.signal,
+    );
+    const parsedLive = AeGetLiveContextResultSchema.safeParse(rawLive);
+    if (!parsedLive.success) {
+      throw new PulseError(
+        "ERR_HOST_EXECUTION",
+        `Invalid result payload returned by ${AE_METHODS.GET_LIVE_CONTEXT}`,
+        { issues: parsedLive.error.issues },
+      );
+    }
+
+    const live = parsedLive.data;
+    if (!live.hasActiveComp || !live.comp) {
+      throw new PulseError(
+        "ERR_HOST_EXECUTION",
+        "No active After Effects composition available for overlay render",
+      );
+    }
+
+    const comp = live.comp;
+    const projectPath = live.projectPath ?? null;
+    const fps = comp.frameRate > 0 ? comp.frameRate : 30;
+    const warnings: string[] = [];
+
+    const hasWorkArea =
+      live.workAreaStartSec !== null &&
+      live.workAreaDurationSec !== null &&
+      live.workAreaDurationSec > 0;
+    const defaultStart = hasWorkArea ? live.workAreaStartSec! : 0;
+    const defaultEnd = hasWorkArea
+      ? live.workAreaStartSec! + live.workAreaDurationSec!
+      : comp.duration;
+
+    let startSec: number;
+    let endSec: number;
+    if (params.startSec !== undefined && params.endSec !== undefined) {
+      startSec = params.startSec;
+      endSec = params.endSec;
+    } else if (params.startSec !== undefined) {
+      startSec = params.startSec;
+      endSec = comp.duration > 0 ? comp.duration : Math.max(startSec, defaultEnd);
+    } else if (params.endSec !== undefined) {
+      startSec = 0;
+      endSec = params.endSec;
+    } else {
+      startSec = defaultStart;
+      endSec = defaultEnd;
+    }
+
+    if (comp.duration > 0) {
+      startSec = Math.max(0, Math.min(comp.duration, startSec));
+      endSec = Math.max(0, Math.min(comp.duration, endSec));
+      if (endSec <= startSec) {
+        startSec = Math.max(0, Math.min(startSec, comp.duration - 1 / fps));
+        endSec = comp.duration;
+      }
+    } else {
+      startSec = 0;
+      endSec = 0;
+    }
+
+    const durationSec = Math.max(0, Number((endSec - startSec).toFixed(4)));
+    const maxFrame = comp.duration > 0 ? Math.max(0, Math.floor(comp.duration * fps) - 1) : 0;
+    const startFrame = Math.min(maxFrame, Math.max(0, Math.floor(startSec * fps)));
+    const rawEndFrame = Math.max(startFrame, Math.ceil(endSec * fps) - 1);
+    const endFrame = Math.min(maxFrame, Math.max(startFrame, rawEndFrame));
+
+    let targetOutputPath: string;
+    if (params.outputPath !== undefined) {
+      targetOutputPath = path.resolve(params.outputPath);
+    } else {
+      let durableDir: string;
+      if (params.outputDir !== undefined) {
+        durableDir = path.resolve(params.outputDir);
+      } else if (projectPath !== null) {
+        durableDir = path.join(path.dirname(projectPath), "Pulse_Renders");
+      } else {
+        durableDir = path.join(os.homedir(), "Pulse_Renders");
+        warnings.push(
+          "After Effects project is unsaved (projectPath is null); saving overlay to user home Pulse_Renders directory",
+        );
+      }
+      const stem = sanitizeOverlayFileStem(comp.name);
+      targetOutputPath = path.join(
+        durableDir,
+        `${stem}_${Date.now()}_${randomUUID().slice(0, 8)}${expectedExt}`,
+      );
+    }
+
+    let preExisting: ExistingFileFingerprint | null = null;
+    try {
+      const existingLstat = await fs.lstat(targetOutputPath);
+      if (existingLstat.isSymbolicLink()) {
+        throw new PulseError(
+          "ERR_PERMISSION_DENIED",
+          `outputPath must not be a symbolic link: ${targetOutputPath}`,
+        );
+      }
+      if (existingLstat.isDirectory()) {
+        throw new PulseError(
+          "ERR_INVALID_PARAMS",
+          `outputPath points to an existing directory: ${targetOutputPath}`,
+        );
+      }
+      preExisting = { size: existingLstat.size, mtimeMs: existingLstat.mtimeMs };
+    } catch (err) {
+      if (err instanceof PulseError) {
+        throw err;
+      }
+      const code =
+        typeof err === "object" && err !== null && "code" in err
+          ? (err as { code?: unknown }).code
+          : undefined;
+      if (code !== "ENOENT") {
+        throw new PulseError(
+          "ERR_HOST_EXECUTION",
+          `Failed to inspect outputPath: ${targetOutputPath}`,
+          undefined,
+          { cause: err },
+        );
+      }
+    }
+
+    if (preExisting !== null && !params.overwrite) {
+      throw new PulseError(
+        "ERR_INVALID_PARAMS",
+        `Output file already exists and overwrite is false: ${targetOutputPath}`,
+      );
+    }
+
+    if (params.format === "mogrt") {
+      if (params.startSec !== undefined || params.endSec !== undefined) {
+        warnings.push(
+          "format 'mogrt' exports the full composition duration; startSec/endSec trim bounds are ignored",
+        );
+      }
+      await fs.mkdir(path.dirname(targetOutputPath), { recursive: true });
+      try {
+        const rawExport = await this.invokeHost(
+          AE_METHODS.RENDER_OVERLAY,
+          {
+            mode: "export_mogrt",
+            ...(params.compId !== undefined ? { compId: params.compId } : {}),
+            ...(params.compName !== undefined ? { compName: params.compName } : {}),
+            outputPath: targetOutputPath,
+            overwrite: params.overwrite,
+          },
+          getRemainingBudgetMs(this.renderOverlayTimeoutMs),
+          ctx.signal,
+        );
+        const parsedExport = RawExportMogrtHostResultSchema.safeParse(rawExport);
+        if (!parsedExport.success) {
+          throw new PulseError(
+            "ERR_HOST_EXECUTION",
+            `Invalid result payload returned by ${AE_METHODS.RENDER_OVERLAY} (export_mogrt)`,
+            { issues: parsedExport.error.issues },
+          );
+        }
+
+        let statSize = 0;
+        try {
+          const stat = await fs.stat(targetOutputPath);
+          statSize = stat.size;
+        } catch {
+          statSize = 0;
+        }
+        if (statSize <= 0) {
+          throw new PulseError(
+            "ERR_HOST_EXECUTION",
+            `Exported MOGRT file is missing or empty at ${targetOutputPath}`,
+          );
+        }
+
+        const mogrtDuration = Math.max(0, Number(parsedExport.data.durationSec.toFixed(4)));
+        const validatedMogrt = AeRenderOverlayResultSchema.safeParse({
+          compName: parsedExport.data.compName,
+          format: "mogrt",
+          outputPath: targetOutputPath,
+          mimeType: "application/octet-stream",
+          byteLength: statSize,
+          width: parsedExport.data.width,
+          height: parsedExport.data.height,
+          fps: parsedExport.data.fps,
+          startSec: 0,
+          endSec: mogrtDuration,
+          durationSec: mogrtDuration,
+          outputModuleTemplate: null,
+          usedFallbackFormat: false,
+          usedSoftwareFallback: false,
+          alphaVerified: null,
+          warnings,
+        });
+        if (!validatedMogrt.success) {
+          throw new PulseError("ERR_HOST_EXECUTION", "MOGRT overlay result failed validation", {
+            issues: validatedMogrt.error.issues,
+          });
+        }
+        return validatedMogrt.data;
+      } catch (err) {
+        await cleanupPartialOutput(targetOutputPath, preExisting, err);
+        throw err;
+      }
+    }
+
+    // Video overlay path: prores4444_alpha | png_alpha
+    if (!projectPath) {
+      throw new PulseError(
+        "ERR_HOST_EXECUTION",
+        "After Effects project is unsaved (projectPath is null); save the .aep project first to render video overlays via aerender",
+      );
+    }
+
+    const aerenderBinary = await this.findAerenderImpl(this.aerenderPath);
+    if (!aerenderBinary) {
+      throw new PulseError(
+        "ERR_DEPENDENCY_MISSING",
+        "After Effects aerender binary not found on disk",
+      );
+    }
+
+    let availableTemplates: string[] = [];
+    if (!params.outputModuleTemplate) {
+      try {
+        const rawProbe = await this.invokeHost(
+          AE_METHODS.RENDER_OVERLAY,
+          {
+            mode: "probe_templates",
+            ...(params.compId !== undefined ? { compId: params.compId } : {}),
+            ...(params.compName !== undefined ? { compName: params.compName } : {}),
+          },
+          getRemainingBudgetMs(this.evalTimeoutMs),
+          ctx.signal,
+        );
+        const parsedProbe = RawProbeTemplatesHostResultSchema.safeParse(rawProbe);
+        if (parsedProbe.success) {
+          availableTemplates = parsedProbe.data.outputModuleTemplates;
+        } else {
+          warnings.push(
+            "Output module template probe returned an unexpected payload; using default template",
+          );
+        }
+      } catch (probeErr) {
+        if (ctx.signal?.aborted) {
+          throw probeErr;
+        }
+        const msg = probeErr instanceof Error ? probeErr.message : String(probeErr);
+        warnings.push(
+          `Could not probe After Effects output module templates; using default template (${msg})`,
+        );
+      }
+    }
+
+    let selectedTemplate = selectOverlayOutputModuleTemplate(
+      params.format,
+      availableTemplates,
+      params.outputModuleTemplate,
+    );
+    let effectiveFormat: "prores4444_alpha" | "png_alpha" = params.format;
+    let usedFallbackFormat = false;
+    let usedSoftwareFallback = false;
+
+    await fs.mkdir(path.dirname(targetOutputPath), { recursive: true });
+
+    const runOverlayAttempt = async (templateName: string) =>
+      this.aerenderRunner({
+        aerenderPath: aerenderBinary,
+        projectPath,
+        compName: comp.name,
+        startFrame,
+        endFrame,
+        outputPath: targetOutputPath,
+        outputModuleTemplate: templateName,
+        preferSoftwareFallback: params.preferSoftwareFallback,
+        timeoutMs: getRemainingBudgetMs(this.renderOverlayTimeoutMs),
+        signal: ctx.signal,
+      });
+
+    try {
+      let runResult;
+      try {
+        runResult = await runOverlayAttempt(selectedTemplate);
+      } catch (firstErr) {
+        if (
+          !ctx.signal?.aborted &&
+          params.format === "prores4444_alpha" &&
+          !params.outputModuleTemplate &&
+          isTemplateOrCodecUnavailableError(firstErr)
+        ) {
+          const fallbackTemplate = selectOverlayOutputModuleTemplate(
+            "png_alpha",
+            availableTemplates,
+          );
+          if (fallbackTemplate !== selectedTemplate) {
+            await cleanupPartialOutput(targetOutputPath, preExisting, firstErr);
+            const primaryTemplate = selectedTemplate;
+            const firstMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+            runResult = await runOverlayAttempt(fallbackTemplate);
+            selectedTemplate = fallbackTemplate;
+            effectiveFormat = "png_alpha";
+            usedFallbackFormat = true;
+            warnings.push(
+              `Primary ProRes 4444 alpha template "${primaryTemplate}" failed (${firstMsg}); fell back to PNG alpha template "${fallbackTemplate}"`,
+            );
+          } else {
+            throw firstErr;
+          }
+        } else {
+          throw firstErr;
+        }
+      }
+
+      usedSoftwareFallback = runResult.usedSoftwareFallback;
+      warnings.push(...runResult.warnings);
+
+      let statSize = 0;
+      try {
+        const stat = await fs.stat(targetOutputPath);
+        statSize = stat.size;
+      } catch {
+        statSize = 0;
+      }
+      if (statSize <= 0) {
+        throw new PulseError(
+          "ERR_HOST_EXECUTION",
+          `Rendered overlay video file is missing or empty at ${targetOutputPath}`,
+        );
+      }
+
+      let probe: AeOverlayProbeResult | undefined;
+      let alphaVerified: boolean | null = null;
+      if (params.verifyAlpha) {
+        try {
+          probe = this.overlayProber
+            ? await this.overlayProber(targetOutputPath)
+            : await runDefaultOverlayProbe(
+                targetOutputPath,
+                undefined,
+                ctx.signal,
+                getRemainingBudgetMs(OVERLAY_PROBE_TIMEOUT_MS),
+              );
+          if (probe) {
+            alphaVerified = probe.verifiedAlpha;
+            if (!probe.verifiedAlpha) {
+              warnings.push(
+                `Rendered overlay pixel format "${probe.pixFmt ?? "unknown"}" does not carry an alpha channel; verify the selected After Effects output module template enables RGB + Alpha`,
+              );
+            }
+            if (
+              (probe.width !== null && probe.width !== comp.width) ||
+              (probe.height !== null && probe.height !== comp.height)
+            ) {
+              warnings.push(
+                `Rendered overlay dimensions (${probe.width ?? "?"}x${probe.height ?? "?"}) do not match composition dimensions (${comp.width}x${comp.height})`,
+              );
+            }
+            if (probe.fps !== null && Math.abs(probe.fps - fps) > 0.01) {
+              warnings.push(
+                `Rendered overlay frame rate (${probe.fps.toFixed(3)} fps) differs from composition frame rate (${fps} fps)`,
+              );
+            }
+          }
+        } catch (probeErr) {
+          alphaVerified = null;
+          if (probeErr instanceof PulseError && probeErr.code === "ERR_DEPENDENCY_MISSING") {
+            warnings.push(
+              `ffprobe unavailable; skipped overlay alpha channel verification (${probeErr.message})`,
+            );
+          } else {
+            const msg = probeErr instanceof Error ? probeErr.message : String(probeErr);
+            warnings.push(`Overlay alpha verification skipped: ${msg}`);
+          }
+        }
+      }
+
+      const validatedVideo = AeRenderOverlayResultSchema.safeParse({
+        compName: comp.name,
+        format: effectiveFormat,
+        outputPath: targetOutputPath,
+        mimeType: "video/quicktime",
+        byteLength: statSize,
+        width: comp.width,
+        height: comp.height,
+        fps,
+        startSec,
+        endSec,
+        durationSec,
+        outputModuleTemplate: selectedTemplate,
+        usedFallbackFormat,
+        usedSoftwareFallback,
+        alphaVerified,
+        ...(probe ? { probe } : {}),
+        warnings,
+      });
+      if (!validatedVideo.success) {
+        throw new PulseError("ERR_HOST_EXECUTION", "Rendered overlay result failed validation", {
+          issues: validatedVideo.error.issues,
+        });
+      }
+      return validatedVideo.data;
+    } catch (err) {
+      await cleanupPartialOutput(targetOutputPath, preExisting, err);
+      throw err;
+    }
   }
 
   private async invokeHost(
