@@ -106,10 +106,11 @@ node tools/installer/dist/cli.js doctor --json
 | `@pulse/skill-manager`       | `packages/skill-manager`         | Project-scoped skill catalog (`.agents/skills/pulse-*`, 5 first-party Pulse skills) and deterministic project/video style extractors |
 | `@pulse/panel-ui`            | `packages/panel-ui`              | React 19 CEP panel UI (`LiveContextBar`, Activity Log, Plugin Catalog, Security and Confirm Mode controls)                           |
 | `@pulse/premiere-cep-plugin` | `apps/pulse-premiere/cep-plugin` | Premiere Pro CEP 12 bundle, ES3 ExtendScript host, `.mogrt`/LUT/QE effect scanner, `_Pulse_Backups` pruning, clip capture            |
+| `@pulse/premiere-uxp-plugin` | `apps/pulse-premiere/uxp-plugin` | Premiere Pro 25.6+ UXP v5 plugin, `PremiereUxpHostAdapter`, and `PulseUxpBridge` loopback sidecar (parallel runtime alongside CEP)   |
 | `@pulse/premiere-mcp`        | `apps/pulse-premiere/mcp-server` | `stdio` MCP server exposing 32 tools (24 Premiere Pro + 8 Media/SFX) and `pulse://premiere/live-context`                             |
 | `@pulse/ae-cep-plugin`       | `apps/pulse-ae/cep-plugin`       | After Effects CEP 12 bundle, ES3 ExtendScript host, text animators, masks/mattes, batch execution, `aerender` clip capture           |
 | `@pulse/ae-mcp`              | `apps/pulse-ae/mcp-server`       | `stdio` MCP server exposing 22 After Effects tools and `pulse://ae/live-context`                                                     |
-| `@pulse/cli`                 | `tools/installer`                | Cross-platform CLI (`setup`, `pair`, `doctor`, `skills list`, `skills install`)                                                      |
+| `@pulse/cli`                 | `tools/installer`                | Cross-platform CLI (`setup`, `pair`, `doctor`, `uxp-bridge`, `skills list`, `skills install`)                                        |
 
 ## Development commands
 

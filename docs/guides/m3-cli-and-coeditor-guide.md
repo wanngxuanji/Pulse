@@ -1,6 +1,6 @@
-# Milestone 3 Operator Guide: CLI, Realtime Co-Editor, Pro Motion & Learning Modes
+# Operator Guide: CLI, Realtime Co-Editor, Pro Motion & Learning Modes
 
-Operator reference for **Pulse Milestone 3** across `@pulse/cli`, `@pulse/premiere-mcp` (30 tools), `@pulse/ae-mcp` (18 tools), and `@pulse/skill-manager` (4 MIT-licensed Pulse-native skills + deterministic learning extractors).
+Operator reference for **Pulse** across `@pulse/cli`, `@pulse/premiere-mcp` (**32 tools**), `@pulse/ae-mcp` (**22 tools**), and `@pulse/skill-manager` (**5** first-party Pulse skills + deterministic learning extractors).
 
 ---
 
@@ -105,10 +105,10 @@ node tools/installer/dist/cli.js doctor --json
 # List local skills available in the repository catalog
 node tools/installer/dist/cli.js skills list --json
 
-# Install only the 4 Pulse-native skills into the current project (default scope: project)
+# Install all 5 Pulse-native skills into the current project (default scope: project)
 node tools/installer/dist/cli.js skills install \
   --targets claude,antigravity,codex \
-  --skills pulse-premiere-coeditor,pulse-ae-motion-craft,pulse-learn-from-project,pulse-learn-from-video
+  --skills pulse-premiere-coeditor,pulse-ae-motion-craft,pulse-pr-ae-roundtrip,pulse-learn-from-project,pulse-learn-from-video
 
 # Install into user-global skill directories (explicit opt-in)
 node tools/installer/dist/cli.js skills install --scope user --targets claude,antigravity,codex --dry-run
@@ -128,10 +128,10 @@ node tools/installer/dist/cli.js skills install --scope user --targets claude,an
 
 ## 2. Premiere Pro 2025 Realtime Co-Editor Workflow
 
-`@pulse/premiere-mcp` exposes **30 MCP tools** (22 Premiere Pro bridge tools + 8 local Media/SFX Engine tools). For live co-editing alongside a human editor, follow the **Observe → Discover → Batch Edit → Mix → Verify** loop:
+`@pulse/premiere-mcp` exposes **32 MCP tools** (**24** Premiere Pro tools: 23 host RPC bridge methods + `premiere_extract_project_style`, and **8** local Media/SFX Engine tools) plus the `pulse://premiere/live-context` MCP resource. For live co-editing alongside a human editor, follow the **Observe → Discover → Batch Edit → Mix → Verify** loop:
 
-1. **Read live editor context (`premiere_get_live_context`):**
-   - Returns `hasActiveSequence`, `sequence` summary, `playheadSec`/`playheadTicks`/`timecode`, `selectedVideoClips`, `selectedAudioClips`, and `undoStackIndex`.
+1. **Read live editor context (`premiere_get_live_context` or `premiere_get_edit_context`):**
+   - Returns `hasActiveSequence`, `sequence` summary, `playheadSec`/`playheadTicks`/`timecode`, `selectedVideoClips`, `selectedAudioClips`, and `undoStackIndex` (`premiere_get_edit_context` additionally bundles nearby timeline clips and selected clip effects in one call).
 2. **Discover real installed host assets (`premiere_list_installed_assets`):**
    - Queries QE for installed `video_effect`, `audio_effect`, `video_transition`, and `audio_transition` names, and scans local Adobe directories for:
      - `.mogrt` Motion Graphics Templates (ZIP-parsed Essential Graphics `controls` when `includeMogrtControls: true`),
@@ -153,7 +153,7 @@ node tools/installer/dist/cli.js skills install --scope user --targets claude,an
 
 ## 3. After Effects 2025 Pro Motion Workflow
 
-`@pulse/ae-mcp` exposes **18 dedicated After Effects MCP tools** built for studio-grade motion graphics with single-undo safety and visual verification:
+`@pulse/ae-mcp` exposes **22 dedicated After Effects MCP tools** (21 host RPC bridge methods + `ae_extract_project_style`) plus the `pulse://ae/live-context` MCP resource, built for studio-grade motion graphics with single-undo safety, alpha overlay / `.mogrt` export (`ae_render_overlay`), and visual verification (`ae_capture_frame`, `ae_capture_clip`):
 
 ### Upgraded Core Primitives
 
@@ -200,9 +200,10 @@ Pulse separates **deterministic telemetry extraction** (executed locally in Type
 | `ae_extract_project_style`          | `@pulse/ae-mcp`       | `ProjectStyleTelemetry` from the live After Effects project/comp: resolution/fps/duration, comp/layer counts, `layerTypes` distribution, `expressionCount`, `keyframedPropertyCount`, and sorted `effectFrequencies` (with optional `inspectLayerProperties: true`).                                                 |
 | `media_extract_reference_breakdown` | `@pulse/premiere-mcp` | `ReferenceBreakdownTelemetry` from a local video/audio file (no Adobe app required): FFprobe provenance/canvas, FFmpeg scene cuts/ASL/cuts-per-minute, BPM beat grid, and LUFS integrated loudness / true peak / clipping / black-lead metrics.                                                                      |
 
-### Included MIT-Licensed Pulse-Native Skills (`.agents/skills/`)
+### Included First-Party Pulse Skills (`.agents/skills/`)
 
-1. **`pulse-premiere-coeditor`** — Live Premiere Pro co-editing workflow (context inspection, installed asset discovery, MOGRTs, atomic batches, linear dB SFX mixing, visual frame verification).
+1. **`pulse-premiere-coeditor`** — Live Premiere Pro co-editing workflow (context inspection, installed asset discovery, MOGRTs, atomic batches, linear dB SFX mixing, visual frame/clip verification).
 2. **`pulse-ae-motion-craft`** — Studio After Effects motion graphics workflow (typography hygiene, vector shapes, kinetic text animators, masks/mattes, spring/bounce curves, `reviewMotion`, multi-frame contact sheets).
-3. **`pulse-learn-from-project`** — Compiles `premiere_extract_project_style` or `ae_extract_project_style` telemetry into a project-local `./.agents/skills/<style-slug>/SKILL.md` and executable `recipe.json`.
-4. **`pulse-learn-from-video`** — Compiles `media_extract_reference_breakdown` telemetry (plus optional `media_transcribe` / `media_detect_silences`) into a project-local `VIDEO.md` beat sheet and executable Pulse batch recipe.
+3. **`pulse-pr-ae-roundtrip`** — Cross-app Premiere Pro <-> After Effects workflow (match sequence spec, render verified alpha overlays or `.mogrt` templates via `ae_render_overlay`, checkpoint, place on upper tracks, verify composite).
+4. **`pulse-learn-from-project`** — Compiles `premiere_extract_project_style` or `ae_extract_project_style` telemetry into a project-local `./.agents/skills/<style-slug>/SKILL.md` and executable `recipe.json`.
+5. **`pulse-learn-from-video`** — Compiles `media_extract_reference_breakdown` telemetry (plus optional `media_transcribe` / `media_detect_silences`) into a project-local `VIDEO.md` beat sheet and executable Pulse batch recipe.

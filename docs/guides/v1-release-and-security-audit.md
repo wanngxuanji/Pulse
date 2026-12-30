@@ -1,6 +1,6 @@
-# Pulse v1.0.0 Release & Security Audit Guide
+# Pulse Release & Security Audit Guide
 
-Complete Windows 11 & macOS onboarding guide, live MCP registration instructions, verified security audit summary, and v1.0.0 public-release checklist across all **10 workspace packages** (**31 Premiere MCP tools** + **20 After Effects MCP tools**).
+Complete Windows 11 & macOS onboarding guide, live MCP registration instructions, verified security audit summary, and release checklist across all **11 workspace packages** (**32 Premiere MCP tools** + **22 After Effects MCP tools**).
 
 ---
 
@@ -15,7 +15,7 @@ Complete Windows 11 & macOS onboarding guide, live MCP registration instructions
 | **Whisper (optional)**     | `pip install faster-whisper`                | `pip install faster-whisper`                |
 | **Native C++ Build Tools** | **Not required** (zero `node-gyp` addons)   | **Not required** (zero `node-gyp` addons)   |
 
-Build all 10 workspace packages from source:
+Build all 11 workspace packages from source:
 
 ```bash
 pnpm install
@@ -124,14 +124,14 @@ node tools/installer/dist/cli.js doctor --json
 
 ---
 
-## 3. Verified M4 Capabilities & Tool Inventory
+## 3. Verified Capabilities & Tool Inventory
 
-| Package / Subsystem        | Verified Capabilities                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| :------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **`@pulse/premiere-mcp`**  | **31 tools** = **23 Premiere Pro bridge tools** (including `premiere_get_live_context`, `premiere_list_installed_assets`, `premiere_inspect_clip_effects`, `premiere_place_mogrt`, `premiere_batch_execute`, `premiere_capture_frame`, `premiere_capture_clip`, `premiere_extract_project_style`, silent `_Pulse_Backups` checkpoint pruning) + **8 Media/SFX Engine tools** (`media_probe`, `media_detect_silences`, `media_detect_beats`, `media_detect_scenes`, `media_analyze_loudness`, `media_search_sfx`, `media_transcribe`, `media_extract_reference_breakdown`). |
-| **`@pulse/ae-mcp`**        | **20 After Effects tools** (including `ae_get_live_context`, `ae_capture_frame` single & multi-frame contact sheets, `ae_capture_clip` with `aerender` GPU-OOM software fallback & pure-JS PNG filmstrip fallback, `ae_modify_layer`, `ae_precompose`, `ae_style_text`, `ae_text_animate`, `ae_mask_and_matte`, `ae_batch_execute` with `reviewMotion`, `ae_extract_project_style`).                                                                                                                                                                                       |
-| **`@pulse/panel-ui`**      | Unslopped dark-graphite CEP panel UI (`#0f0f10` / `#141416` / `#1c1c1f`, `#4cc38a` accent) with `LiveContextBar` (active sequence/comp, `tabular-nums` timecode, selection labels, `Refresh` + `Snapshot`/`Undo` quick actions), non-blocking live context polling isolated from the Action Log, Pairing Wizard, Effect Catalog, and Confirm Mode controls.                                                                                                                                                                                                                |
-| **`@pulse/skill-manager`** | Project-scoped skill catalog/installer for `.agents/skills/` (**69** MIT/Apache-2.0 skills including **4** MIT-licensed `pulse-*` skills) + deterministic project/video learning extractors (zero external LLM API keys).                                                                                                                                                                                                                                                                                                                                                  |
+| Package / Subsystem        | Verified Capabilities                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| :------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **`@pulse/premiere-mcp`**  | **32 tools** = **24 Premiere Pro tools** (23 host RPC bridge methods including `premiere_get_live_context`, `premiere_get_edit_context`, `premiere_list_installed_assets`, `premiere_inspect_clip_effects`, `premiere_place_mogrt`, `premiere_batch_execute`, `premiere_capture_frame`, `premiere_capture_clip`, silent `_Pulse_Backups` checkpoint pruning + `premiere_extract_project_style`) + **8 Media/SFX Engine tools** (`media_probe`, `media_detect_silences`, `media_detect_beats`, `media_detect_scenes`, `media_analyze_loudness`, `media_search_sfx`, `media_transcribe`, `media_extract_reference_breakdown`). |
+| **`@pulse/ae-mcp`**        | **22 After Effects tools** (21 host RPC bridge methods including `ae_get_live_context`, `ae_get_edit_context`, `ae_capture_frame` single & multi-frame contact sheets, `ae_capture_clip` with `aerender` GPU-OOM software fallback & pure-JS PNG filmstrip fallback, `ae_render_overlay` alpha `.mov`/`.mogrt` export, `ae_modify_layer`, `ae_precompose`, `ae_style_text`, `ae_text_animate`, `ae_mask_and_matte`, `ae_batch_execute` with `reviewMotion` + `ae_extract_project_style`).                                                                                                                                    |
+| **`@pulse/panel-ui`**      | Dark-graphite CEP panel UI (`#0f0f10` / `#141416` / `#1c1c1f`, `#4cc38a` accent) with `LiveContextBar` (active sequence/comp, `tabular-nums` timecode, selection labels, `Refresh` + `Snapshot`/`Undo` quick actions), adaptive live context polling isolated from the Action Log, Pairing Wizard, Effect Catalog, and Confirm Mode controls.                                                                                                                                                                                                                                                                                |
+| **`@pulse/skill-manager`** | Project-scoped skill catalog/installer for `.agents/skills/` (**5** first-party `pulse-*` skills under the Pulse Source-Available License) + deterministic project/video learning extractors (zero external LLM API keys).                                                                                                                                                                                                                                                                                                                                                                                                   |
 
 ---
 
@@ -156,14 +156,13 @@ Additional hardened parsers & host boundaries verified across the monorepo (see 
 
 ---
 
-## 5. v1.0.0 Public Flip Checklist
+## 5. Release Verification Checklist
 
-Complete each item before switching `https://github.com/wanngxuanji/Pulse` from Private to Public and tagging `v1.0.0`:
+Complete each item before tagging and publishing a release on `https://github.com/wanngxuanji/Pulse`:
 
 - [ ] **CI Matrix Green:** `.github/workflows/ci.yml` passes `lint`, `format:check`, `typecheck`, `build`, and `test` across `windows-latest`, `ubuntu-latest`, and `macos-latest`.
 - [ ] **Full Local Verification:** `pnpm build`, `pnpm typecheck`, `pnpm lint`, `pnpm format:check`, `pnpm test`, and `node tools/installer/dist/cli.js doctor --json` all pass cleanly.
 - [ ] **Real Adobe Host Smoke Tests:** Complete [Premiere Pro 2025 Smoke Checklist](premiere-2025-smoke-checklist.md) and [After Effects 2025 Smoke Checklist](ae-2025-smoke-checklist.md) on Windows 11 (and macOS if a macOS Adobe host is available).
-- [ ] **Root `LICENSE` & Package Metadata:** Verify root `LICENSE` (Pulse Source-Available License) and `"license": "SEE LICENSE IN LICENSE"` in workspace `package.json` manifests.
-- [ ] **License & Secret Audit:** Confirm zero raw secrets, `.env` files, `.dpapi` blobs, or CC-BY-SA skills exist in git history or `.agents/skills/`; confirm `docs/reference-skills/` remains excluded from active skill catalogs.
-- [ ] **GitHub Repository Settings:** Enable Private Vulnerability Reporting (GitHub Security Advisories) matching `SECURITY.md`, branch protection on `main` (require all 3 CI matrix jobs), and issue/PR templates.
-- [ ] **Version Bump & Release Tag:** Run Changesets (`pnpm dlx @changesets/cli version`) to bump all 10 lockstepped `@pulse/*` packages in `.changeset/config.json` to `1.0.0`, merge to `main`, tag `v1.0.0`, and publish GitHub Release notes.
+- [ ] **Root `LICENSE` & Package Metadata:** Verify root `LICENSE` (Pulse Source-Available License) and `"license": "SEE LICENSE IN LICENSE"` in all 11 workspace `package.json` manifests.
+- [ ] **License & Secret Audit:** Confirm zero raw secrets, `.env` files, or `.dpapi` blobs exist in git history; confirm `docs/reference-skills/` remains excluded from active skill catalogs.
+- [ ] **Version Tag & Release Notes:** Bump versions consistently across workspace `package.json` files when cutting a new release, push the tag, and publish GitHub Release notes.
