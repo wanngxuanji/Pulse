@@ -1291,25 +1291,13 @@ export class AeCepHostAdapter implements HostAdapter {
       throw new PulseError("ERR_TIMEOUT", "Host execution aborted");
     }
 
-    const deadlineMs = Date.now() + this.renderOverlayTimeoutMs;
-    const getRemainingBudgetMs = (capMs: number): number => {
-      const remaining = deadlineMs - Date.now();
-      if (remaining <= 0) {
-        throw new PulseError(
-          "ERR_TIMEOUT",
-          `After Effects overlay render exceeded ${this.renderOverlayTimeoutMs}ms budget`,
-        );
-      }
-      return Math.min(capMs, remaining);
-    };
-
     const rawLive = await this.invokeHost(
       AE_METHODS.GET_LIVE_CONTEXT,
       {
         ...(params.compId !== undefined ? { compId: params.compId } : {}),
         ...(params.compName !== undefined ? { compName: params.compName } : {}),
       },
-      getRemainingBudgetMs(this.evalTimeoutMs),
+      this.evalTimeoutMs,
       ctx.signal,
     );
     const parsedLive = AeGetLiveContextResultSchema.safeParse(rawLive);
