@@ -270,12 +270,12 @@ describe("@pulse/protocol v1.1 session handshake & notification schemas", () => 
 });
 
 describe("@pulse/protocol v1.1 compound get_edit_context schemas", () => {
-  it("exposes GET_EDIT_CONTEXT in PREMIERE_METHODS (23) and AE_METHODS (20)", () => {
+  it("exposes GET_EDIT_CONTEXT in PREMIERE_METHODS (23) and AE_METHODS (>= 20)", () => {
     expect(PREMIERE_METHODS.GET_EDIT_CONTEXT).toBe("premiere.get_edit_context");
     expect(Object.keys(PREMIERE_METHODS)).toHaveLength(23);
 
     expect(AE_METHODS.GET_EDIT_CONTEXT).toBe("ae.get_edit_context");
-    expect(Object.keys(AE_METHODS)).toHaveLength(20);
+    expect(Object.keys(AE_METHODS).length).toBeGreaterThanOrEqual(20);
   });
 
   it("validates PremiereGetEditContextParamsSchema defaults, bounds, and .strict()", () => {

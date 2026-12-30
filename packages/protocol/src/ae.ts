@@ -30,6 +30,7 @@ export const AE_METHODS = {
   GET_LIVE_CONTEXT: "ae.get_live_context",
   CAPTURE_CLIP: "ae.capture_clip",
   GET_EDIT_CONTEXT: "ae.get_edit_context",
+  RENDER_OVERLAY: "ae.render_overlay",
 } as const;
 
 export type AeMethod = (typeof AE_METHODS)[keyof typeof AE_METHODS];
@@ -908,3 +909,85 @@ export const AeGetEditContextResultSchema = z
   })
   .strict();
 export type AeGetEditContextResult = z.infer<typeof AeGetEditContextResultSchema>;
+
+export const AeOverlayFormatSchema = z.enum(["prores4444_alpha", "png_alpha", "mogrt"]);
+export type AeOverlayFormat = z.infer<typeof AeOverlayFormatSchema>;
+
+export const AeOverlayProbeResultSchema = z
+  .object({
+    verifiedAlpha: z.boolean(),
+    pixFmt: z.string().min(1).nullable(),
+    codecName: z.string().min(1).nullable(),
+    width: z.number().int().positive().nullable(),
+    height: z.number().int().positive().nullable(),
+    fps: z.number().finite().positive().nullable(),
+    durationSec: z.number().finite().nonnegative().nullable(),
+  })
+  .strict();
+export type AeOverlayProbeResult = z.infer<typeof AeOverlayProbeResultSchema>;
+
+export const AeRenderOverlayParamsSchema = z
+  .object({
+    compId: z.number().int().positive().optional(),
+    compName: z.string().min(1).optional(),
+    format: AeOverlayFormatSchema.default("prores4444_alpha"),
+    startSec: z.number().finite().nonnegative().optional(),
+    endSec: z.number().finite().positive().optional(),
+    outputPath: z.string().trim().min(1).optional(),
+    outputDir: z.string().trim().min(1).optional(),
+    overwrite: z.boolean().default(true),
+    outputModuleTemplate: z.string().trim().min(1).optional(),
+    preferSoftwareFallback: z.boolean().default(true),
+    verifyAlpha: z.boolean().default(true),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    if (val.startSec !== undefined && val.endSec !== undefined && val.endSec <= val.startSec) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["endSec"],
+        message: "endSec must be greater than startSec",
+      });
+    }
+
+    const nulCheckedFields = [
+      ["compName", val.compName],
+      ["outputPath", val.outputPath],
+      ["outputDir", val.outputDir],
+      ["outputModuleTemplate", val.outputModuleTemplate],
+    ] as const;
+
+    for (const [field, value] of nulCheckedFields) {
+      if (value !== undefined && value.includes("\0")) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [field],
+          message: `${field} must not contain NUL bytes`,
+        });
+      }
+    }
+  });
+export type AeRenderOverlayParams = z.infer<typeof AeRenderOverlayParamsSchema>;
+
+export const AeRenderOverlayResultSchema = z
+  .object({
+    compName: z.string().min(1),
+    format: AeOverlayFormatSchema,
+    outputPath: z.string().min(1),
+    mimeType: z.enum(["video/quicktime", "application/octet-stream"]),
+    byteLength: z.number().int().positive(),
+    width: z.number().int().positive(),
+    height: z.number().int().positive(),
+    fps: z.number().finite().positive(),
+    startSec: z.number().finite().nonnegative(),
+    endSec: z.number().finite().nonnegative(),
+    durationSec: z.number().finite().nonnegative(),
+    outputModuleTemplate: z.string().min(1).nullable(),
+    usedFallbackFormat: z.boolean().default(false),
+    usedSoftwareFallback: z.boolean().default(false),
+    alphaVerified: z.boolean().nullable(),
+    probe: AeOverlayProbeResultSchema.optional(),
+    warnings: z.array(z.string()).default([]),
+  })
+  .strict();
+export type AeRenderOverlayResult = z.infer<typeof AeRenderOverlayResultSchema>;
