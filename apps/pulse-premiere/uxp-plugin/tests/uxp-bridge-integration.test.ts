@@ -536,6 +536,8 @@ describe("PulseUxpBridge + UxpPanelClient end-to-end loopback integration", () =
     withFactories?: boolean;
     withMogrt?: boolean;
     liveContextPollMs?: number;
+    onNotification?: (notification: RpcNotification) => void;
+    connectAgentFirst?: boolean;
   }) {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "pulse-uxp-bridge-e2e-"));
     cleanups.push(async () => {
@@ -606,8 +608,6 @@ describe("PulseUxpBridge + UxpPanelClient end-to-end loopback integration", () =
     cleanups.push(() => panelClient.disconnect());
     panelClient.onPanelState((snap) => snapshots.push(snap));
 
-    await panelClient.connect();
-
     const agentClient = new PulseAgentClient({
       app: "premiere",
       clientId: agentClientId,
@@ -615,7 +615,17 @@ describe("PulseUxpBridge + UxpPanelClient end-to-end loopback integration", () =
       port: status.panelPort,
     });
     cleanups.push(() => agentClient.disconnect());
-    await agentClient.connect();
+    if (opts?.onNotification) {
+      agentClient.onNotification(opts.onNotification);
+    }
+
+    if (opts?.connectAgentFirst) {
+      await agentClient.connect();
+      await panelClient.connect();
+    } else {
+      await panelClient.connect();
+      await agentClient.connect();
+    }
 
     return {
       tmpDir,
@@ -737,12 +747,14 @@ describe("PulseUxpBridge + UxpPanelClient end-to-end loopback integration", () =
   });
 
   it("relays live context updates from UxpPanelClient to PulseAgentClient.onNotification", async () => {
-    const { agentClient, mock, bridge } = await setupStack({ liveContextPollMs: 40 });
-
     const notifications: RpcNotification[] = [];
-    agentClient.onNotification((n) => notifications.push(n));
+    const { mock, bridge } = await setupStack({
+      liveContextPollMs: 40,
+      connectAgentFirst: true,
+      onNotification: (n) => notifications.push(n),
+    });
 
-    // Wait for initial live context push
+    // Wait for initial live context push (agent connected + subscribed before panel connects)
     const first = await waitForCondition(() =>
       notifications.find((n) => n.method === PULSE_EVENTS.LIVE_CONTEXT_UPDATED),
     );

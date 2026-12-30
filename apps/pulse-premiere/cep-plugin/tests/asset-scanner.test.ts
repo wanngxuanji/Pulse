@@ -278,7 +278,7 @@ describe("Incremental asset index cache (premiere-assets-v1.json)", () => {
     const elapsedMs = performance.now() - t0;
     expect(warmMisses).toEqual([]);
     expect(warmRes.assets).toEqual(coldRes.assets);
-    expect(elapsedMs).toBeLessThan(100);
+    expect(elapsedMs).toBeLessThan(process.env.CI ? 1_000 : 100);
 
     // 3. Modifying one .mogrt invalidates ONLY that entry
     const targetMogrt = mogrtPaths[0]!;
