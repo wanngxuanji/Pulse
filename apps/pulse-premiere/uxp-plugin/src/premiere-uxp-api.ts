@@ -220,9 +220,9 @@ export interface UxpProject {
   setActiveSequence?(sequence: UxpSequence): MaybePromise<void>;
   getSequences(): MaybePromise<UxpSequence[]>;
   getRootItem(): MaybePromise<UxpProjectItem>;
-  lockedAccess<T>(callback: () => MaybePromise<T>): MaybePromise<T>;
+  lockedAccess<T>(callback: () => T): MaybePromise<T>;
   executeTransaction(
-    callback: (compoundAction: UxpCompoundAction) => MaybePromise<void>,
+    callback: (compoundAction: UxpCompoundAction) => void,
     undoLabel?: string,
   ): MaybePromise<boolean | void>;
   importFiles(
@@ -305,9 +305,14 @@ export interface PremiereUxpApi {
   readFileBytes?(filePath: string): MaybePromise<Uint8Array>;
 }
 
+declare const require: ((moduleId: string) => unknown) | undefined;
+
 type UxpRequireFn = (moduleId: string) => unknown;
 
 function findUxpRequire(): UxpRequireFn | null {
+  if (typeof require === "function") {
+    return require;
+  }
   const g = globalThis as Record<string, unknown>;
   if (typeof g.require === "function") {
     return g.require as UxpRequireFn;

@@ -159,6 +159,15 @@ interface MockUxpApiOptions {
   withExporterSequence?: boolean;
   withKeyframes?: boolean;
   withSetValue?: boolean;
+  withMarkerFieldSetters?: boolean;
+  withRemoveItems?: boolean;
+  withCloneRename?: boolean;
+  deferredCommit?: boolean;
+  timebaseTicks?: string;
+  snapPlaceDeltaTicks?: number;
+  localizedComponentNames?: boolean;
+  emptyMatchName?: boolean;
+  truncatedPng?: boolean;
   appVersion?: string;
 }
 
@@ -169,19 +178,24 @@ interface MockUxpController {
     executeTransactionCalls: number;
     rolledBackCount: number;
     undoLabels: string[];
+    deleteSequenceCalledInsideTx: boolean;
+    deleteSequenceCalls: number;
   };
   getData(): MockProjectData;
 }
 
-function makeDefaultComponents(mediaType: "video" | "audio"): MockComponentState[] {
+function makeDefaultComponents(
+  mediaType: "video" | "audio",
+  localized = false,
+): MockComponentState[] {
   if (mediaType === "audio") {
     return [
       {
-        displayName: "Volume",
+        displayName: localized ? "Lautstärke" : "Volume",
         matchName: "ADBE Audio Volume",
         params: [
           {
-            displayName: "Level",
+            displayName: localized ? "Pegel" : "Level",
             matchName: "ADBE Volume Level",
             value: 0.17782794,
             timeVarying: false,
@@ -193,46 +207,46 @@ function makeDefaultComponents(mediaType: "video" | "audio"): MockComponentState
   }
   return [
     {
-      displayName: "Motion",
-      matchName: "ADBE Motion",
+      displayName: localized ? "Bewegung" : "Motion",
+      matchName: "AE.ADBE Motion",
       params: [
         {
-          displayName: "Position",
+          displayName: localized ? "Position DE" : "Position",
           matchName: "ADBE Position",
           value: [0.5, 0.5],
           timeVarying: false,
           keyframes: [],
         },
         {
-          displayName: "Scale",
+          displayName: localized ? "Skalierung" : "Scale",
           matchName: "ADBE Scale",
           value: 100,
           timeVarying: false,
           keyframes: [],
         },
         {
-          displayName: "Scale Width",
+          displayName: localized ? "Skalierungsbreite" : "Scale Width",
           matchName: "ADBE Scale Width",
           value: 100,
           timeVarying: false,
           keyframes: [],
         },
         {
-          displayName: "Uniform Scale",
+          displayName: localized ? "Gleichmäßig skalieren" : "Uniform Scale",
           matchName: "ADBE Uniform Scale",
           value: true,
           timeVarying: false,
           keyframes: [],
         },
         {
-          displayName: "Rotation",
+          displayName: localized ? "Drehung" : "Rotation",
           matchName: "ADBE Rotation",
           value: 0,
           timeVarying: false,
           keyframes: [],
         },
         {
-          displayName: "Anchor Point",
+          displayName: localized ? "Ankerpunkt" : "Anchor Point",
           matchName: "ADBE Anchor Point",
           value: [0.5, 0.5],
           timeVarying: false,
@@ -241,11 +255,11 @@ function makeDefaultComponents(mediaType: "video" | "audio"): MockComponentState
       ],
     },
     {
-      displayName: "Opacity",
-      matchName: "ADBE Opacity",
+      displayName: localized ? "Deckkraft" : "Opacity",
+      matchName: "AE.ADBE Opacity",
       params: [
         {
-          displayName: "Opacity",
+          displayName: localized ? "Deckkraftwert" : "Opacity",
           matchName: "ADBE Opacity Level",
           value: 100,
           timeVarying: false,
@@ -267,6 +281,15 @@ function createMockPremiereUxpApi(options: MockUxpApiOptions = {}): MockUxpContr
     withExporterSequence = false,
     withKeyframes = true,
     withSetValue = true,
+    withMarkerFieldSetters = true,
+    withRemoveItems = true,
+    withCloneRename = true,
+    deferredCommit = false,
+    timebaseTicks = TIMEBASE_30FPS,
+    snapPlaceDeltaTicks = 0,
+    localizedComponentNames = false,
+    emptyMatchName = false,
+    truncatedPng = false,
     appVersion = "25.6.0",
   } = options;
 
@@ -319,7 +342,7 @@ function createMockPremiereUxpApi(options: MockUxpApiOptions = {}): MockUxpContr
         name: "Main Edit",
         width: 1920,
         height: 1080,
-        timebaseTicks: TIMEBASE_30FPS,
+        timebaseTicks,
         playheadSec: 4,
         projectItemNodeId: "item-seq-1",
         videoTracks: [
@@ -339,7 +362,7 @@ function createMockPremiereUxpApi(options: MockUxpApiOptions = {}): MockUxpContr
                 outPointSec: 10,
                 disabled: false,
                 selected: true,
-                components: makeDefaultComponents("video"),
+                components: makeDefaultComponents("video", localizedComponentNames),
                 transitions: [],
               },
             ],
@@ -368,7 +391,7 @@ function createMockPremiereUxpApi(options: MockUxpApiOptions = {}): MockUxpContr
                 outPointSec: 10,
                 disabled: false,
                 selected: false,
-                components: makeDefaultComponents("audio"),
+                components: makeDefaultComponents("audio", localizedComponentNames),
                 transitions: [],
               },
             ],
@@ -393,7 +416,10 @@ function createMockPremiereUxpApi(options: MockUxpApiOptions = {}): MockUxpContr
     executeTransactionCalls: 0,
     rolledBackCount: 0,
     undoLabels: [] as string[],
+    deleteSequenceCalledInsideTx: false,
+    deleteSequenceCalls: 0,
   };
+  let insideTransaction = false;
 
   type ExecutableAction = UxpAction & { __run: () => void };
 
@@ -794,33 +820,36 @@ function createMockPremiereUxpApi(options: MockUxpApiOptions = {}): MockUxpContr
       }
       return m;
     };
-    return {
+    const markerObj: UxpMarker = {
       guid: markerGuid,
       getStart: () => ticksFromSec(getMarker().startSec),
       getDuration: () => ticksFromSec(getMarker().durationSec),
       getName: () => getMarker().name,
       getComments: () => getMarker().comments,
       getColorIndex: () => getMarker().colorIndex,
-      createSetNameAction: (name) =>
+    };
+    if (withMarkerFieldSetters) {
+      markerObj.createSetNameAction = (name) =>
         makeAction(() => {
           getMarker().name = name;
-        }),
-      createSetCommentsAction: (comments) =>
+        });
+      markerObj.createSetCommentsAction = (comments) =>
         makeAction(() => {
           getMarker().comments = comments;
-        }),
-      createSetDurationAction: (duration) =>
+        });
+      markerObj.createSetDurationAction = (duration) =>
         makeAction(() => {
           getMarker().durationSec =
             typeof duration.seconds === "number"
               ? duration.seconds
               : Number(duration.ticks ?? 0) / TICKS_PER_SECOND;
-        }),
-      createSetColorByIndexAction: (colorIndex) =>
+        });
+      markerObj.createSetColorByIndexAction = (colorIndex) =>
         makeAction(() => {
           getMarker().colorIndex = colorIndex;
-        }),
-    };
+        });
+    }
+    return markerObj;
   }
 
   function wrapSequence(guid: string): UxpSequence {
@@ -875,15 +904,19 @@ function createMockPremiereUxpApi(options: MockUxpApiOptions = {}): MockUxpContr
             children: [],
           });
         }),
-      createRenameAction: (newName: string) =>
-        makeAction(() => {
-          const seq = getSeq();
-          seq.name = newName;
-          const pi = findItemByNodeId(data.rootItem, seq.projectItemNodeId);
-          if (pi) {
-            pi.name = newName;
+      ...(withCloneRename
+        ? {
+            createRenameAction: (newName: string) =>
+              makeAction(() => {
+                const seq = getSeq();
+                seq.name = newName;
+                const pi = findItemByNodeId(data.rootItem, seq.projectItemNodeId);
+                if (pi) {
+                  pi.name = newName;
+                }
+              }),
           }
-        }),
+        : {}),
     };
   }
 
@@ -896,10 +929,11 @@ function createMockPremiereUxpApi(options: MockUxpApiOptions = {}): MockUxpContr
     ): UxpAction =>
       makeAction(() => {
         const seq = getSeqState(seqGuid);
-        const startSec =
+        const rawStartSec =
           typeof time.seconds === "number"
             ? time.seconds
             : Number(time.ticks ?? 0) / TICKS_PER_SECOND;
+        const startSec = rawStartSec + snapPlaceDeltaTicks / TICKS_PER_SECOND;
         const duration = 5;
         const nodeId = projectItem.nodeId ?? null;
         const itemState = nodeId ? findItemByNodeId(data.rootItem, nodeId) : null;
@@ -943,32 +977,37 @@ function createMockPremiereUxpApi(options: MockUxpApiOptions = {}): MockUxpContr
     const editor: UxpSequenceEditor = {
       createOverwriteItemAction: placeClipAction,
       createInsertProjectItemAction: placeClipAction,
-      createRemoveItemsAction: (items: UxpTrackItem[]) =>
-        makeAction(() => {
-          const seq = getSeqState(seqGuid);
-          const targets = items.map((item) => ({
-            name: item.name,
-            startSec: (item.getStartTime?.() as UxpTickTime | undefined)?.seconds ?? -1,
-          }));
-          for (const target of targets) {
-            let removed = false;
-            for (const tracks of [seq.videoTracks, seq.audioTracks]) {
-              for (const tr of tracks) {
-                const idx = tr.clips.findIndex(
-                  (c) => c.name === target.name && Math.abs(c.startSec - target.startSec) < 0.001,
-                );
-                if (idx >= 0) {
-                  tr.clips.splice(idx, 1);
-                  removed = true;
-                  break;
+      ...(withRemoveItems
+        ? {
+            createRemoveItemsAction: (items: UxpTrackItem[]) =>
+              makeAction(() => {
+                const seq = getSeqState(seqGuid);
+                const targets = items.map((item) => ({
+                  name: item.name,
+                  startSec: (item.getStartTime?.() as UxpTickTime | undefined)?.seconds ?? -1,
+                }));
+                for (const target of targets) {
+                  let removed = false;
+                  for (const tracks of [seq.videoTracks, seq.audioTracks]) {
+                    for (const tr of tracks) {
+                      const idx = tr.clips.findIndex(
+                        (c) =>
+                          c.name === target.name && Math.abs(c.startSec - target.startSec) < 0.001,
+                      );
+                      if (idx >= 0) {
+                        tr.clips.splice(idx, 1);
+                        removed = true;
+                        break;
+                      }
+                    }
+                    if (removed) {
+                      break;
+                    }
+                  }
                 }
-              }
-              if (removed) {
-                break;
-              }
-            }
+              }),
           }
-        }),
+        : {}),
       createAddTracksAction: (mediaType, count) =>
         makeAction(() => {
           const seq = getSeqState(seqGuid);
@@ -1072,29 +1111,63 @@ function createMockPremiereUxpApi(options: MockUxpApiOptions = {}): MockUxpContr
     },
     getSequences: () => data.sequences.map((s) => wrapSequence(s.guid)),
     getRootItem: () => wrapProjectItem(data.rootItem.nodeId),
-    lockedAccess: async <T>(cb: () => T | Promise<T>): Promise<T> => {
+    lockedAccess: <T>(cb: () => T): T => {
       stats.lockedAccessCalls += 1;
-      return await cb();
+      const result = cb();
+      if (
+        deferredCommit &&
+        result !== null &&
+        (typeof result === "object" || typeof result === "function") &&
+        typeof (result as { then?: unknown }).then === "function"
+      ) {
+        throw new Error(
+          "Premiere Pro 25.6+ lockedAccess() requires a strictly synchronous callback (received Promise)",
+        );
+      }
+      return result;
     },
-    executeTransaction: async (cb, undoLabel) => {
+    executeTransaction: (cb, undoLabel) => {
       stats.executeTransactionCalls += 1;
       if (undoLabel) {
         stats.undoLabels.push(undoLabel);
       }
       const snapshot = structuredClone(data);
+      const pendingActions: ExecutableAction[] = [];
       const compoundAction = {
         addAction(action: UxpAction) {
-          (action as ExecutableAction).__run();
+          if (deferredCommit) {
+            pendingActions.push(action as ExecutableAction);
+          } else {
+            (action as ExecutableAction).__run();
+          }
         },
       };
+      insideTransaction = true;
       try {
-        await cb(compoundAction);
+        const cbResult = cb(compoundAction) as unknown;
+        if (
+          deferredCommit &&
+          cbResult !== null &&
+          (typeof cbResult === "object" || typeof cbResult === "function") &&
+          typeof (cbResult as { then?: unknown }).then === "function"
+        ) {
+          throw new Error(
+            "Premiere Pro 25.6+ executeTransaction() requires a strictly synchronous callback (received Promise)",
+          );
+        }
+        if (deferredCommit) {
+          for (const action of pendingActions) {
+            action.__run();
+          }
+        }
         data.undoStackIndex += 1;
         return true;
       } catch (err) {
         data = snapshot;
         stats.rolledBackCount += 1;
         throw err;
+      } finally {
+        insideTransaction = false;
       }
     },
     importFiles: async (files, _suppressUI, targetBin) => {
@@ -1177,6 +1250,10 @@ function createMockPremiereUxpApi(options: MockUxpApiOptions = {}): MockUxpContr
       return wrapSequence(seqGuid);
     },
     deleteSequence: async (seq) => {
+      stats.deleteSequenceCalls += 1;
+      if (insideTransaction) {
+        stats.deleteSequenceCalledInsideTx = true;
+      }
       const idx = data.sequences.findIndex((s) => s.guid === seq.guid);
       if (idx >= 0) {
         data.sequences.splice(idx, 1);
@@ -1246,7 +1323,8 @@ function createMockPremiereUxpApi(options: MockUxpApiOptions = {}): MockUxpContr
   if (withVideoFilters) {
     api.VideoFilterFactory = {
       getDisplayNames: () => ["Gaussian Blur", "Lumetri Color"],
-      getMatchNames: () => ["AE.ADBE Gaussian Blur 2", "AE.ADBE Lumetri"],
+      getMatchNames: () =>
+        emptyMatchName ? ["", "AE.ADBE Lumetri"] : ["AE.ADBE Gaussian Blur 2", "AE.ADBE Lumetri"],
       createComponent: (matchName) => {
         if (
           matchName === "AE.ADBE Gaussian Blur 2" ||
@@ -1298,7 +1376,7 @@ function createMockPremiereUxpApi(options: MockUxpApiOptions = {}): MockUxpContr
     api.Exporter = {};
     if (withExporterFrame) {
       api.Exporter.exportFramePNG = async () => ({
-        bytes: VALID_PNG_BYTES,
+        bytes: truncatedPng ? VALID_PNG_BYTES.subarray(0, 24) : VALID_PNG_BYTES,
         width: 1920,
         height: 1080,
       });
@@ -2359,6 +2437,492 @@ describe("PremiereUxpHostAdapter", () => {
         code: "ERR_UNSUPPORTED",
         message: expect.stringContaining("--runtime cep"),
       });
+    });
+  });
+
+  describe("Strictly synchronous deferred-commit Premiere 25.6+ contract", () => {
+    it("executes all standalone mutating methods with synchronous callbacks and deferred action commit", async () => {
+      const mock = createMockPremiereUxpApi({ deferredCommit: true });
+      const adapter = new PremiereUxpHostAdapter({ api: mock.api });
+
+      // manage_tracks
+      const trackAdd = PremiereManageTracksResultSchema.parse(
+        await adapter.execute(
+          PREMIERE_METHODS.MANAGE_TRACKS,
+          { action: "add", mediaType: "video", count: 1 },
+          makeCtx("mutate"),
+        ),
+      );
+      expect(trackAdd.currentTrackCount).toBe(3);
+
+      // place_clips
+      const placed = PremierePlaceClipsResultSchema.parse(
+        await adapter.execute(
+          PREMIERE_METHODS.PLACE_CLIPS,
+          {
+            items: [
+              {
+                projectItemNodeId: "item-clip-2",
+                mediaType: "video",
+                trackIndex: 1,
+                timeSec: 12,
+                linkAudio: false,
+              },
+            ],
+          },
+          makeCtx("mutate"),
+        ),
+      );
+      expect(placed.placed[0]?.startSec).toBe(12);
+
+      // edit_clips
+      const trimmed = PremiereEditClipsResultSchema.parse(
+        await adapter.execute(
+          PREMIERE_METHODS.EDIT_CLIPS,
+          {
+            action: "trim",
+            target: { mediaType: "video", trackIndex: 0, clipIndex: 0 },
+            endSec: 8,
+          },
+          makeCtx("mutate"),
+        ),
+      );
+      expect(trimmed.verified).toBe(true);
+      expect(trimmed.clip?.endSec).toBe(8);
+
+      // manage_markers
+      const markerAdded = PremiereManageMarkersResultSchema.parse(
+        await adapter.execute(
+          PREMIERE_METHODS.MANAGE_MARKERS,
+          { action: "add", timeSec: 3, name: "Deferred Marker" },
+          makeCtx("mutate"),
+        ),
+      );
+      expect(markerAdded.marker?.name).toBe("Deferred Marker");
+
+      // set_clip_motion
+      const motionRes = PremiereSetClipMotionResultSchema.parse(
+        await adapter.execute(
+          PREMIERE_METHODS.SET_CLIP_MOTION,
+          {
+            items: [
+              {
+                target: { mediaType: "video", trackIndex: 0, clipIndex: 0 },
+                scale: 115,
+                keyframes: [{ property: "opacity", timeOffsetSec: 1, value: 80 }],
+              },
+            ],
+          },
+          makeCtx("mutate"),
+        ),
+      );
+      expect(motionRes.updated[0]?.keyframesSet).toBe(1);
+
+      // apply_effect_or_transition (with post-commit param hydration)
+      const effectRes = PremiereApplyEffectOrTransitionResultSchema.parse(
+        await adapter.execute(
+          PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
+          {
+            kind: "effect",
+            action: "apply",
+            mediaType: "video",
+            trackIndex: 0,
+            clipIndex: 0,
+            name: "Gaussian Blur",
+            params: { Blurriness: 14 },
+          },
+          makeCtx("mutate"),
+        ),
+      );
+      expect(effectRes.verified).toBe(true);
+      const blurComp = mock.getData().sequences[0]?.videoTracks[0]?.clips[0]?.components.at(-1);
+      expect(blurComp?.params[0]?.value).toBe(14);
+
+      // razor_timeline
+      const razorRes = PremiereRazorTimelineResultSchema.parse(
+        await adapter.execute(
+          PREMIERE_METHODS.RAZOR_TIMELINE,
+          { timeSec: 4, tracks: [{ mediaType: "video", trackIndex: 0 }] },
+          makeCtx("mutate"),
+        ),
+      );
+      expect(razorRes.clipsCreated).toBe(1);
+
+      // create_sequence clone + clearContents
+      const cloned = PremiereCreateSequenceResultSchema.parse(
+        await adapter.execute(
+          PREMIERE_METHODS.CREATE_SEQUENCE,
+          { name: "Deferred Clone", mode: "clone", sourceSequenceId: "seq-1", clearContents: true },
+          makeCtx("mutate"),
+        ),
+      );
+      const clonedState = mock
+        .getData()
+        .sequences.find((s) => s.guid === cloned.sequence.sequenceId);
+      expect(clonedState?.name).toBe("Deferred Clone");
+      expect(clonedState?.videoTracks[0]?.clips).toHaveLength(0);
+
+      // checkpoint_sequence with pruning defers deleteSequence until after transaction commits
+      await adapter.execute(
+        PREMIERE_METHODS.CHECKPOINT_SEQUENCE,
+        { action: "create", sequenceId: "seq-1", label: "cp-a", maxBackups: 1 },
+        makeCtx("mutate"),
+      );
+      const cpB = PremiereCheckpointSequenceResultSchema.parse(
+        await adapter.execute(
+          PREMIERE_METHODS.CHECKPOINT_SEQUENCE,
+          { action: "create", sequenceId: "seq-1", label: "cp-b", maxBackups: 1 },
+          makeCtx("mutate"),
+        ),
+      );
+      if (cpB.action === "create") {
+        expect(cpB.prunedCount).toBe(1);
+      }
+      expect(mock.stats.deleteSequenceCalls).toBe(1);
+      expect(mock.stats.deleteSequenceCalledInsideTx).toBe(false);
+    });
+
+    it("commits and rolls back multi-step batch_execute in ONE strictly synchronous deferred-commit transaction", async () => {
+      const mock = createMockPremiereUxpApi({ deferredCommit: true });
+      const adapter = new PremiereUxpHostAdapter({ api: mock.api });
+
+      const commitRes = PremiereBatchExecuteResultSchema.parse(
+        await adapter.execute(
+          PREMIERE_METHODS.BATCH_EXECUTE,
+          {
+            steps: [
+              {
+                id: "trimExisting",
+                method: PREMIERE_METHODS.EDIT_CLIPS,
+                params: {
+                  action: "trim",
+                  target: { mediaType: "video", trackIndex: 0, clipIndex: 0 },
+                  endSec: 7,
+                },
+              },
+              {
+                id: "motion",
+                method: PREMIERE_METHODS.SET_CLIP_MOTION,
+                params: {
+                  items: [
+                    {
+                      target: { mediaType: "video", trackIndex: 0, clipIndex: 0 },
+                      scale: 125,
+                    },
+                  ],
+                },
+              },
+              {
+                id: "place",
+                method: PREMIERE_METHODS.PLACE_CLIPS,
+                params: {
+                  items: [
+                    {
+                      projectItemNodeId: "item-clip-2",
+                      mediaType: "video",
+                      trackIndex: 1,
+                      timeSec: 14,
+                      linkAudio: false,
+                    },
+                  ],
+                },
+              },
+              {
+                id: "mark",
+                method: PREMIERE_METHODS.MANAGE_MARKERS,
+                params: {
+                  action: "add",
+                  timeSec: "$place.placed[0].startSec",
+                  name: "Batch Deferred Marker",
+                },
+              },
+            ],
+          },
+          makeCtx("mutate"),
+        ),
+      );
+
+      expect(commitRes.ok).toBe(true);
+      expect(commitRes.completedSteps).toBe(4);
+      expect(mock.stats.lockedAccessCalls).toBe(1);
+      expect(mock.stats.executeTransactionCalls).toBe(1);
+      expect(mock.getData().sequences[0]?.videoTracks[0]?.clips[0]?.endSec).toBe(7);
+      expect(mock.getData().sequences[0]?.videoTracks[1]?.clips).toHaveLength(1);
+      expect(mock.getData().sequences[0]?.markers).toHaveLength(2);
+
+      // Rollback case on deferred-commit mock: zero queued actions applied
+      const mockRollback = createMockPremiereUxpApi({ deferredCommit: true });
+      const adapterRollback = new PremiereUxpHostAdapter({ api: mockRollback.api });
+
+      const failRes = PremiereBatchExecuteResultSchema.parse(
+        await adapterRollback.execute(
+          PREMIERE_METHODS.BATCH_EXECUTE,
+          {
+            stopOnError: true,
+            steps: [
+              {
+                id: "place",
+                method: PREMIERE_METHODS.PLACE_CLIPS,
+                params: {
+                  items: [
+                    {
+                      projectItemNodeId: "item-clip-2",
+                      mediaType: "video",
+                      trackIndex: 1,
+                      timeSec: 20,
+                      linkAudio: false,
+                    },
+                  ],
+                },
+              },
+              {
+                id: "mark",
+                method: PREMIERE_METHODS.MANAGE_MARKERS,
+                params: { action: "add", timeSec: 20, name: "Never Committed" },
+              },
+              {
+                id: "fail",
+                method: PREMIERE_METHODS.PLACE_MOGRT,
+                params: { mogrtPath: "C:/Templates/a.mogrt", timeSec: 20 },
+              },
+            ],
+          },
+          makeCtx("mutate"),
+        ),
+      );
+
+      expect(failRes.ok).toBe(false);
+      expect(failRes.failedStepIndex).toBe(2);
+      expect(failRes.completedSteps).toBe(0);
+      expect(mockRollback.stats.lockedAccessCalls).toBe(1);
+      expect(mockRollback.stats.executeTransactionCalls).toBe(1);
+      expect(mockRollback.stats.rolledBackCount).toBe(1);
+      expect(mockRollback.getData().sequences[0]?.videoTracks[1]?.clips).toHaveLength(0);
+      expect(mockRollback.getData().sequences[0]?.markers).toHaveLength(1);
+    });
+  });
+
+  describe("Regression fixes (no silent stubs, tick tolerance, abort, keyframe shape, locale & PNG trailer)", () => {
+    it("throws ERR_UNSUPPORTED on manage_markers update when per-field setter actions are absent", async () => {
+      const mock = createMockPremiereUxpApi({ withMarkerFieldSetters: false });
+      const adapter = new PremiereUxpHostAdapter({ api: mock.api });
+
+      for (const patch of [
+        { name: "Renamed" },
+        { comments: "Updated comments" },
+        { durationSec: 2 },
+        { colorIndex: 4 },
+      ]) {
+        await expect(
+          adapter.execute(
+            PREMIERE_METHODS.MANAGE_MARKERS,
+            { action: "update", guid: "marker-1", ...patch },
+            makeCtx("mutate"),
+          ),
+        ).rejects.toMatchObject({
+          code: "ERR_UNSUPPORTED",
+          message: expect.stringContaining("--runtime cep"),
+        });
+      }
+    });
+
+    it("throws ERR_UNSUPPORTED on create_sequence clone with clearContents=true when createRemoveItemsAction is absent", async () => {
+      const mock = createMockPremiereUxpApi({ withRemoveItems: false, deferredCommit: true });
+      const adapter = new PremiereUxpHostAdapter({ api: mock.api });
+
+      await expect(
+        adapter.execute(
+          PREMIERE_METHODS.CREATE_SEQUENCE,
+          {
+            name: "Should Fail Clear",
+            mode: "clone",
+            sourceSequenceId: "seq-1",
+            clearContents: true,
+          },
+          makeCtx("mutate"),
+        ),
+      ).rejects.toMatchObject({
+        code: "ERR_UNSUPPORTED",
+        message: expect.stringContaining("--runtime cep"),
+      });
+    });
+
+    it("matches placed clips within 1-frame tick tolerance on 29.97 fps sequences", async () => {
+      // 29.97 fps timebase = 8,475,667,200 ticks/frame; simulate a sub-frame host snap delta
+      const mock = createMockPremiereUxpApi({
+        deferredCommit: true,
+        timebaseTicks: "8475667200",
+        snapPlaceDeltaTicks: 4_000_000_000,
+      });
+      const adapter = new PremiereUxpHostAdapter({ api: mock.api });
+
+      const res = PremierePlaceClipsResultSchema.parse(
+        await adapter.execute(
+          PREMIERE_METHODS.PLACE_CLIPS,
+          {
+            items: [
+              {
+                projectItemNodeId: "item-clip-2",
+                mediaType: "video",
+                trackIndex: 1,
+                timeSec: 1.5,
+                linkAudio: false,
+              },
+            ],
+          },
+          makeCtx("mutate"),
+        ),
+      );
+
+      expect(res.placed).toHaveLength(1);
+      expect(res.warnings).toEqual([]);
+    });
+
+    it("aborts and rolls back batch_execute with ERR_TIMEOUT when ctx.signal aborts mid-batch", async () => {
+      const controller = new AbortController();
+      const mock = createMockPremiereUxpApi({ deferredCommit: true });
+      const origCreateOverwrite = mock.api.SequenceEditor!.getEditor;
+      mock.api.SequenceEditor!.getEditor = async (seq) => {
+        const editor = await origCreateOverwrite(seq);
+        const origFn = editor.createOverwriteItemAction!;
+        editor.createOverwriteItemAction = (...args) => {
+          controller.abort();
+          return origFn(...args);
+        };
+        return editor;
+      };
+
+      const adapter = new PremiereUxpHostAdapter({ api: mock.api });
+      await expect(
+        adapter.execute(
+          PREMIERE_METHODS.BATCH_EXECUTE,
+          {
+            steps: [
+              {
+                id: "s0",
+                method: PREMIERE_METHODS.PLACE_CLIPS,
+                params: {
+                  items: [
+                    {
+                      projectItemNodeId: "item-clip-2",
+                      mediaType: "video",
+                      trackIndex: 1,
+                      timeSec: 12,
+                      linkAudio: false,
+                    },
+                  ],
+                },
+              },
+              {
+                id: "s1",
+                method: PREMIERE_METHODS.MANAGE_MARKERS,
+                params: { action: "add", timeSec: 12, name: "Should Abort" },
+              },
+            ],
+          },
+          { ...makeCtx("mutate"), signal: controller.signal },
+        ),
+      ).rejects.toMatchObject({ code: "ERR_TIMEOUT" });
+
+      expect(mock.getData().sequences[0]?.videoTracks[1]?.clips).toHaveLength(0);
+      expect(mock.getData().sequences[0]?.markers).toHaveLength(1);
+    });
+
+    it("rejects mismatched keyframe value shapes in set_clip_motion with ERR_INVALID_PARAMS", async () => {
+      const mock = createMockPremiereUxpApi();
+      const adapter = new PremiereUxpHostAdapter({ api: mock.api });
+
+      await expect(
+        adapter.execute(
+          PREMIERE_METHODS.SET_CLIP_MOTION,
+          {
+            items: [
+              {
+                target: { mediaType: "video", trackIndex: 0, clipIndex: 0 },
+                keyframes: [{ property: "scale", timeOffsetSec: 0, value: [100, 100] }],
+              },
+            ],
+          },
+          makeCtx("mutate"),
+        ),
+      ).rejects.toMatchObject({ code: "ERR_INVALID_PARAMS" });
+
+      await expect(
+        adapter.execute(
+          PREMIERE_METHODS.SET_CLIP_MOTION,
+          {
+            items: [
+              {
+                target: { mediaType: "video", trackIndex: 0, clipIndex: 0 },
+                keyframes: [{ property: "position", timeOffsetSec: 0, value: 960 }],
+              },
+            ],
+          },
+          makeCtx("mutate"),
+        ),
+      ).rejects.toMatchObject({ code: "ERR_INVALID_PARAMS" });
+    });
+
+    it("resolves clip motion parameters by matchName on non-English Premiere UI locales", async () => {
+      const mock = createMockPremiereUxpApi({
+        localizedComponentNames: true,
+        deferredCommit: true,
+      });
+      const adapter = new PremiereUxpHostAdapter({ api: mock.api });
+
+      const res = PremiereSetClipMotionResultSchema.parse(
+        await adapter.execute(
+          PREMIERE_METHODS.SET_CLIP_MOTION,
+          {
+            items: [
+              {
+                target: { mediaType: "video", trackIndex: 0, clipIndex: 0 },
+                position: [960, 540],
+                scale: 130,
+                opacity: 75,
+              },
+            ],
+          },
+          makeCtx("mutate"),
+        ),
+      );
+
+      expect(res.updated[0]?.updatedProperties).toEqual(["position", "scale", "opacity"]);
+    });
+
+    it("normalizes empty matchNames in list_installed_assets, checks PNG IEND trailer, and returns actual cloned name when rename is unavailable", async () => {
+      const mockEmptyMatch = createMockPremiereUxpApi({ emptyMatchName: true });
+      const adapterEmptyMatch = new PremiereUxpHostAdapter({ api: mockEmptyMatch.api });
+      const assetsRes = PremiereListInstalledAssetsResultSchema.parse(
+        await adapterEmptyMatch.execute(
+          PREMIERE_METHODS.LIST_INSTALLED_ASSETS,
+          { kinds: ["video_effect"] },
+          makeCtx("read"),
+        ),
+      );
+      expect(assetsRes.assets[0]?.matchName).toBeUndefined();
+
+      const mockTruncPng = createMockPremiereUxpApi({ truncatedPng: true });
+      const adapterTruncPng = new PremiereUxpHostAdapter({ api: mockTruncPng.api });
+      await expect(
+        adapterTruncPng.execute(PREMIERE_METHODS.CAPTURE_FRAME, {}, makeCtx("read")),
+      ).rejects.toMatchObject({ code: "ERR_HOST_EXECUTION" });
+
+      const mockNoRename = createMockPremiereUxpApi({
+        withCloneRename: false,
+        deferredCommit: true,
+      });
+      const adapterNoRename = new PremiereUxpHostAdapter({ api: mockNoRename.api });
+      const cp = PremiereCheckpointSequenceResultSchema.parse(
+        await adapterNoRename.execute(
+          PREMIERE_METHODS.CHECKPOINT_SEQUENCE,
+          { action: "create", label: "ignored-name" },
+          makeCtx("mutate"),
+        ),
+      );
+      if (cp.action === "create") {
+        expect(cp.checkpointName).toBe("Main Edit Copy");
+      }
     });
   });
 });

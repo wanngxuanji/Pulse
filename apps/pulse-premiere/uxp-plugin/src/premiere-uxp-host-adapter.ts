@@ -80,6 +80,7 @@ import {
 } from "./batch-resolver.js";
 import type {
   PremiereUxpApi,
+  UxpAction,
   UxpComponent,
   UxpComponentParam,
   UxpCompoundAction,
@@ -98,6 +99,7 @@ const CHECKPOINT_PREFIX = "[checkpoint]";
 const UTC_STAMP_RE = /\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}Z$/;
 const MAX_EDIT_CONTEXT_NEARBY_CLIPS = 100;
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const PNG_IEND_TRAILER = [0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82];
 
 const BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -253,6 +255,24 @@ class BatchTransactionAbortError extends Error {
   }
 }
 
+interface PreparedBatchOperation {
+  /** Synchronous action enqueue callback invoked inside `project.executeTransaction`. */
+  enqueue: (compoundAction: UxpCompoundAction) => void;
+  /** Deterministic result available immediately for downstream `$steps[i].*` chaining. */
+  plannedResult: unknown;
+  /** Optional post-commit readback to refresh the step receipt with live host state. */
+  finalizeAfterCommit?: () => Promise<unknown>;
+}
+
+interface BatchStepPlan {
+  index: number;
+  id?: string;
+  method: string;
+  contract?: MethodContract;
+  operation?: PreparedBatchOperation;
+  prepareError?: unknown;
+}
+
 function readActionField(params: unknown): string | undefined {
   if (typeof params === "object" && params !== null && "action" in params) {
     const action = (params as { action?: unknown }).action;
@@ -405,6 +425,28 @@ function ticksToSeconds(ticksStr: string | number | undefined): number {
   return num / TICKS_PER_SECOND;
 }
 
+function ticksWithinFrameTolerance(
+  actualTicks: string,
+  expectedSnappedTicks: string,
+  expectedRawTicks: string,
+  frameTicks: number,
+): boolean {
+  if (actualTicks === expectedSnappedTicks || actualTicks === expectedRawTicks) {
+    return true;
+  }
+  const actualNum = Number(actualTicks);
+  const snappedNum = Number(expectedSnappedTicks);
+  const rawNum = Number(expectedRawTicks);
+  if (!Number.isFinite(actualNum)) {
+    return false;
+  }
+  const tol = Math.max(1, frameTicks);
+  return (
+    (Number.isFinite(snappedNum) && Math.abs(actualNum - snappedNum) <= tol) ||
+    (Number.isFinite(rawNum) && Math.abs(actualNum - rawNum) <= tol)
+  );
+}
+
 function readTickTimeSeconds(timeObj: UxpTickTime | null | undefined): number {
   if (!timeObj) {
     return 0;
@@ -504,6 +546,19 @@ function hasPngSignature(bytes: Uint8Array): boolean {
   return true;
 }
 
+function hasPngIendTrailer(bytes: Uint8Array): boolean {
+  if (bytes.byteLength < PNG_SIGNATURE.length + PNG_IEND_TRAILER.length) {
+    return false;
+  }
+  const offset = bytes.byteLength - PNG_IEND_TRAILER.length;
+  for (let i = 0; i < PNG_IEND_TRAILER.length; i += 1) {
+    if (bytes[offset + i] !== PNG_IEND_TRAILER[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function bytesToBase64(bytes: Uint8Array): string {
   if (typeof Buffer !== "undefined") {
     return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
@@ -544,10 +599,20 @@ function mapProjectItemType(
   return "unknown";
 }
 
+function isThenable(value: unknown): value is PromiseLike<unknown> {
+  return (
+    (typeof value === "object" || typeof value === "function") &&
+    value !== null &&
+    typeof (value as { then?: unknown }).then === "function"
+  );
+}
+
 /**
  * Native Adobe Premiere Pro 25.6+ UXP `HostAdapter` implementation.
- * Wraps mutating operations in `project.lockedAccess` + `project.executeTransaction`
- * so multi-step `premiere.batch_execute` edits commit or roll back atomically as a single undo step.
+ * Honors Premiere Pro 25.6+'s synchronous, deferred-commit `project.lockedAccess` +
+ * `project.executeTransaction` contract: all async lookups occur before entering the lock,
+ * transaction callbacks remain strictly synchronous and only enqueue `UxpAction`s, and
+ * verification/readbacks execute after commit.
  */
 export class PremiereUxpHostAdapter implements HostAdapter {
   private readonly api: PremiereUxpApi;
@@ -616,7 +681,7 @@ export class PremiereUxpHostAdapter implements HostAdapter {
       });
     }
 
-    const rawResult = await this.dispatchMethod(method, parsedParams.data, ctx, null);
+    const rawResult = await this.dispatchMethod(method, parsedParams.data, ctx);
 
     const parsedResult = contract.resultSchema.safeParse(rawResult);
     if (!parsedResult.success) {
@@ -632,7 +697,6 @@ export class PremiereUxpHostAdapter implements HostAdapter {
     method: string,
     params: unknown,
     ctx: ExecutionContext,
-    activeTx: UxpCompoundAction | null,
   ): Promise<unknown> {
     switch (method) {
       case PREMIERE_METHODS.HEALTH_CHECK:
@@ -646,22 +710,19 @@ export class PremiereUxpHostAdapter implements HostAdapter {
       case PREMIERE_METHODS.GET_EDIT_CONTEXT:
         return await this.handleGetEditContext(params as PremiereGetEditContextParams);
       case PREMIERE_METHODS.CHECKPOINT_SEQUENCE:
-        return await this.handleCheckpointSequence(
-          params as PremiereCheckpointSequenceParams,
-          activeTx,
-        );
+        return await this.handleCheckpointSequence(params as PremiereCheckpointSequenceParams);
       case PREMIERE_METHODS.IMPORT_MEDIA:
-        return await this.handleImportMedia(params as PremiereImportMediaParams, activeTx);
+        return await this.handleImportMedia(params as PremiereImportMediaParams);
       case PREMIERE_METHODS.CREATE_SEQUENCE:
-        return await this.handleCreateSequence(params as PremiereCreateSequenceParams, activeTx);
+        return await this.handleCreateSequence(params as PremiereCreateSequenceParams);
       case PREMIERE_METHODS.MANAGE_TRACKS:
-        return await this.handleManageTracks(params as PremiereManageTracksParams, activeTx);
+        return await this.handleManageTracks(params as PremiereManageTracksParams);
       case PREMIERE_METHODS.PLACE_CLIPS:
-        return await this.handlePlaceClips(params as PremierePlaceClipsParams, activeTx);
+        return await this.handlePlaceClips(params as PremierePlaceClipsParams);
       case PREMIERE_METHODS.EDIT_CLIPS:
-        return await this.handleEditClips(params as PremiereEditClipsParams, activeTx);
+        return await this.handleEditClips(params as PremiereEditClipsParams);
       case PREMIERE_METHODS.MANAGE_MARKERS:
-        return await this.handleManageMarkers(params as PremiereManageMarkersParams, activeTx);
+        return await this.handleManageMarkers(params as PremiereManageMarkersParams);
       case PREMIERE_METHODS.INSPECT_CLIP_EFFECTS:
         return await this.handleInspectClipEffects(params as PremiereInspectClipEffectsParams);
       case PREMIERE_METHODS.BATCH_EXECUTE:
@@ -669,14 +730,13 @@ export class PremiereUxpHostAdapter implements HostAdapter {
       case PREMIERE_METHODS.LIST_INSTALLED_ASSETS:
         return await this.handleListInstalledAssets(params as PremiereListInstalledAssetsParams);
       case PREMIERE_METHODS.SET_CLIP_MOTION:
-        return await this.handleSetClipMotion(params as PremiereSetClipMotionParams, activeTx);
+        return await this.handleSetClipMotion(params as PremiereSetClipMotionParams);
       case PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION:
         return await this.handleApplyEffectOrTransition(
           params as PremiereApplyEffectOrTransitionParams,
-          activeTx,
         );
       case PREMIERE_METHODS.RAZOR_TIMELINE:
-        return await this.handleRazorTimeline(params as PremiereRazorTimelineParams, activeTx);
+        return await this.handleRazorTimeline(params as PremiereRazorTimelineParams);
       case PREMIERE_METHODS.EXPORT_SEQUENCE:
         return await this.handleExportSequence(params as PremiereExportSequenceParams);
       case PREMIERE_METHODS.CAPTURE_FRAME:
@@ -701,6 +761,28 @@ export class PremiereUxpHostAdapter implements HostAdapter {
     }
   }
 
+  /**
+   * Executes a list of pre-built `UxpAction`s inside a strictly synchronous
+   * `project.lockedAccess` + `project.executeTransaction` block.
+   */
+  private async commitActions(
+    project: UxpProject,
+    label: string,
+    actions: UxpAction[],
+  ): Promise<void> {
+    if (actions.length === 0) {
+      return;
+    }
+    const undoLabel = `${this.defaultUndoPrefix}: ${label}`;
+    await project.lockedAccess(() => {
+      project.executeTransaction((compoundAction) => {
+        for (const action of actions) {
+          compoundAction.addAction(action);
+        }
+      }, undoLabel);
+    });
+  }
+
   private async requireProject(): Promise<UxpProject> {
     const project = await this.api.Project.getActiveProject();
     if (!project) {
@@ -723,24 +805,6 @@ export class PremiereUxpHostAdapter implements HostAdapter {
       throw new PulseError("ERR_HOST_EXECUTION", "No active Premiere Pro sequence");
     }
     return active;
-  }
-
-  private async runInTransaction<T>(
-    project: UxpProject,
-    label: string,
-    activeTx: UxpCompoundAction | null,
-    fn: (compoundAction: UxpCompoundAction) => Promise<T>,
-  ): Promise<T> {
-    if (activeTx !== null) {
-      return await fn(activeTx);
-    }
-    let result!: T;
-    await project.lockedAccess(async () => {
-      await project.executeTransaction(async (compoundAction) => {
-        result = await fn(compoundAction);
-      }, `${this.defaultUndoPrefix}: ${label}`);
-    });
-    return result;
   }
 
   private async readUndoStackIndex(project: UxpProject | null | undefined): Promise<number | null> {
@@ -895,6 +959,16 @@ export class PremiereUxpHostAdapter implements HostAdapter {
       return String((await param.getDisplayName()) ?? "");
     }
     return String(param.displayName ?? "");
+  }
+
+  private async readParamMatchName(param: UxpComponentParam): Promise<string | undefined> {
+    if (param.getMatchName) {
+      const m = await param.getMatchName();
+      return typeof m === "string" && m.length > 0 ? m : undefined;
+    }
+    return typeof param.matchName === "string" && param.matchName.length > 0
+      ? param.matchName
+      : undefined;
   }
 
   private async summarizeSequence(seq: UxpSequence): Promise<Record<string, unknown>> {
@@ -1151,10 +1225,14 @@ export class PremiereUxpHostAdapter implements HostAdapter {
     return null;
   }
 
-  private async resolveOrCreateBin(
+  /**
+   * Resolves or creates a nested bin path, committing each created bin synchronously
+   * so the child bin handle is available under deferred-commit UXP semantics.
+   */
+  private async ensureBinPath(
+    project: UxpProject,
     root: UxpProjectItem,
     binPath: string,
-    compoundAction: UxpCompoundAction | null,
   ): Promise<UxpProjectItem> {
     const parts = binPath
       .replace(/\\/g, "/")
@@ -1167,8 +1245,9 @@ export class PremiereUxpHostAdapter implements HostAdapter {
         current = existing;
         continue;
       }
-      if (compoundAction && current.createBinAction) {
-        compoundAction.addAction(current.createBinAction(segment, false));
+      if (current.createBinAction) {
+        const action = current.createBinAction(segment, false);
+        await this.commitActions(project, `create_bin (${segment})`, [action]);
         const created = await this.findChildBinByName(current, segment);
         if (!created) {
           throw new PulseError("ERR_HOST_EXECUTION", `Failed to create bin: ${segment}`);
@@ -1202,10 +1281,16 @@ export class PremiereUxpHostAdapter implements HostAdapter {
     const clips = await this.getTrackClips(track);
 
     if (target.startTicks !== undefined) {
+      const rawTimebase = seq.getTimebase ? await seq.getTimebase() : DEFAULT_TIMEBASE_TICKS;
+      const frameTicks = parseTimebaseTicks(rawTimebase);
       for (let i = 0; i < clips.length; i += 1) {
         const clip = clips[i]!;
         const start = clip.getStartTime ? await clip.getStartTime() : undefined;
-        if (readTickTimeTicks(start) === target.startTicks) {
+        const startTicks = readTickTimeTicks(start);
+        if (
+          startTicks === target.startTicks ||
+          ticksWithinFrameTolerance(startTicks, target.startTicks, target.startTicks, frameTicks)
+        ) {
           return {
             track,
             clip,
@@ -1547,7 +1632,6 @@ export class PremiereUxpHostAdapter implements HostAdapter {
 
   private async handleCheckpointSequence(
     params: PremiereCheckpointSequenceParams,
-    activeTx: UxpCompoundAction | null,
   ): Promise<Record<string, unknown>> {
     const project = await this.requireProject();
 
@@ -1597,204 +1681,218 @@ export class PremiereUxpHostAdapter implements HostAdapter {
     const backupBinName = params.backupBinName ?? "_Pulse_Backups";
     const maxBackups = params.maxBackups ?? 10;
     const label = params.label ?? "snapshot";
-    const checkpointName = `${CHECKPOINT_PREFIX} ${origName} - ${label} - ${formatUtcStamp()}`;
+    const targetCheckpointName = `${CHECKPOINT_PREFIX} ${origName} - ${label} - ${formatUtcStamp()}`;
 
     const beforeIds = new Set((await project.getSequences()).map((s) => s.guid));
 
-    const created = await this.runInTransaction(
-      project,
-      `checkpoint_sequence (${label})`,
-      activeTx,
-      async (compoundAction) => {
-        compoundAction.addAction(origSeq.createCloneAction!());
+    // Step 1: Commit sequence clone synchronously so deferred-commit hosts materialize the clone
+    await this.commitActions(project, `checkpoint_sequence (${label})`, [
+      origSeq.createCloneAction(),
+    ]);
 
-        const afterSeqs = await project.getSequences();
-        const cloned = afterSeqs.find((s) => !beforeIds.has(s.guid));
-        if (!cloned) {
-          throw new PulseError(
-            "ERR_HOST_EXECUTION",
-            "Failed to locate cloned sequence after Sequence.createCloneAction()",
+    const afterSeqs = await project.getSequences();
+    const cloned = afterSeqs.find((s) => !beforeIds.has(s.guid));
+    if (!cloned) {
+      throw new PulseError(
+        "ERR_HOST_EXECUTION",
+        "Failed to locate cloned sequence after Sequence.createCloneAction()",
+      );
+    }
+
+    const actualVideoTracks = (await this.getSequenceTracks(cloned, "video")).length;
+    const actualAudioTracks = (await this.getSequenceTracks(cloned, "audio")).length;
+    const actualClips = await this.countSequenceClips(cloned);
+
+    if (
+      actualVideoTracks !== expectedVideoTracks ||
+      actualAudioTracks !== expectedAudioTracks ||
+      actualClips !== expectedClips
+    ) {
+      throw new PulseError(
+        "ERR_HOST_EXECUTION",
+        "Checkpoint verification failed: cloned sequence track/clip counts do not match source",
+      );
+    }
+
+    const rootItem = await project.getRootItem();
+    const backupBin = rootItem ? await this.ensureBinPath(project, rootItem, backupBinName) : null;
+
+    // Step 2: Prepare rename, move-to-backup-bin, and item-pruning actions
+    const postCloneActions: UxpAction[] = [];
+    let checkpointName = cloned.getName ? await cloned.getName() : cloned.name;
+    if (cloned.createRenameAction) {
+      postCloneActions.push(cloned.createRenameAction(targetCheckpointName));
+      checkpointName = targetCheckpointName;
+    }
+
+    const sequencesToDeleteAfterCommit: UxpSequence[] = [];
+    let prunedCount = 0;
+
+    if (rootItem && backupBin) {
+      const clonedItem = cloned.getProjectItem ? await cloned.getProjectItem() : null;
+      if (clonedItem && rootItem.createMoveItemAction) {
+        postCloneActions.push(rootItem.createMoveItemAction(clonedItem, backupBin));
+      }
+
+      const existingBinChildren = backupBin.getItems ? await backupBin.getItems() : [];
+      const clonedNodeId = clonedItem ? await this.readProjectItemNodeId(clonedItem) : "";
+
+      const cpEntries: Array<{
+        item: UxpProjectItem;
+        name: string;
+        stamp: string;
+        order: number;
+        isCurrent: boolean;
+      }> = [];
+
+      for (let i = 0; i < existingBinChildren.length; i += 1) {
+        const child = existingBinChildren[i]!;
+        if (mapProjectItemType(child) === "bin") {
+          continue;
+        }
+        const childName = await this.readProjectItemName(child);
+        if (!childName.startsWith(CHECKPOINT_PREFIX)) {
+          continue;
+        }
+        const childNodeId = await this.readProjectItemNodeId(child);
+        const match = UTC_STAMP_RE.exec(childName);
+        cpEntries.push({
+          item: child,
+          name: childName,
+          stamp: match?.[0] ?? "",
+          order: i,
+          isCurrent: clonedNodeId.length > 0 && childNodeId === clonedNodeId,
+        });
+      }
+
+      // Account for the newly moved checkpoint item that will land in backupBin upon commit
+      const alreadyListed = cpEntries.some((e) => e.isCurrent);
+      if (clonedItem && !alreadyListed && checkpointName.startsWith(CHECKPOINT_PREFIX)) {
+        const match = UTC_STAMP_RE.exec(checkpointName);
+        cpEntries.push({
+          item: clonedItem,
+          name: checkpointName,
+          stamp: match?.[0] ?? "",
+          order: cpEntries.length,
+          isCurrent: true,
+        });
+      }
+
+      if (cpEntries.length > maxBackups) {
+        cpEntries.sort((a, b) => {
+          if (a.isCurrent !== b.isCurrent) {
+            return a.isCurrent ? 1 : -1;
+          }
+          if (a.stamp.length > 0 && b.stamp.length > 0 && a.stamp !== b.stamp) {
+            return a.stamp < b.stamp ? -1 : 1;
+          }
+          return a.order - b.order;
+        });
+
+        const toPrune = cpEntries.slice(0, cpEntries.length - maxBackups);
+        const allSeqs = await project.getSequences();
+        for (const entry of toPrune) {
+          if (entry.isCurrent) {
+            continue;
+          }
+          const matchingSeq = allSeqs.find(
+            (s) => s.guid !== origId && s.guid !== cloned.guid && s.name === entry.name,
           );
-        }
-
-        if (cloned.createRenameAction) {
-          compoundAction.addAction(cloned.createRenameAction(checkpointName));
-        }
-
-        const actualVideoTracks = (await this.getSequenceTracks(cloned, "video")).length;
-        const actualAudioTracks = (await this.getSequenceTracks(cloned, "audio")).length;
-        const actualClips = await this.countSequenceClips(cloned);
-
-        if (
-          actualVideoTracks !== expectedVideoTracks ||
-          actualAudioTracks !== expectedAudioTracks ||
-          actualClips !== expectedClips
-        ) {
-          throw new PulseError(
-            "ERR_HOST_EXECUTION",
-            "Checkpoint verification failed: cloned sequence track/clip counts do not match source",
-          );
-        }
-
-        let prunedCount = 0;
-        const rootItem = await project.getRootItem();
-        if (rootItem) {
-          const backupBin = await this.resolveOrCreateBin(rootItem, backupBinName, compoundAction);
-          const clonedItem = cloned.getProjectItem ? await cloned.getProjectItem() : null;
-          if (clonedItem && rootItem.createMoveItemAction) {
-            compoundAction.addAction(rootItem.createMoveItemAction(clonedItem, backupBin));
+          if (matchingSeq) {
+            sequencesToDeleteAfterCommit.push(matchingSeq);
           }
-
-          // Prune oldest checkpoint entries beyond maxBackups
-          const binChildren = backupBin.getItems ? await backupBin.getItems() : [];
-          const clonedNodeId = clonedItem ? await this.readProjectItemNodeId(clonedItem) : "";
-          const cpEntries: Array<{
-            item: UxpProjectItem;
-            name: string;
-            stamp: string;
-            order: number;
-            isCurrent: boolean;
-          }> = [];
-
-          for (let i = 0; i < binChildren.length; i += 1) {
-            const child = binChildren[i]!;
-            if (mapProjectItemType(child) === "bin") {
-              continue;
-            }
-            const childName = await this.readProjectItemName(child);
-            if (!childName.startsWith(CHECKPOINT_PREFIX)) {
-              continue;
-            }
-            const childNodeId = await this.readProjectItemNodeId(child);
-            const match = UTC_STAMP_RE.exec(childName);
-            cpEntries.push({
-              item: child,
-              name: childName,
-              stamp: match?.[0] ?? "",
-              order: i,
-              isCurrent: clonedNodeId.length > 0 && childNodeId === clonedNodeId,
-            });
-          }
-
-          if (cpEntries.length > maxBackups) {
-            cpEntries.sort((a, b) => {
-              if (a.isCurrent !== b.isCurrent) {
-                return a.isCurrent ? 1 : -1;
-              }
-              if (a.stamp.length > 0 && b.stamp.length > 0 && a.stamp !== b.stamp) {
-                return a.stamp < b.stamp ? -1 : 1;
-              }
-              return a.order - b.order;
-            });
-
-            const toPrune = cpEntries.slice(0, cpEntries.length - maxBackups);
-            const allSeqs = await project.getSequences();
-            for (const entry of toPrune) {
-              if (entry.isCurrent) {
-                continue;
-              }
-              const matchingSeq = allSeqs.find(
-                (s) => s.guid !== origId && s.guid !== cloned.guid && s.name === entry.name,
-              );
-              if (matchingSeq && project.deleteSequence) {
-                await project.deleteSequence(matchingSeq);
-              }
-              if (backupBin.createRemoveItemAction) {
-                compoundAction.addAction(backupBin.createRemoveItemAction(entry.item));
-                prunedCount += 1;
-              } else if (matchingSeq) {
-                prunedCount += 1;
-              }
-            }
+          if (backupBin.createRemoveItemAction) {
+            postCloneActions.push(backupBin.createRemoveItemAction(entry.item));
+            prunedCount += 1;
+          } else if (matchingSeq && project.deleteSequence) {
+            prunedCount += 1;
           }
         }
+      }
+    }
 
-        if (project.setActiveSequence) {
-          await project.setActiveSequence(origSeq);
-        }
+    if (postCloneActions.length > 0) {
+      await this.commitActions(
+        project,
+        `checkpoint_sequence organize (${label})`,
+        postCloneActions,
+      );
+    }
 
-        return {
-          checkpointSequenceId: cloned.guid,
-          actualVideoTracks,
-          actualAudioTracks,
-          actualClips,
-          prunedCount,
-        };
-      },
-    );
+    // Step 3: Deferred imperative sequence cleanup ONLY AFTER transaction commit
+    if (project.deleteSequence) {
+      for (const oldSeq of sequencesToDeleteAfterCommit) {
+        await project.deleteSequence(oldSeq);
+      }
+    }
+
+    if (project.setActiveSequence) {
+      await project.setActiveSequence(origSeq);
+    }
+
+    const finalCheckpointName = cloned.getName ? await cloned.getName() : cloned.name;
 
     return {
       action: "create",
       sourceSequenceId: origId,
-      checkpointSequenceId: created.checkpointSequenceId,
-      checkpointName,
-      videoTrackCount: created.actualVideoTracks,
-      audioTrackCount: created.actualAudioTracks,
-      clipCount: created.actualClips,
+      checkpointSequenceId: cloned.guid,
+      checkpointName: finalCheckpointName || checkpointName,
+      videoTrackCount: actualVideoTracks,
+      audioTrackCount: actualAudioTracks,
+      clipCount: actualClips,
       undoStackIndex: await this.readUndoStackIndex(project),
       backupBinPath: `/${backupBinName}`,
-      prunedCount: created.prunedCount,
+      prunedCount,
     };
   }
 
   private async handleImportMedia(
     params: PremiereImportMediaParams,
-    activeTx: UxpCompoundAction | null,
   ): Promise<Record<string, unknown>> {
     const project = await this.requireProject();
     const rootItem = await project.getRootItem();
     const warnings: string[] = [];
 
-    const runImport = async (
-      compoundAction: UxpCompoundAction | null,
-    ): Promise<UxpProjectItem[]> => {
-      const targetBin = params.targetBinPath
-        ? await this.resolveOrCreateBin(rootItem, params.targetBinPath, compoundAction)
-        : rootItem;
+    const targetBin = params.targetBinPath
+      ? await this.ensureBinPath(project, rootItem, params.targetBinPath)
+      : rootItem;
 
-      const reused: UxpProjectItem[] = [];
-      const toImport: string[] = [];
+    const reused: UxpProjectItem[] = [];
+    const toImport: string[] = [];
 
-      for (const filePath of params.files) {
-        const existing = await this.findProjectItemByMediaPath(rootItem, filePath);
-        if (existing) {
-          reused.push(existing);
-          warnings.push(`Reused already-imported media: ${filePath}`);
-        } else {
-          toImport.push(filePath);
-        }
+    for (const filePath of params.files) {
+      const existing = await this.findProjectItemByMediaPath(rootItem, filePath);
+      if (existing) {
+        reused.push(existing);
+        warnings.push(`Reused already-imported media: ${filePath}`);
+      } else {
+        toImport.push(filePath);
       }
+    }
 
-      if (toImport.length > 0) {
-        const ok = await project.importFiles(toImport, true, targetBin, false);
-        if (!ok) {
-          throw new PulseError("ERR_HOST_EXECUTION", "project.importFiles() returned false");
-        }
+    if (toImport.length > 0) {
+      let importResult: boolean | Promise<boolean> = false;
+      await project.lockedAccess(() => {
+        importResult = project.importFiles(toImport, true, targetBin, false);
+      });
+      const ok = await importResult;
+      if (!ok) {
+        throw new PulseError("ERR_HOST_EXECUTION", "project.importFiles() returned false");
       }
+    }
 
-      const resolved: UxpProjectItem[] = [...reused];
-      for (const filePath of toImport) {
-        const found = await this.findProjectItemByMediaPath(rootItem, filePath);
-        if (found) {
-          resolved.push(found);
-        } else {
-          warnings.push(`Imported file could not be read back immediately: ${filePath}`);
-        }
+    const resolved: UxpProjectItem[] = [...reused];
+    for (const filePath of toImport) {
+      const found = await this.findProjectItemByMediaPath(rootItem, filePath);
+      if (found) {
+        resolved.push(found);
+      } else {
+        warnings.push(`Imported file could not be read back immediately: ${filePath}`);
       }
-      return resolved;
-    };
-
-    let importedItems: UxpProjectItem[];
-    if (activeTx !== null) {
-      importedItems = await runImport(activeTx);
-    } else if (params.targetBinPath) {
-      importedItems = await this.runInTransaction(project, "import_media", null, runImport);
-    } else {
-      importedItems = await project.lockedAccess(() => runImport(null));
     }
 
     const summaries: Array<Record<string, unknown>> = [];
-    for (const item of importedItems) {
+    for (const item of resolved) {
       summaries.push(await this.summarizeProjectItem(item, params.targetBinPath ?? "/"));
     }
 
@@ -1807,92 +1905,102 @@ export class PremiereUxpHostAdapter implements HostAdapter {
 
   private async handleCreateSequence(
     params: PremiereCreateSequenceParams,
-    activeTx: UxpCompoundAction | null,
   ): Promise<Record<string, unknown>> {
     const project = await this.requireProject();
+    let createdSeq: UxpSequence;
 
-    const createdSeq = await this.runInTransaction(
-      project,
-      `create_sequence (${params.mode})`,
-      activeTx,
-      async (compoundAction) => {
-        if (params.mode === "preset") {
-          if (!project.createSequenceFromPreset) {
-            throw new PulseError(
-              "ERR_UNSUPPORTED",
-              "Project.createSequenceFromPreset() is unavailable on this Premiere Pro UXP build. Switch to CEP 12 (pulse setup --runtime cep).",
-            );
-          }
-          const created = await project.createSequenceFromPreset(params.name, params.presetPath!);
-          if (!created) {
-            throw new PulseError("ERR_HOST_EXECUTION", "createSequenceFromPreset returned null");
-          }
-          return created;
+    if (params.mode === "preset") {
+      if (!project.createSequenceFromPreset) {
+        throw new PulseError(
+          "ERR_UNSUPPORTED",
+          "Project.createSequenceFromPreset() is unavailable on this Premiere Pro UXP build. Switch to CEP 12 (pulse setup --runtime cep).",
+        );
+      }
+      let createdPromise: UxpSequence | null | Promise<UxpSequence | null> = null;
+      await project.lockedAccess(() => {
+        createdPromise = project.createSequenceFromPreset!(params.name, params.presetPath!);
+      });
+      const created = await createdPromise;
+      if (!created) {
+        throw new PulseError("ERR_HOST_EXECUTION", "createSequenceFromPreset returned null");
+      }
+      createdSeq = created;
+    } else if (params.mode === "from_clips") {
+      if (!project.createSequenceFromMedia) {
+        throw new PulseError(
+          "ERR_UNSUPPORTED",
+          "Project.createSequenceFromMedia() is unavailable on this Premiere Pro UXP build. Switch to CEP 12 (pulse setup --runtime cep).",
+        );
+      }
+      const root = await project.getRootItem();
+      const items: UxpProjectItem[] = [];
+      for (const nodeId of params.clipNodeIds ?? []) {
+        const item = await this.findProjectItemByNodeId(root, nodeId);
+        if (!item) {
+          throw new PulseError("ERR_HOST_EXECUTION", `ProjectItem not found: ${nodeId}`);
         }
+        items.push(item);
+      }
+      let createdPromise: UxpSequence | null | Promise<UxpSequence | null> = null;
+      await project.lockedAccess(() => {
+        createdPromise = project.createSequenceFromMedia!(params.name, items, root);
+      });
+      const created = await createdPromise;
+      if (!created) {
+        throw new PulseError("ERR_HOST_EXECUTION", "createSequenceFromMedia returned null");
+      }
+      createdSeq = created;
+    } else {
+      // mode === "clone"
+      const source = await this.resolveSequence(project, params.sourceSequenceId);
+      if (!source.createCloneAction) {
+        throw new PulseError(
+          "ERR_UNSUPPORTED",
+          "Sequence.createCloneAction() is unavailable on this Premiere Pro UXP build. Switch to CEP 12 (pulse setup --runtime cep).",
+        );
+      }
+      const beforeIds = new Set((await project.getSequences()).map((s) => s.guid));
+      await this.commitActions(project, "create_sequence (clone)", [source.createCloneAction()]);
 
-        if (params.mode === "from_clips") {
-          if (!project.createSequenceFromMedia) {
-            throw new PulseError(
-              "ERR_UNSUPPORTED",
-              "Project.createSequenceFromMedia() is unavailable on this Premiere Pro UXP build. Switch to CEP 12 (pulse setup --runtime cep).",
-            );
-          }
-          const root = await project.getRootItem();
-          const items: UxpProjectItem[] = [];
-          for (const nodeId of params.clipNodeIds ?? []) {
-            const item = await this.findProjectItemByNodeId(root, nodeId);
-            if (!item) {
-              throw new PulseError("ERR_HOST_EXECUTION", `ProjectItem not found: ${nodeId}`);
-            }
-            items.push(item);
-          }
-          const created = await project.createSequenceFromMedia(params.name, items, root);
-          if (!created) {
-            throw new PulseError("ERR_HOST_EXECUTION", "createSequenceFromMedia returned null");
-          }
-          return created;
-        }
+      const cloned = (await project.getSequences()).find((s) => !beforeIds.has(s.guid));
+      if (!cloned) {
+        throw new PulseError("ERR_HOST_EXECUTION", "Failed to locate cloned sequence");
+      }
 
-        // mode === "clone"
-        const source = await this.resolveSequence(project, params.sourceSequenceId);
-        if (!source.createCloneAction) {
-          throw new PulseError(
-            "ERR_UNSUPPORTED",
-            "Sequence.createCloneAction() is unavailable on this Premiere Pro UXP build. Switch to CEP 12 (pulse setup --runtime cep).",
-          );
-        }
-        const beforeIds = new Set((await project.getSequences()).map((s) => s.guid));
-        compoundAction.addAction(source.createCloneAction());
-        const cloned = (await project.getSequences()).find((s) => !beforeIds.has(s.guid));
-        if (!cloned) {
-          throw new PulseError("ERR_HOST_EXECUTION", "Failed to locate cloned sequence");
-        }
-        if (cloned.createRenameAction) {
-          compoundAction.addAction(cloned.createRenameAction(params.name));
-        }
+      const postActions: UxpAction[] = [];
+      if (cloned.createRenameAction) {
+        postActions.push(cloned.createRenameAction(params.name));
+      }
 
-        if (params.clearContents === true) {
+      if (params.clearContents === true) {
+        const allClips: UxpTrackItem[] = [];
+        for (const track of await this.getSequenceTracks(cloned, "video")) {
+          allClips.push(...(await this.getTrackClips(track)));
+        }
+        for (const track of await this.getSequenceTracks(cloned, "audio")) {
+          allClips.push(...(await this.getTrackClips(track)));
+        }
+        if (allClips.length > 0) {
           const editor = await this.requireSequenceEditor(cloned);
-          if (editor.createRemoveItemsAction) {
-            const allClips: UxpTrackItem[] = [];
-            for (const track of await this.getSequenceTracks(cloned, "video")) {
-              allClips.push(...(await this.getTrackClips(track)));
-            }
-            for (const track of await this.getSequenceTracks(cloned, "audio")) {
-              allClips.push(...(await this.getTrackClips(track)));
-            }
-            if (allClips.length > 0) {
-              compoundAction.addAction(editor.createRemoveItemsAction(allClips, false, false));
-            }
+          if (!editor.createRemoveItemsAction) {
+            throw new PulseError(
+              "ERR_UNSUPPORTED",
+              "SequenceEditor.createRemoveItemsAction() is unavailable on this Premiere Pro 25.6 UXP build, so cloned sequence contents cannot be cleared. Switch to CEP 12 (pulse setup --runtime cep).",
+            );
           }
+          postActions.push(editor.createRemoveItemsAction(allClips, false, false));
         }
+      }
 
-        if (project.setActiveSequence) {
-          await project.setActiveSequence(cloned);
-        }
-        return cloned;
-      },
-    );
+      if (postActions.length > 0) {
+        await this.commitActions(project, "create_sequence (clone setup)", postActions);
+      }
+
+      if (project.setActiveSequence) {
+        await project.setActiveSequence(cloned);
+      }
+      createdSeq = cloned;
+    }
 
     return {
       sequence: await this.summarizeSequence(createdSeq),
@@ -1900,11 +2008,10 @@ export class PremiereUxpHostAdapter implements HostAdapter {
     };
   }
 
-  private async handleManageTracks(
+  private async prepareManageTracks(
+    project: UxpProject,
     params: PremiereManageTracksParams,
-    activeTx: UxpCompoundAction | null,
-  ): Promise<Record<string, unknown>> {
-    const project = await this.requireProject();
+  ): Promise<PreparedBatchOperation> {
     const seq = await this.resolveSequence(project, params.sequenceId);
     const prevTracks = await this.getSequenceTracks(seq, params.mediaType);
     const prevCount = prevTracks.length;
@@ -1918,33 +2025,30 @@ export class PremiereUxpHostAdapter implements HostAdapter {
           "SequenceEditor.createAddTracksAction() is unavailable on this Premiere Pro UXP build. Switch to CEP 12 (pulse setup --runtime cep).",
         );
       }
-
-      await this.runInTransaction(
-        project,
-        "manage_tracks (add)",
-        activeTx,
-        async (compoundAction) => {
-          compoundAction.addAction(
-            editor.createAddTracksAction!(params.mediaType, count, params.trackIndex),
-          );
-        },
-      );
-
-      const currentCount = (await this.getSequenceTracks(seq, params.mediaType)).length;
-      if (currentCount <= prevCount) {
-        throw new PulseError(
-          "ERR_HOST_EXECUTION",
-          `Track count did not increase after add (${prevCount} -> ${currentCount})`,
-        );
-      }
-
-      return {
+      const action = editor.createAddTracksAction(params.mediaType, count, params.trackIndex);
+      const plannedResult = {
         sequenceId: seq.guid,
-        action: "add",
+        action: "add" as const,
         mediaType: params.mediaType,
         previousTrackCount: prevCount,
-        currentTrackCount: currentCount,
+        currentTrackCount: prevCount + count,
         usedQeFallback: false,
+      };
+      return {
+        enqueue: (compoundAction) => {
+          compoundAction.addAction(action);
+        },
+        plannedResult,
+        finalizeAfterCommit: async () => {
+          const currentCount = (await this.getSequenceTracks(seq, params.mediaType)).length;
+          if (currentCount <= prevCount) {
+            throw new PulseError(
+              "ERR_HOST_EXECUTION",
+              `Track count did not increase after add (${prevCount} -> ${currentCount})`,
+            );
+          }
+          return { ...plannedResult, currentTrackCount: currentCount };
+        },
       };
     }
 
@@ -1965,80 +2069,109 @@ export class PremiereUxpHostAdapter implements HostAdapter {
           "SequenceEditor.createRemoveTracksAction() is unavailable on this Premiere Pro UXP build. Switch to CEP 12 (pulse setup --runtime cep).",
         );
       }
-
-      await this.runInTransaction(
-        project,
-        "manage_tracks (delete)",
-        activeTx,
-        async (compoundAction) => {
-          compoundAction.addAction(editor.createRemoveTracksAction!(params.mediaType, trackIndex));
-        },
-      );
-
-      const currentCount = (await this.getSequenceTracks(seq, params.mediaType)).length;
-      if (currentCount >= prevCount) {
-        throw new PulseError("ERR_HOST_EXECUTION", "Track count did not decrease after delete");
-      }
-
-      return {
+      const action = editor.createRemoveTracksAction(params.mediaType, trackIndex);
+      const plannedResult = {
         sequenceId: seq.guid,
-        action: "delete",
+        action: "delete" as const,
         mediaType: params.mediaType,
         previousTrackCount: prevCount,
-        currentTrackCount: currentCount,
+        currentTrackCount: Math.max(0, prevCount - 1),
         trackIndex,
         usedQeFallback: false,
+      };
+      return {
+        enqueue: (compoundAction) => {
+          compoundAction.addAction(action);
+        },
+        plannedResult,
+        finalizeAfterCommit: async () => {
+          const currentCount = (await this.getSequenceTracks(seq, params.mediaType)).length;
+          if (currentCount >= prevCount) {
+            throw new PulseError("ERR_HOST_EXECUTION", "Track count did not decrease after delete");
+          }
+          return { ...plannedResult, currentTrackCount: currentCount };
+        },
       };
     }
 
     // action === "set_state"
     const trackIndex = params.trackIndex!;
     const targetTrack = await this.getTrackAt(seq, params.mediaType, trackIndex);
+    const actions: UxpAction[] = [];
 
-    await this.runInTransaction(
-      project,
-      "manage_tracks (set_state)",
-      activeTx,
-      async (compoundAction) => {
-        if (params.muted !== undefined) {
-          if (!targetTrack.createSetMutedAction) {
-            throw new PulseError(
-              "ERR_UNSUPPORTED",
-              "Track.createSetMutedAction() is unavailable on this Premiere Pro UXP build. Switch to CEP 12 (pulse setup --runtime cep).",
-            );
-          }
-          compoundAction.addAction(targetTrack.createSetMutedAction(params.muted));
-        }
-        if (params.locked !== undefined) {
-          if (!targetTrack.createSetLockedAction) {
-            throw new PulseError(
-              "ERR_UNSUPPORTED",
-              "Track.createSetLockedAction() is unavailable on this Premiere Pro UXP build. Switch to CEP 12 (pulse setup --runtime cep).",
-            );
-          }
-          compoundAction.addAction(targetTrack.createSetLockedAction(params.locked));
-        }
-      },
-    );
+    if (params.muted !== undefined) {
+      if (!targetTrack.createSetMutedAction) {
+        throw new PulseError(
+          "ERR_UNSUPPORTED",
+          "Track.createSetMutedAction() is unavailable on this Premiere Pro UXP build. Switch to CEP 12 (pulse setup --runtime cep).",
+        );
+      }
+      actions.push(targetTrack.createSetMutedAction(params.muted));
+    }
+    if (params.locked !== undefined) {
+      if (!targetTrack.createSetLockedAction) {
+        throw new PulseError(
+          "ERR_UNSUPPORTED",
+          "Track.createSetLockedAction() is unavailable on this Premiere Pro UXP build. Switch to CEP 12 (pulse setup --runtime cep).",
+        );
+      }
+      actions.push(targetTrack.createSetLockedAction(params.locked));
+    }
 
-    const updatedTrack = await this.getTrackAt(seq, params.mediaType, trackIndex);
-    return {
+    const plannedMuted =
+      params.muted ?? (targetTrack.isMuted ? Boolean(await targetTrack.isMuted()) : false);
+    const plannedLocked =
+      params.locked ?? (targetTrack.isLocked ? Boolean(await targetTrack.isLocked()) : false);
+    const plannedResult = {
       sequenceId: seq.guid,
-      action: "set_state",
+      action: "set_state" as const,
       mediaType: params.mediaType,
       previousTrackCount: prevCount,
-      currentTrackCount: (await this.getSequenceTracks(seq, params.mediaType)).length,
+      currentTrackCount: prevCount,
       trackIndex,
-      muted: updatedTrack.isMuted ? Boolean(await updatedTrack.isMuted()) : params.muted,
-      locked: updatedTrack.isLocked ? Boolean(await updatedTrack.isLocked()) : params.locked,
+      muted: plannedMuted,
+      locked: plannedLocked,
+    };
+
+    return {
+      enqueue: (compoundAction) => {
+        for (const action of actions) {
+          compoundAction.addAction(action);
+        }
+      },
+      plannedResult,
+      finalizeAfterCommit: async () => {
+        const updatedTrack = await this.getTrackAt(seq, params.mediaType, trackIndex);
+        return {
+          ...plannedResult,
+          currentTrackCount: (await this.getSequenceTracks(seq, params.mediaType)).length,
+          muted: updatedTrack.isMuted ? Boolean(await updatedTrack.isMuted()) : params.muted,
+          locked: updatedTrack.isLocked ? Boolean(await updatedTrack.isLocked()) : params.locked,
+        };
+      },
     };
   }
 
-  private async handlePlaceClips(
-    params: PremierePlaceClipsParams,
-    activeTx: UxpCompoundAction | null,
+  private async handleManageTracks(
+    params: PremiereManageTracksParams,
   ): Promise<Record<string, unknown>> {
     const project = await this.requireProject();
+    const op = await this.prepareManageTracks(project, params);
+    const actions: UxpAction[] = [];
+    op.enqueue({
+      addAction: (a) => actions.push(a),
+    });
+    await this.commitActions(project, `manage_tracks (${params.action})`, actions);
+    return (op.finalizeAfterCommit ? await op.finalizeAfterCommit() : op.plannedResult) as Record<
+      string,
+      unknown
+    >;
+  }
+
+  private async preparePlaceClips(
+    project: UxpProject,
+    params: PremierePlaceClipsParams,
+  ): Promise<PreparedBatchOperation> {
     const seq = await this.resolveSequence(project, params.sequenceId);
     const rootItem = await project.getRootItem();
     const editor = await this.requireSequenceEditor(seq);
@@ -2056,145 +2189,249 @@ export class PremiereUxpHostAdapter implements HostAdapter {
       );
     }
 
-    const placed: Array<Record<string, unknown>> = [];
-    const warnings: string[] = [];
+    const audioTracks = await this.getSequenceTracks(seq, "audio");
+    const beforeAudioCounts = await Promise.all(
+      audioTracks.map(async (t) => (await this.getTrackClips(t)).length),
+    );
 
-    await this.runInTransaction(project, "place_clips", activeTx, async (compoundAction) => {
-      for (let i = 0; i < params.items.length; i += 1) {
-        const entry = params.items[i]!;
-        const projectItem = await this.findProjectItemByNodeId(rootItem, entry.projectItemNodeId);
-        if (!projectItem) {
-          throw new PulseError(
-            "ERR_HOST_EXECUTION",
-            `ProjectItem not found: ${entry.projectItemNodeId}`,
-          );
-        }
+    interface PreparedPlacement {
+      index: number;
+      entry: PremierePlaceClipsParams["items"][number];
+      track: UxpTrack;
+      timeObj: UxpTickTime;
+      expectedSnappedTicks: string;
+      expectedRawTicks: string;
+      actions: UxpAction[];
+    }
 
-        // Validate target track exists
-        const track = await this.getTrackAt(seq, entry.mediaType, entry.trackIndex);
+    const placements: PreparedPlacement[] = [];
+    const plannedPlaced: Array<Record<string, unknown>> = [];
 
-        if (entry.sourceInSec !== undefined) {
-          const inTick = this.api.TickTime.createWithSeconds(entry.sourceInSec);
-          if (projectItem.createSetInPointAction) {
-            compoundAction.addAction(projectItem.createSetInPointAction(inTick, 4));
-          } else if (projectItem.setInPoint) {
-            await projectItem.setInPoint(inTick);
-          }
-        }
-        if (entry.sourceOutSec !== undefined) {
-          const outTick = this.api.TickTime.createWithSeconds(entry.sourceOutSec);
-          if (projectItem.createSetOutPointAction) {
-            compoundAction.addAction(projectItem.createSetOutPointAction(outTick, 4));
-          } else if (projectItem.setOutPoint) {
-            await projectItem.setOutPoint(outTick);
-          }
-        }
-
-        const timeObj = this.api.TickTime.createWithSeconds(entry.timeSec);
-        const expectedTicks = secondsToTicksString(entry.timeSec, frameTicks);
-
-        const audioTracks = await this.getSequenceTracks(seq, "audio");
-        const beforeAudioCounts =
-          entry.mediaType === "video" && !entry.linkAudio
-            ? await Promise.all(audioTracks.map(async (t) => (await this.getTrackClips(t)).length))
-            : null;
-
-        const videoTrackIdx = entry.mediaType === "video" ? entry.trackIndex : -1;
-        const audioTrackIdx =
-          entry.mediaType === "audio"
-            ? entry.trackIndex
-            : entry.linkAudio && audioTracks.length > 0
-              ? Math.min(entry.trackIndex, audioTracks.length - 1)
-              : -1;
-
-        compoundAction.addAction(
-          placeFn.call(editor, projectItem, timeObj, videoTrackIdx, audioTrackIdx),
+    for (let i = 0; i < params.items.length; i += 1) {
+      const entry = params.items[i]!;
+      const projectItem = await this.findProjectItemByNodeId(rootItem, entry.projectItemNodeId);
+      if (!projectItem) {
+        throw new PulseError(
+          "ERR_HOST_EXECUTION",
+          `ProjectItem not found: ${entry.projectItemNodeId}`,
         );
+      }
 
-        let linkedAudioRemoved = false;
-        if (beforeAudioCounts !== null && editor.createRemoveItemsAction) {
-          for (let a = 0; a < audioTracks.length; a += 1) {
-            const afterClips = await this.getTrackClips(audioTracks[a]!);
-            if (afterClips.length > (beforeAudioCounts[a] ?? 0)) {
+      const track = await this.getTrackAt(seq, entry.mediaType, entry.trackIndex);
+      const itemActions: UxpAction[] = [];
+
+      if (entry.sourceInSec !== undefined) {
+        const inTick = this.api.TickTime.createWithSeconds(entry.sourceInSec);
+        if (projectItem.createSetInPointAction) {
+          itemActions.push(projectItem.createSetInPointAction(inTick, 4));
+        } else if (projectItem.setInPoint) {
+          await projectItem.setInPoint(inTick);
+        }
+      }
+      if (entry.sourceOutSec !== undefined) {
+        const outTick = this.api.TickTime.createWithSeconds(entry.sourceOutSec);
+        if (projectItem.createSetOutPointAction) {
+          itemActions.push(projectItem.createSetOutPointAction(outTick, 4));
+        } else if (projectItem.setOutPoint) {
+          await projectItem.setOutPoint(outTick);
+        }
+      }
+
+      const timeObj = this.api.TickTime.createWithSeconds(entry.timeSec);
+      const expectedSnappedTicks = secondsToTicksString(entry.timeSec, frameTicks);
+      const expectedRawTicks = readTickTimeTicks(timeObj);
+
+      const videoTrackIdx = entry.mediaType === "video" ? entry.trackIndex : -1;
+      const audioTrackIdx =
+        entry.mediaType === "audio"
+          ? entry.trackIndex
+          : entry.linkAudio && audioTracks.length > 0
+            ? Math.min(entry.trackIndex, audioTracks.length - 1)
+            : -1;
+
+      itemActions.push(placeFn.call(editor, projectItem, timeObj, videoTrackIdx, audioTrackIdx));
+
+      placements.push({
+        index: i,
+        entry,
+        track,
+        timeObj,
+        expectedSnappedTicks,
+        expectedRawTicks,
+        actions: itemActions,
+      });
+
+      const plannedDuration =
+        entry.sourceInSec !== undefined && entry.sourceOutSec !== undefined
+          ? entry.sourceOutSec - entry.sourceInSec
+          : 5;
+      const plannedEndSec = entry.timeSec + plannedDuration;
+      const plannedEntry: Record<string, unknown> = {
+        index: i,
+        projectItemNodeId: entry.projectItemNodeId,
+        mediaType: entry.mediaType,
+        trackIndex: entry.trackIndex,
+        startSec: entry.timeSec,
+        endSec: plannedEndSec,
+        startTicks: expectedSnappedTicks,
+        endTicks: secondsToTicksString(plannedEndSec, frameTicks),
+      };
+      if (entry.mediaType === "video" && !entry.linkAudio) {
+        plannedEntry.linkedAudioRemoved = false;
+      }
+      plannedPlaced.push(plannedEntry);
+    }
+
+    const plannedResult = {
+      sequenceId: seq.guid,
+      mode: params.mode,
+      placed: plannedPlaced,
+      warnings: [] as string[],
+    };
+
+    return {
+      enqueue: (compoundAction) => {
+        for (const p of placements) {
+          for (const action of p.actions) {
+            compoundAction.addAction(action);
+          }
+        }
+      },
+      plannedResult,
+      finalizeAfterCommit: async () => {
+        const placed: Array<Record<string, unknown>> = [];
+        const warnings: string[] = [];
+
+        // Clean up any unwanted linked audio created despite audioTrackIdx = -1
+        const linkedAudioToRemove: UxpTrackItem[] = [];
+        const removedPlacementIndices = new Set<number>();
+
+        if (editor.createRemoveItemsAction) {
+          const currentAudioTracks = await this.getSequenceTracks(seq, "audio");
+          for (const p of placements) {
+            if (p.entry.mediaType !== "video" || p.entry.linkAudio) {
+              continue;
+            }
+            for (let a = 0; a < currentAudioTracks.length; a += 1) {
+              const afterClips = await this.getTrackClips(currentAudioTracks[a]!);
+              if (afterClips.length <= (beforeAudioCounts[a] ?? 0)) {
+                continue;
+              }
               for (let c = afterClips.length - 1; c >= 0; c -= 1) {
                 const candidate = afterClips[c]!;
                 const candStart = candidate.getStartTime
                   ? await candidate.getStartTime()
                   : undefined;
-                if (readTickTimeTicks(candStart) === expectedTicks) {
-                  compoundAction.addAction(
-                    editor.createRemoveItemsAction([candidate], false, false),
-                  );
-                  linkedAudioRemoved = true;
+                if (
+                  ticksWithinFrameTolerance(
+                    readTickTimeTicks(candStart),
+                    p.expectedSnappedTicks,
+                    p.expectedRawTicks,
+                    frameTicks,
+                  )
+                ) {
+                  linkedAudioToRemove.push(candidate);
+                  removedPlacementIndices.add(p.index);
                   break;
                 }
               }
             }
           }
-        }
-
-        const trackClips = await this.getTrackClips(track);
-        let matchedClip: UxpTrackItem | null = null;
-        for (let c = trackClips.length - 1; c >= 0; c -= 1) {
-          const cand = trackClips[c]!;
-          const candStart = cand.getStartTime ? await cand.getStartTime() : undefined;
-          if (readTickTimeTicks(candStart) === expectedTicks) {
-            matchedClip = cand;
-            break;
+          if (linkedAudioToRemove.length > 0) {
+            await this.commitActions(project, "place_clips (unlink audio)", [
+              editor.createRemoveItemsAction(linkedAudioToRemove, false, false),
+            ]);
           }
         }
-        if (!matchedClip && trackClips.length > 0) {
-          matchedClip = trackClips[trackClips.length - 1] ?? null;
-          warnings.push(`Clip ${i} matched by last track item fallback`);
-        }
-        if (!matchedClip) {
-          throw new PulseError("ERR_HOST_EXECUTION", "Placed clip could not be verified on track");
+
+        for (const p of placements) {
+          const trackClips = await this.getTrackClips(p.track);
+          let matchedClip: UxpTrackItem | null = null;
+          for (let c = trackClips.length - 1; c >= 0; c -= 1) {
+            const cand = trackClips[c]!;
+            const candStart = cand.getStartTime ? await cand.getStartTime() : undefined;
+            if (
+              ticksWithinFrameTolerance(
+                readTickTimeTicks(candStart),
+                p.expectedSnappedTicks,
+                p.expectedRawTicks,
+                frameTicks,
+              )
+            ) {
+              matchedClip = cand;
+              break;
+            }
+          }
+          if (!matchedClip && trackClips.length > 0) {
+            matchedClip = trackClips[trackClips.length - 1] ?? null;
+            warnings.push(`Clip ${p.index} matched by last track item fallback`);
+          }
+          if (!matchedClip) {
+            throw new PulseError(
+              "ERR_HOST_EXECUTION",
+              "Placed clip could not be verified on track",
+            );
+          }
+
+          const startTime = matchedClip.getStartTime ? await matchedClip.getStartTime() : p.timeObj;
+          const endTime = matchedClip.getEndTime ? await matchedClip.getEndTime() : p.timeObj;
+          const placedEntry: Record<string, unknown> = {
+            index: p.index,
+            projectItemNodeId: p.entry.projectItemNodeId,
+            mediaType: p.entry.mediaType,
+            trackIndex: p.entry.trackIndex,
+            startSec: readTickTimeSeconds(startTime),
+            endSec: readTickTimeSeconds(endTime),
+            startTicks: readTickTimeTicks(startTime),
+            endTicks: readTickTimeTicks(endTime),
+          };
+          if (p.entry.mediaType === "video" && !p.entry.linkAudio) {
+            placedEntry.linkedAudioRemoved = removedPlacementIndices.has(p.index);
+          }
+          placed.push(placedEntry);
         }
 
-        const startTime = matchedClip.getStartTime ? await matchedClip.getStartTime() : timeObj;
-        const endTime = matchedClip.getEndTime ? await matchedClip.getEndTime() : timeObj;
-        const placedEntry: Record<string, unknown> = {
-          index: i,
-          projectItemNodeId: entry.projectItemNodeId,
-          mediaType: entry.mediaType,
-          trackIndex: entry.trackIndex,
-          startSec: readTickTimeSeconds(startTime),
-          endSec: readTickTimeSeconds(endTime),
-          startTicks: readTickTimeTicks(startTime),
-          endTicks: readTickTimeTicks(endTime),
+        return {
+          sequenceId: seq.guid,
+          mode: params.mode,
+          placed,
+          warnings,
         };
-        if (entry.mediaType === "video" && !entry.linkAudio) {
-          placedEntry.linkedAudioRemoved = linkedAudioRemoved;
-        }
-        placed.push(placedEntry);
-      }
-    });
-
-    return {
-      sequenceId: seq.guid,
-      mode: params.mode,
-      placed,
-      warnings,
+      },
     };
   }
 
-  private async handleEditClips(
-    params: PremiereEditClipsParams,
-    activeTx: UxpCompoundAction | null,
+  private async handlePlaceClips(
+    params: PremierePlaceClipsParams,
   ): Promise<Record<string, unknown>> {
     const project = await this.requireProject();
-    const seq = await this.resolveSequence(project, params.sequenceId);
-    const resolved = await this.resolveClipTarget(seq, params.target);
-    const { clip, track } = resolved;
-    const warnings: string[] = [];
+    const op = await this.preparePlaceClips(project, params);
+    const actions: UxpAction[] = [];
+    op.enqueue({
+      addAction: (a) => actions.push(a),
+    });
+    await this.commitActions(project, "place_clips", actions);
+    return (op.finalizeAfterCommit ? await op.finalizeAfterCommit() : op.plannedResult) as Record<
+      string,
+      unknown
+    >;
+  }
 
+  private buildEditClipActionsSync(
+    clip: UxpTrackItem,
+    params: PremiereEditClipsParams,
+    origStart: number,
+    origEnd: number,
+    editor?: {
+      createRemoveItemsAction?: (
+        items: UxpTrackItem[],
+        ripple?: boolean,
+        alignToVideo?: boolean,
+      ) => UxpAction;
+    },
+  ): { actions: UxpAction[]; wantedStart: number; wantedEnd: number } {
     if (params.action === "trim" || params.action === "move") {
-      const origStart = readTickTimeSeconds(
-        clip.getStartTime ? await clip.getStartTime() : undefined,
-      );
-      const origEnd = readTickTimeSeconds(clip.getEndTime ? await clip.getEndTime() : undefined);
       const origDuration = origEnd > origStart ? origEnd - origStart : 0;
-
       const wantedStart = params.startSec ?? origStart;
       const wantedEnd =
         params.endSec !== undefined
@@ -2207,70 +2444,49 @@ export class PremiereUxpHostAdapter implements HostAdapter {
         throw new PulseError("ERR_INVALID_PARAMS", "Clip endSec must be greater than startSec");
       }
 
-      await this.runInTransaction(
-        project,
-        `edit_clips (${params.action})`,
-        activeTx,
-        async (compoundAction) => {
-          if (wantedStart !== origStart || wantedEnd !== origEnd) {
-            if (!clip.createSetStartAction || !clip.createSetEndAction) {
-              throw new PulseError(
-                "ERR_UNSUPPORTED",
-                "TrackItem start/end mutation actions are unavailable on this Premiere Pro UXP build. Switch to CEP 12 (pulse setup --runtime cep).",
-              );
-            }
-            const startTime = this.api.TickTime.createWithSeconds(wantedStart);
-            const endTime = this.api.TickTime.createWithSeconds(wantedEnd);
-            if (wantedStart > origStart) {
-              compoundAction.addAction(clip.createSetEndAction(endTime));
-              compoundAction.addAction(clip.createSetStartAction(startTime));
-            } else {
-              compoundAction.addAction(clip.createSetStartAction(startTime));
-              compoundAction.addAction(clip.createSetEndAction(endTime));
-            }
-          }
+      const actions: UxpAction[] = [];
+      if (wantedStart !== origStart || wantedEnd !== origEnd) {
+        if (!clip.createSetStartAction || !clip.createSetEndAction) {
+          throw new PulseError(
+            "ERR_UNSUPPORTED",
+            "TrackItem start/end mutation actions are unavailable on this Premiere Pro UXP build. Switch to CEP 12 (pulse setup --runtime cep).",
+          );
+        }
+        const startTime = this.api.TickTime.createWithSeconds(wantedStart);
+        const endTime = this.api.TickTime.createWithSeconds(wantedEnd);
+        if (wantedStart > origStart) {
+          actions.push(clip.createSetEndAction(endTime));
+          actions.push(clip.createSetStartAction(startTime));
+        } else {
+          actions.push(clip.createSetStartAction(startTime));
+          actions.push(clip.createSetEndAction(endTime));
+        }
+      }
 
-          if (params.inPointSec !== undefined) {
-            if (!clip.createSetInPointAction) {
-              throw new PulseError(
-                "ERR_UNSUPPORTED",
-                "TrackItem.createSetInPointAction() is unavailable on this Premiere Pro UXP build. Switch to CEP 12 (pulse setup --runtime cep).",
-              );
-            }
-            compoundAction.addAction(
-              clip.createSetInPointAction(this.api.TickTime.createWithSeconds(params.inPointSec)),
-            );
-          }
-          if (params.outPointSec !== undefined) {
-            if (!clip.createSetOutPointAction) {
-              throw new PulseError(
-                "ERR_UNSUPPORTED",
-                "TrackItem.createSetOutPointAction() is unavailable on this Premiere Pro UXP build. Switch to CEP 12 (pulse setup --runtime cep).",
-              );
-            }
-            compoundAction.addAction(
-              clip.createSetOutPointAction(this.api.TickTime.createWithSeconds(params.outPointSec)),
-            );
-          }
-        },
-      );
+      if (params.inPointSec !== undefined) {
+        if (!clip.createSetInPointAction) {
+          throw new PulseError(
+            "ERR_UNSUPPORTED",
+            "TrackItem.createSetInPointAction() is unavailable on this Premiere Pro UXP build. Switch to CEP 12 (pulse setup --runtime cep).",
+          );
+        }
+        actions.push(
+          clip.createSetInPointAction(this.api.TickTime.createWithSeconds(params.inPointSec)),
+        );
+      }
+      if (params.outPointSec !== undefined) {
+        if (!clip.createSetOutPointAction) {
+          throw new PulseError(
+            "ERR_UNSUPPORTED",
+            "TrackItem.createSetOutPointAction() is unavailable on this Premiere Pro UXP build. Switch to CEP 12 (pulse setup --runtime cep).",
+          );
+        }
+        actions.push(
+          clip.createSetOutPointAction(this.api.TickTime.createWithSeconds(params.outPointSec)),
+        );
+      }
 
-      const actualStart = readTickTimeSeconds(
-        clip.getStartTime ? await clip.getStartTime() : undefined,
-      );
-      const actualEnd = readTickTimeSeconds(clip.getEndTime ? await clip.getEndTime() : undefined);
-      const frameTol = 1 / 12 + 0.001;
-      const verified =
-        Math.abs(actualStart - wantedStart) <= frameTol &&
-        Math.abs(actualEnd - wantedEnd) <= frameTol;
-
-      return {
-        sequenceId: seq.guid,
-        action: params.action,
-        verified,
-        clip: await this.summarizeTrackClip(clip, resolved.clipIndex, true),
-        warnings,
-      };
+      return { actions, wantedStart, wantedEnd };
     }
 
     if (params.action === "set_enabled") {
@@ -2280,64 +2496,285 @@ export class PremiereUxpHostAdapter implements HostAdapter {
           "TrackItem.createSetDisabledAction() is unavailable on this Premiere Pro UXP build. Switch to CEP 12 (pulse setup --runtime cep).",
         );
       }
-      const enabled = Boolean(params.enabled);
-      await this.runInTransaction(
-        project,
-        "edit_clips (set_enabled)",
-        activeTx,
-        async (compoundAction) => {
-          compoundAction.addAction(clip.createSetDisabledAction!(!enabled));
-        },
-      );
-      const isDisabled = clip.isDisabled ? Boolean(await clip.isDisabled()) : !enabled;
       return {
-        sequenceId: seq.guid,
-        action: "set_enabled",
-        verified: isDisabled === !enabled,
-        clip: await this.summarizeTrackClip(clip, resolved.clipIndex, true),
-        warnings,
+        actions: [clip.createSetDisabledAction(!params.enabled)],
+        wantedStart: origStart,
+        wantedEnd: origEnd,
       };
     }
 
     // action === "remove"
-    const editor = await this.requireSequenceEditor(seq);
-    if (!editor.createRemoveItemsAction) {
+    if (!editor?.createRemoveItemsAction) {
       throw new PulseError(
         "ERR_UNSUPPORTED",
         "SequenceEditor.createRemoveItemsAction() is unavailable on this Premiere Pro UXP build. Switch to CEP 12 (pulse setup --runtime cep).",
       );
     }
-    const beforeCount = (await this.getTrackClips(track)).length;
-    await this.runInTransaction(
-      project,
-      "edit_clips (remove)",
-      activeTx,
-      async (compoundAction) => {
-        compoundAction.addAction(
-          editor.createRemoveItemsAction!(
-            [clip],
-            Boolean(params.ripple),
-            Boolean(params.alignToVideo),
-          ),
-        );
-      },
-    );
-    const afterCount = (await this.getTrackClips(track)).length;
-
     return {
-      sequenceId: seq.guid,
-      action: "remove",
-      verified: afterCount < beforeCount,
-      clip: null,
-      warnings,
+      actions: [
+        editor.createRemoveItemsAction(
+          [clip],
+          Boolean(params.ripple),
+          Boolean(params.alignToVideo),
+        ),
+      ],
+      wantedStart: origStart,
+      wantedEnd: origEnd,
     };
   }
 
-  private async handleManageMarkers(
-    params: PremiereManageMarkersParams,
-    activeTx: UxpCompoundAction | null,
-  ): Promise<Record<string, unknown>> {
+  private async prepareEditClips(
+    project: UxpProject,
+    params: PremiereEditClipsParams,
+    allowDeferredClipLookup: boolean,
+  ): Promise<PreparedBatchOperation> {
+    const seq = await this.resolveSequence(project, params.sequenceId);
+    const editor = params.action === "remove" ? await this.requireSequenceEditor(seq) : undefined;
+    const rawTimebase = seq.getTimebase ? await seq.getTimebase() : DEFAULT_TIMEBASE_TICKS;
+    const frameTicks = parseTimebaseTicks(rawTimebase);
+
+    let resolved: Awaited<ReturnType<PremiereUxpHostAdapter["resolveClipTarget"]>> | null = null;
+    try {
+      resolved = await this.resolveClipTarget(seq, params.target);
+    } catch (err) {
+      if (!allowDeferredClipLookup) {
+        throw err;
+      }
+    }
+
+    if (resolved) {
+      const { clip, track } = resolved;
+      const beforeCount = (await this.getTrackClips(track)).length;
+      const origStart = readTickTimeSeconds(
+        clip.getStartTime ? await clip.getStartTime() : undefined,
+      );
+      const origEnd = readTickTimeSeconds(clip.getEndTime ? await clip.getEndTime() : undefined);
+      const { actions, wantedStart, wantedEnd } = this.buildEditClipActionsSync(
+        clip,
+        params,
+        origStart,
+        origEnd,
+        editor,
+      );
+
+      const plannedClip =
+        params.action === "remove"
+          ? null
+          : {
+              ...(await this.summarizeTrackClip(clip, resolved.clipIndex, true)),
+              startSec: wantedStart,
+              endSec: wantedEnd,
+              startTicks: secondsToTicksString(wantedStart, frameTicks),
+              endTicks: secondsToTicksString(wantedEnd, frameTicks),
+              disabled:
+                params.action === "set_enabled"
+                  ? !params.enabled
+                  : clip.isDisabled
+                    ? Boolean(await clip.isDisabled())
+                    : false,
+            };
+
+      const plannedResult = {
+        sequenceId: seq.guid,
+        action: params.action,
+        verified: true,
+        clip: plannedClip,
+        warnings: [] as string[],
+      };
+
+      return {
+        enqueue: (compoundAction) => {
+          for (const action of actions) {
+            compoundAction.addAction(action);
+          }
+        },
+        plannedResult,
+        finalizeAfterCommit: async () => {
+          if (params.action === "remove") {
+            const afterCount = (await this.getTrackClips(track)).length;
+            return {
+              sequenceId: seq.guid,
+              action: "remove",
+              verified: afterCount < beforeCount,
+              clip: null,
+              warnings: [],
+            };
+          }
+          if (params.action === "set_enabled") {
+            const enabled = Boolean(params.enabled);
+            const isDisabled = clip.isDisabled ? Boolean(await clip.isDisabled()) : !enabled;
+            return {
+              sequenceId: seq.guid,
+              action: "set_enabled",
+              verified: isDisabled === !enabled,
+              clip: await this.summarizeTrackClip(clip, resolved.clipIndex, true),
+              warnings: [],
+            };
+          }
+          const actualStart = readTickTimeSeconds(
+            clip.getStartTime ? await clip.getStartTime() : undefined,
+          );
+          const actualEnd = readTickTimeSeconds(
+            clip.getEndTime ? await clip.getEndTime() : undefined,
+          );
+          const frameTol = 1 / 12 + 0.001;
+          const verified =
+            Math.abs(actualStart - wantedStart) <= frameTol &&
+            Math.abs(actualEnd - wantedEnd) <= frameTol;
+          return {
+            sequenceId: seq.guid,
+            action: params.action,
+            verified,
+            clip: await this.summarizeTrackClip(clip, resolved.clipIndex, true),
+            warnings: [],
+          };
+        },
+      };
+    }
+
+    // Clip wasn't on the track yet before the batch transaction started (e.g., placed by an
+    // earlier step in the same batch). Resolve synchronously inside executeTransaction if
+    // the host applies prior actions eagerly; otherwise fail closed so the transaction rolls back.
+    const track = await this.getTrackAt(seq, params.target.mediaType, params.target.trackIndex);
+    let resolvedInTxClip: UxpTrackItem | null = null;
+    let resolvedInTxIndex = 0;
+    let resolvedWantedStart = params.startSec ?? 0;
+    let resolvedWantedEnd = params.endSec ?? 0;
+
+    const plannedResult = {
+      sequenceId: seq.guid,
+      action: params.action,
+      verified: true,
+      clip: null,
+      warnings: [] as string[],
+    };
+
+    return {
+      enqueue: (compoundAction) => {
+        const rawItems = track.getTrackItems ? track.getTrackItems(1, false) : [];
+        if (isThenable(rawItems)) {
+          throw new PulseError(
+            "ERR_HOST_EXECUTION",
+            "Cannot resolve a clip placed earlier in the same deferred-commit UXP batch transaction; split placement and clip editing into separate calls.",
+          );
+        }
+        const clips = rawItems ?? [];
+        let matched: UxpTrackItem | null = null;
+        let matchedIdx = -1;
+
+        if (params.target.startTicks !== undefined) {
+          for (let i = 0; i < clips.length; i += 1) {
+            const c = clips[i]!;
+            const rawStart = c.getStartTime ? c.getStartTime() : undefined;
+            if (isThenable(rawStart)) {
+              throw new PulseError(
+                "ERR_HOST_EXECUTION",
+                "Cannot resolve clip start time synchronously inside a deferred-commit UXP batch transaction.",
+              );
+            }
+            const cTicks = readTickTimeTicks(rawStart);
+            if (
+              ticksWithinFrameTolerance(
+                cTicks,
+                params.target.startTicks,
+                params.target.startTicks,
+                frameTicks,
+              )
+            ) {
+              matched = c;
+              matchedIdx = i;
+              break;
+            }
+          }
+        } else if (params.target.clipIndex !== undefined) {
+          matched = clips[params.target.clipIndex] ?? null;
+          matchedIdx = params.target.clipIndex;
+        }
+
+        if (!matched) {
+          throw new PulseError(
+            "ERR_HOST_EXECUTION",
+            `Clip not found on ${params.target.mediaType} track ${params.target.trackIndex} inside batch transaction`,
+          );
+        }
+
+        const rawStart = matched.getStartTime ? matched.getStartTime() : undefined;
+        const rawEnd = matched.getEndTime ? matched.getEndTime() : undefined;
+        if (isThenable(rawStart) || isThenable(rawEnd)) {
+          throw new PulseError(
+            "ERR_HOST_EXECUTION",
+            "Cannot inspect clip bounds synchronously inside a deferred-commit UXP batch transaction.",
+          );
+        }
+        const origStart = readTickTimeSeconds(rawStart);
+        const origEnd = readTickTimeSeconds(rawEnd);
+        const { actions, wantedStart, wantedEnd } = this.buildEditClipActionsSync(
+          matched,
+          params,
+          origStart,
+          origEnd,
+          editor,
+        );
+        resolvedInTxClip = matched;
+        resolvedInTxIndex = matchedIdx;
+        resolvedWantedStart = wantedStart;
+        resolvedWantedEnd = wantedEnd;
+        for (const action of actions) {
+          compoundAction.addAction(action);
+        }
+      },
+      plannedResult,
+      finalizeAfterCommit: async () => {
+        if (params.action === "remove" || !resolvedInTxClip) {
+          return {
+            sequenceId: seq.guid,
+            action: params.action,
+            verified: true,
+            clip: null,
+            warnings: [],
+          };
+        }
+        const actualStart = readTickTimeSeconds(
+          resolvedInTxClip.getStartTime ? await resolvedInTxClip.getStartTime() : undefined,
+        );
+        const actualEnd = readTickTimeSeconds(
+          resolvedInTxClip.getEndTime ? await resolvedInTxClip.getEndTime() : undefined,
+        );
+        const frameTol = 1 / 12 + 0.001;
+        const verified =
+          params.action === "set_enabled"
+            ? true
+            : Math.abs(actualStart - resolvedWantedStart) <= frameTol &&
+              Math.abs(actualEnd - resolvedWantedEnd) <= frameTol;
+        return {
+          sequenceId: seq.guid,
+          action: params.action,
+          verified,
+          clip: await this.summarizeTrackClip(resolvedInTxClip, resolvedInTxIndex, true),
+          warnings: [],
+        };
+      },
+    };
+  }
+
+  private async handleEditClips(params: PremiereEditClipsParams): Promise<Record<string, unknown>> {
     const project = await this.requireProject();
+    const op = await this.prepareEditClips(project, params, false);
+    const actions: UxpAction[] = [];
+    op.enqueue({
+      addAction: (a) => actions.push(a),
+    });
+    await this.commitActions(project, `edit_clips (${params.action})`, actions);
+    return (op.finalizeAfterCommit ? await op.finalizeAfterCommit() : op.plannedResult) as Record<
+      string,
+      unknown
+    >;
+  }
+
+  private async prepareManageMarkers(
+    project: UxpProject,
+    params: PremiereManageMarkersParams,
+  ): Promise<PreparedBatchOperation> {
     const seq = await this.resolveSequence(project, params.sequenceId);
 
     if (!this.api.Markers) {
@@ -2350,11 +2787,15 @@ export class PremiereUxpHostAdapter implements HostAdapter {
     const container = await this.api.Markers.getMarkers(seq);
 
     if (params.action === "list") {
+      const markers = await this.readSequenceMarkers(seq);
       return {
-        sequenceId: seq.guid,
-        action: "list",
-        markers: await this.readSequenceMarkers(seq),
-        marker: null,
+        enqueue: () => undefined,
+        plannedResult: {
+          sequenceId: seq.guid,
+          action: "list",
+          markers,
+          marker: null,
+        },
       };
     }
 
@@ -2366,31 +2807,47 @@ export class PremiereUxpHostAdapter implements HostAdapter {
           ? this.api.TickTime.createWithSeconds(params.durationSec)
           : undefined;
 
-      await this.runInTransaction(
-        project,
-        "manage_markers (add)",
-        activeTx,
-        async (compoundAction) => {
-          compoundAction.addAction(
-            container.createAddMarkerAction(
-              params.name ?? "",
-              "Comment",
-              startTick,
-              durationTick,
-              params.comments ?? "",
-              params.colorIndex,
-            ),
-          );
-        },
+      const action = container.createAddMarkerAction(
+        params.name ?? "",
+        "Comment",
+        startTick,
+        durationTick,
+        params.comments ?? "",
+        params.colorIndex,
       );
 
-      const allAfter = await container.getMarkers();
-      const added = allAfter.find((m) => !beforeGuids.has(m.guid)) ?? allAfter[allAfter.length - 1];
+      const plannedMarker: Record<string, unknown> = {
+        guid: "pending-marker",
+        timeSec: params.timeSec!,
+        durationSec: params.durationSec ?? 0,
+        name: params.name ?? "",
+        comments: params.comments ?? "",
+      };
+      if (params.colorIndex !== undefined) {
+        plannedMarker.colorIndex = params.colorIndex;
+      }
+
       return {
-        sequenceId: seq.guid,
-        action: "add",
-        markers: await this.readSequenceMarkers(seq),
-        marker: added ? await this.summarizeMarker(added) : null,
+        enqueue: (compoundAction) => {
+          compoundAction.addAction(action);
+        },
+        plannedResult: {
+          sequenceId: seq.guid,
+          action: "add",
+          markers: [plannedMarker],
+          marker: plannedMarker,
+        },
+        finalizeAfterCommit: async () => {
+          const allAfter = await container.getMarkers();
+          const added =
+            allAfter.find((m) => !beforeGuids.has(m.guid)) ?? allAfter[allAfter.length - 1];
+          return {
+            sequenceId: seq.guid,
+            action: "add",
+            markers: await this.readSequenceMarkers(seq),
+            marker: added ? await this.summarizeMarker(added) : null,
+          };
+        },
       };
     }
 
@@ -2401,69 +2858,132 @@ export class PremiereUxpHostAdapter implements HostAdapter {
     }
 
     if (params.action === "update") {
-      await this.runInTransaction(
-        project,
-        "manage_markers (update)",
-        activeTx,
-        async (compoundAction) => {
-          if (container.createUpdateMarkerAction) {
-            compoundAction.addAction(
-              container.createUpdateMarkerAction(target, {
-                name: params.name,
-                comments: params.comments,
-                duration:
-                  params.durationSec !== undefined
-                    ? this.api.TickTime.createWithSeconds(params.durationSec)
-                    : undefined,
-                colorIndex: params.colorIndex,
-              }),
-            );
-            return;
-          }
-          if (params.name !== undefined && target.createSetNameAction) {
-            compoundAction.addAction(target.createSetNameAction(params.name));
-          }
-          if (params.comments !== undefined && target.createSetCommentsAction) {
-            compoundAction.addAction(target.createSetCommentsAction(params.comments));
-          }
-          if (params.durationSec !== undefined && target.createSetDurationAction) {
-            compoundAction.addAction(
-              target.createSetDurationAction(
-                this.api.TickTime.createWithSeconds(params.durationSec),
-              ),
+      const actions: UxpAction[] = [];
+
+      if (container.createUpdateMarkerAction) {
+        actions.push(
+          container.createUpdateMarkerAction(target, {
+            name: params.name,
+            comments: params.comments,
+            duration:
+              params.durationSec !== undefined
+                ? this.api.TickTime.createWithSeconds(params.durationSec)
+                : undefined,
+            colorIndex: params.colorIndex,
+          }),
+        );
+      } else {
+        if (params.name !== undefined) {
+          if (!target.createSetNameAction) {
+            throw new PulseError(
+              "ERR_UNSUPPORTED",
+              "Marker.createSetNameAction() is unavailable on this Premiere Pro 25.6 UXP build. Switch to CEP 12 (pulse setup --runtime cep) to update marker names.",
             );
           }
-          if (params.colorIndex !== undefined && target.createSetColorByIndexAction) {
-            compoundAction.addAction(target.createSetColorByIndexAction(params.colorIndex));
+          actions.push(target.createSetNameAction(params.name));
+        }
+        if (params.comments !== undefined) {
+          if (!target.createSetCommentsAction) {
+            throw new PulseError(
+              "ERR_UNSUPPORTED",
+              "Marker.createSetCommentsAction() is unavailable on this Premiere Pro 25.6 UXP build. Switch to CEP 12 (pulse setup --runtime cep) to update marker comments.",
+            );
+          }
+          actions.push(target.createSetCommentsAction(params.comments));
+        }
+        if (params.durationSec !== undefined) {
+          if (!target.createSetDurationAction) {
+            throw new PulseError(
+              "ERR_UNSUPPORTED",
+              "Marker.createSetDurationAction() is unavailable on this Premiere Pro 25.6 UXP build. Switch to CEP 12 (pulse setup --runtime cep) to update marker duration.",
+            );
+          }
+          actions.push(
+            target.createSetDurationAction(this.api.TickTime.createWithSeconds(params.durationSec)),
+          );
+        }
+        if (params.colorIndex !== undefined) {
+          if (!target.createSetColorByIndexAction) {
+            throw new PulseError(
+              "ERR_UNSUPPORTED",
+              "Marker.createSetColorByIndexAction() is unavailable on this Premiere Pro 25.6 UXP build. Switch to CEP 12 (pulse setup --runtime cep) to update marker color.",
+            );
+          }
+          actions.push(target.createSetColorByIndexAction(params.colorIndex));
+        }
+      }
+
+      const baseSummary = await this.summarizeMarker(target);
+      const plannedMarker = {
+        ...baseSummary,
+        ...(params.name !== undefined ? { name: params.name } : {}),
+        ...(params.comments !== undefined ? { comments: params.comments } : {}),
+        ...(params.durationSec !== undefined ? { durationSec: params.durationSec } : {}),
+        ...(params.colorIndex !== undefined ? { colorIndex: params.colorIndex } : {}),
+      };
+
+      return {
+        enqueue: (compoundAction) => {
+          for (const action of actions) {
+            compoundAction.addAction(action);
           }
         },
-      );
-
-      const refreshed = (await container.getMarkers()).find((m) => m.guid === params.guid);
-      return {
-        sequenceId: seq.guid,
-        action: "update",
-        markers: await this.readSequenceMarkers(seq),
-        marker: refreshed ? await this.summarizeMarker(refreshed) : null,
+        plannedResult: {
+          sequenceId: seq.guid,
+          action: "update",
+          markers: [plannedMarker],
+          marker: plannedMarker,
+        },
+        finalizeAfterCommit: async () => {
+          const refreshed = (await container.getMarkers()).find((m) => m.guid === params.guid);
+          return {
+            sequenceId: seq.guid,
+            action: "update",
+            markers: await this.readSequenceMarkers(seq),
+            marker: refreshed ? await this.summarizeMarker(refreshed) : null,
+          };
+        },
       };
     }
 
     // action === "delete"
-    await this.runInTransaction(
-      project,
-      "manage_markers (delete)",
-      activeTx,
-      async (compoundAction) => {
-        compoundAction.addAction(container.createRemoveMarkerAction(target));
-      },
-    );
-
+    const removeAction = container.createRemoveMarkerAction(target);
     return {
-      sequenceId: seq.guid,
-      action: "delete",
-      markers: await this.readSequenceMarkers(seq),
-      marker: null,
+      enqueue: (compoundAction) => {
+        compoundAction.addAction(removeAction);
+      },
+      plannedResult: {
+        sequenceId: seq.guid,
+        action: "delete",
+        markers: [],
+        marker: null,
+      },
+      finalizeAfterCommit: async () => ({
+        sequenceId: seq.guid,
+        action: "delete",
+        markers: await this.readSequenceMarkers(seq),
+        marker: null,
+      }),
     };
+  }
+
+  private async handleManageMarkers(
+    params: PremiereManageMarkersParams,
+  ): Promise<Record<string, unknown>> {
+    const project = await this.requireProject();
+    const op = await this.prepareManageMarkers(project, params);
+    if (params.action === "list") {
+      return op.plannedResult as Record<string, unknown>;
+    }
+    const actions: UxpAction[] = [];
+    op.enqueue({
+      addAction: (a) => actions.push(a),
+    });
+    await this.commitActions(project, `manage_markers (${params.action})`, actions);
+    return (op.finalizeAfterCommit ? await op.finalizeAfterCommit() : op.plannedResult) as Record<
+      string,
+      unknown
+    >;
   }
 
   private async handleInspectClipEffects(
@@ -2485,7 +3005,7 @@ export class PremiereUxpHostAdapter implements HostAdapter {
       const properties: Array<Record<string, unknown>> = [];
       for (const p of paramList) {
         const pName = await this.readParamName(p);
-        const pMatchName = p.getMatchName ? await p.getMatchName() : p.matchName;
+        const pMatchName = await this.readParamMatchName(p);
         const isTimeVarying = p.isTimeVarying ? Boolean(await p.isTimeVarying()) : false;
         const isColor = p.isColor ? Boolean(await p.isColor()) : undefined;
         let value: unknown = null;
@@ -2501,7 +3021,7 @@ export class PremiereUxpHostAdapter implements HostAdapter {
           value,
           isTimeVarying,
         };
-        if (typeof pMatchName === "string" && pMatchName.length > 0) {
+        if (pMatchName) {
           propEntry.matchName = pMatchName;
         }
         if (isColor !== undefined) {
@@ -2536,6 +3056,78 @@ export class PremiereUxpHostAdapter implements HostAdapter {
     };
   }
 
+  private async prepareBatchOperation(
+    project: UxpProject,
+    method: string,
+    parsedParams: unknown,
+    ctx: ExecutionContext,
+    hasPriorPlacement: boolean,
+  ): Promise<PreparedBatchOperation> {
+    switch (method) {
+      case PREMIERE_METHODS.MANAGE_TRACKS:
+        return await this.prepareManageTracks(project, parsedParams as PremiereManageTracksParams);
+      case PREMIERE_METHODS.PLACE_CLIPS:
+        return await this.preparePlaceClips(project, parsedParams as PremierePlaceClipsParams);
+      case PREMIERE_METHODS.EDIT_CLIPS:
+        return await this.prepareEditClips(
+          project,
+          parsedParams as PremiereEditClipsParams,
+          hasPriorPlacement,
+        );
+      case PREMIERE_METHODS.MANAGE_MARKERS:
+        return await this.prepareManageMarkers(
+          project,
+          parsedParams as PremiereManageMarkersParams,
+        );
+      case PREMIERE_METHODS.SET_CLIP_MOTION:
+        return await this.prepareSetClipMotion(
+          project,
+          parsedParams as PremiereSetClipMotionParams,
+        );
+      case PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION:
+        return await this.prepareApplyEffectOrTransition(
+          project,
+          parsedParams as PremiereApplyEffectOrTransitionParams,
+        );
+      case PREMIERE_METHODS.RAZOR_TIMELINE:
+        return await this.prepareRazorTimeline(
+          project,
+          parsedParams as PremiereRazorTimelineParams,
+        );
+      case PREMIERE_METHODS.HEALTH_CHECK:
+      case PREMIERE_METHODS.GET_PROJECT_STATE:
+      case PREMIERE_METHODS.GET_TIMELINE_STATE:
+      case PREMIERE_METHODS.GET_LIVE_CONTEXT:
+      case PREMIERE_METHODS.GET_EDIT_CONTEXT:
+      case PREMIERE_METHODS.INSPECT_CLIP_EFFECTS:
+      case PREMIERE_METHODS.LIST_INSTALLED_ASSETS:
+      case PREMIERE_METHODS.CAPTURE_FRAME: {
+        const readResult = await this.dispatchMethod(method, parsedParams, ctx);
+        return {
+          enqueue: () => undefined,
+          plannedResult: readResult,
+        };
+      }
+      case PREMIERE_METHODS.PLACE_MOGRT:
+      case PREMIERE_METHODS.CREATE_CAPTION_TRACK:
+      case PREMIERE_METHODS.CAPTURE_CLIP:
+        // Always throws ERR_UNSUPPORTED with --runtime cep guidance
+        await this.dispatchMethod(method, parsedParams, ctx);
+        throw new PulseError(
+          "ERR_UNSUPPORTED",
+          `${method} is unsupported on Premiere Pro 25.6 UXP`,
+        );
+      default: {
+        // Standalone mutating methods that require multi-phase commit (checkpoint/import/create_sequence/export)
+        const result = await this.dispatchMethod(method, parsedParams, ctx);
+        return {
+          enqueue: () => undefined,
+          plannedResult: result,
+        };
+      }
+    }
+  }
+
   private async handleBatchExecute(
     params: PremiereBatchExecuteParams,
     ctx: ExecutionContext,
@@ -2548,19 +3140,116 @@ export class PremiereUxpHostAdapter implements HostAdapter {
     let checkpointSequenceId: string | null = null;
 
     if (params.autoCheckpoint) {
-      const cp = (await this.handleCheckpointSequence(
-        {
-          action: "create",
-          sequenceId: params.sequenceId,
-          label: params.checkpointLabel ?? "batch",
-        },
-        null,
-      )) as { checkpointSequenceId?: string };
+      if (ctx.signal?.aborted) {
+        throw new PulseError(
+          "ERR_TIMEOUT",
+          'Premiere Pro UXP call "premiere.batch_execute" was aborted',
+        );
+      }
+      const cp = (await this.handleCheckpointSequence({
+        action: "create",
+        sequenceId: params.sequenceId,
+        label: params.checkpointLabel ?? "batch",
+      })) as { checkpointSequenceId?: string };
       checkpointSequenceId = cp.checkpointSequenceId ?? null;
     }
 
+    // Phase 1 (async, outside lockedAccess): resolve params, validate schemas, and prepare all actions
+    const plans: BatchStepPlan[] = [];
+    const completedForChaining: CompletedBatchStep[] = [];
+    let hasPriorPlacement = false;
+
+    for (let i = 0; i < params.steps.length; i += 1) {
+      if (ctx.signal?.aborted) {
+        throw new PulseError("ERR_TIMEOUT", `Premiere Pro UXP batch aborted before step ${i}`);
+      }
+
+      const step = params.steps[i]!;
+      const contract = Object.prototype.hasOwnProperty.call(METHOD_CONTRACTS, step.method)
+        ? METHOD_CONTRACTS[step.method]
+        : undefined;
+
+      try {
+        if (!contract) {
+          throw new PulseError(
+            "ERR_INVALID_PARAMS",
+            `Unsupported batch step method at index ${i}: ${step.method}`,
+          );
+        }
+
+        const substituted = resolveBatchStepParams(step.params, completedForChaining) as Record<
+          string,
+          unknown
+        >;
+        assertNoNulBytes(substituted);
+
+        const effectiveParams: Record<string, unknown> = { ...substituted };
+        if (
+          params.sequenceId &&
+          contract.acceptsSequenceId &&
+          (effectiveParams.sequenceId === undefined || effectiveParams.sequenceId === "")
+        ) {
+          effectiveParams.sequenceId = params.sequenceId;
+        }
+
+        const requiredTier = this.resolveMethodTier(step.method, effectiveParams);
+        if (TIER_RANK[ctx.tier] < TIER_RANK[requiredTier]) {
+          throw new PulseError(
+            "ERR_PERMISSION_DENIED",
+            `Batch step ${i} ("${step.method}") requires "${requiredTier}" tier (got "${ctx.tier}")`,
+          );
+        }
+
+        const parsedStepParams = contract.paramsSchema.safeParse(effectiveParams);
+        if (!parsedStepParams.success) {
+          throw new PulseError(
+            "ERR_INVALID_PARAMS",
+            `Invalid parameters for batch step ${i} (${step.method})`,
+            { issues: parsedStepParams.error.issues },
+          );
+        }
+
+        const operation = await this.prepareBatchOperation(
+          project,
+          step.method,
+          parsedStepParams.data,
+          ctx,
+          hasPriorPlacement,
+        );
+
+        if (step.method === PREMIERE_METHODS.PLACE_CLIPS) {
+          hasPriorPlacement = true;
+        }
+
+        completedForChaining.push({ id: step.id, result: operation.plannedResult });
+        plans.push({
+          index: i,
+          id: step.id,
+          method: step.method,
+          contract,
+          operation,
+        });
+      } catch (err) {
+        if (err instanceof PulseError && err.code === "ERR_TIMEOUT") {
+          throw err;
+        }
+        completedForChaining.push({ id: step.id, result: undefined, failed: true });
+        plans.push({
+          index: i,
+          id: step.id,
+          method: step.method,
+          contract,
+          prepareError: err,
+        });
+        if (params.stopOnError) {
+          break;
+        }
+      }
+    }
+
+    // Phase 2 (strictly synchronous): enqueue ALL batch step actions inside ONE atomic transaction
     const receipts: Array<Record<string, unknown>> = [];
-    const completedSteps: CompletedBatchStep[] = [];
+    const succeededPlans: Array<{ plan: BatchStepPlan; receiptIndex: number }> = [];
     let succeededCount = 0;
     let failedStepIndex: number | null = null;
     let rolledBack = false;
@@ -2568,106 +3257,69 @@ export class PremiereUxpHostAdapter implements HostAdapter {
     const undoLabel = `${this.defaultUndoPrefix}: batch_execute (${params.steps.length} steps)`;
 
     try {
-      await project.lockedAccess(async () => {
-        await project.executeTransaction(async (compoundAction) => {
-          for (let i = 0; i < params.steps.length; i += 1) {
-            const step = params.steps[i]!;
-            const contract = Object.prototype.hasOwnProperty.call(METHOD_CONTRACTS, step.method)
-              ? METHOD_CONTRACTS[step.method]
-              : undefined;
+      await project.lockedAccess(() => {
+        project.executeTransaction((compoundAction) => {
+          for (const plan of plans) {
+            if (ctx.signal?.aborted) {
+              throw new PulseError(
+                "ERR_TIMEOUT",
+                `Premiere Pro UXP batch aborted at step ${plan.index}`,
+              );
+            }
 
             try {
-              if (!contract) {
-                throw new PulseError(
-                  "ERR_INVALID_PARAMS",
-                  `Unsupported batch step method at index ${i}: ${step.method}`,
-                );
+              if (plan.prepareError !== undefined) {
+                throw plan.prepareError;
               }
-
-              const substituted = resolveBatchStepParams(step.params, completedSteps) as Record<
-                string,
-                unknown
-              >;
-              assertNoNulBytes(substituted);
-
-              const effectiveParams: Record<string, unknown> = { ...substituted };
-              if (
-                params.sequenceId &&
-                contract.acceptsSequenceId &&
-                (effectiveParams.sequenceId === undefined || effectiveParams.sequenceId === "")
-              ) {
-                effectiveParams.sequenceId = params.sequenceId;
-              }
-
-              const requiredTier = this.resolveMethodTier(step.method, effectiveParams);
-              if (TIER_RANK[ctx.tier] < TIER_RANK[requiredTier]) {
-                throw new PulseError(
-                  "ERR_PERMISSION_DENIED",
-                  `Batch step ${i} ("${step.method}") requires "${requiredTier}" tier (got "${ctx.tier}")`,
-                );
-              }
-
-              const parsedStepParams = contract.paramsSchema.safeParse(effectiveParams);
-              if (!parsedStepParams.success) {
-                throw new PulseError(
-                  "ERR_INVALID_PARAMS",
-                  `Invalid parameters for batch step ${i} (${step.method})`,
-                  { issues: parsedStepParams.error.issues },
-                );
-              }
-
-              const rawStepResult = await this.dispatchMethod(
-                step.method,
-                parsedStepParams.data,
-                ctx,
-                compoundAction,
-              );
-              const validatedStepResult = contract.resultSchema.safeParse(rawStepResult);
-              if (!validatedStepResult.success) {
+              if (!plan.operation) {
                 throw new PulseError(
                   "ERR_HOST_EXECUTION",
-                  `Invalid result returned by batch step ${i} (${step.method})`,
-                  { issues: validatedStepResult.error.issues },
+                  `Missing prepared operation for batch step ${plan.index}`,
                 );
               }
 
+              plan.operation.enqueue(compoundAction);
+
               succeededCount += 1;
-              completedSteps.push({ id: step.id, result: validatedStepResult.data });
               const okReceipt: Record<string, unknown> = {
-                index: i,
-                method: step.method,
+                index: plan.index,
+                method: plan.method,
                 ok: true,
-                result: validatedStepResult.data,
+                result: plan.operation.plannedResult,
               };
-              if (step.id) {
-                okReceipt.id = step.id;
+              if (plan.id) {
+                okReceipt.id = plan.id;
               }
+              const receiptIndex = receipts.length;
               receipts.push(okReceipt);
+              succeededPlans.push({ plan, receiptIndex });
             } catch (err) {
-              completedSteps.push({ id: step.id, result: undefined, failed: true });
+              if (err instanceof PulseError && err.code === "ERR_TIMEOUT") {
+                throw err;
+              }
               const errorCode = err instanceof PulseError ? err.code : "ERR_HOST_EXECUTION";
               const errorMessage = err instanceof Error ? err.message : String(err);
 
               if (failedStepIndex === null) {
-                failedStepIndex = i;
+                failedStepIndex = plan.index;
               }
 
               const failReceipt: Record<string, unknown> = {
-                index: i,
-                method: step.method,
+                index: plan.index,
+                method: plan.method,
                 ok: false,
                 errorCode,
                 errorMessage: errorMessage.length > 0 ? errorMessage : errorCode,
               };
-              if (step.id) {
-                failReceipt.id = step.id;
+              if (plan.id) {
+                failReceipt.id = plan.id;
               }
               receipts.push(failReceipt);
 
               if (params.stopOnError) {
-                const remaining = params.steps.length - i - 1;
+                const remaining = params.steps.length - plan.index - 1;
                 warnings.push(
-                  `Batch halted at step ${i} (${step.method}); transaction rolled back (zero partial mutations committed); ${remaining} remaining step(s) skipped`,
+                  `Batch halted at step ${plan.index} (${plan.method}); transaction rolled back (zero partial mutations committed); ${remaining} remaining step(s) skipped`,
                 );
                 rolledBack = true;
                 throw new BatchTransactionAbortError();
@@ -2679,6 +3331,24 @@ export class PremiereUxpHostAdapter implements HostAdapter {
     } catch (err) {
       if (!(err instanceof BatchTransactionAbortError)) {
         throw err;
+      }
+    }
+
+    // Phase 3 (post-commit, outside lock): refresh receipts with live committed state
+    if (!rolledBack) {
+      for (const { plan, receiptIndex } of succeededPlans) {
+        if (plan.operation?.finalizeAfterCommit) {
+          const finalResult = await plan.operation.finalizeAfterCommit();
+          const validated = plan.contract?.resultSchema.safeParse(finalResult);
+          if (validated && !validated.success) {
+            throw new PulseError(
+              "ERR_HOST_EXECUTION",
+              `Invalid result returned by batch step ${plan.index} (${plan.method})`,
+              { issues: validated.error.issues },
+            );
+          }
+          receipts[receiptIndex]!.result = validated ? validated.data : finalResult;
+        }
       }
     }
 
@@ -2732,15 +3402,16 @@ export class PremiereUxpHostAdapter implements HostAdapter {
         : [];
       const count = Math.max(displayNames.length, matchNames.length);
       for (let i = 0; i < count; i += 1) {
-        const displayName = displayNames[i] ?? matchNames[i];
-        const matchName = matchNames[i];
+        const rawMatch = matchNames[i];
+        const matchName = rawMatch && rawMatch.length > 0 ? rawMatch : undefined;
+        const displayName = displayNames[i] ?? matchName;
         if (!displayName) {
           continue;
         }
         assets.push({
           kind: "video_effect",
           name: displayName,
-          matchName,
+          ...(matchName ? { matchName } : {}),
           readOnly: false,
         });
       }
@@ -2755,15 +3426,16 @@ export class PremiereUxpHostAdapter implements HostAdapter {
         : [];
       const count = Math.max(displayNames.length, matchNames.length);
       for (let i = 0; i < count; i += 1) {
-        const displayName = displayNames[i] ?? matchNames[i];
-        const matchName = matchNames[i];
+        const rawMatch = matchNames[i];
+        const matchName = rawMatch && rawMatch.length > 0 ? rawMatch : undefined;
+        const displayName = displayNames[i] ?? matchName;
         if (!displayName) {
           continue;
         }
         assets.push({
           kind: "video_transition",
           name: displayName,
-          matchName,
+          ...(matchName ? { matchName } : {}),
           readOnly: false,
         });
       }
@@ -2801,15 +3473,63 @@ export class PremiereUxpHostAdapter implements HostAdapter {
     clip: UxpTrackItem,
     propKey: string,
   ): Promise<UxpComponentParam | null> {
-    const mapping: Record<string, { comp: string; param: string }> = {
-      position: { comp: "motion", param: "position" },
-      anchorPoint: { comp: "motion", param: "anchor point" },
-      scale: { comp: "motion", param: "scale" },
-      scaleWidth: { comp: "motion", param: "scale width" },
-      uniformScale: { comp: "motion", param: "uniform scale" },
-      rotation: { comp: "motion", param: "rotation" },
-      opacity: { comp: "opacity", param: "opacity" },
-      volumeDb: { comp: "volume", param: "level" },
+    const mapping: Record<
+      string,
+      {
+        compMatchNames: string[];
+        compDisplay: string;
+        paramMatchNames: string[];
+        paramDisplay: string;
+      }
+    > = {
+      position: {
+        compMatchNames: ["ae.adbe motion", "adbe motion"],
+        compDisplay: "motion",
+        paramMatchNames: ["adbe position"],
+        paramDisplay: "position",
+      },
+      anchorPoint: {
+        compMatchNames: ["ae.adbe motion", "adbe motion"],
+        compDisplay: "motion",
+        paramMatchNames: ["adbe anchor point"],
+        paramDisplay: "anchor point",
+      },
+      scale: {
+        compMatchNames: ["ae.adbe motion", "adbe motion"],
+        compDisplay: "motion",
+        paramMatchNames: ["adbe scale"],
+        paramDisplay: "scale",
+      },
+      scaleWidth: {
+        compMatchNames: ["ae.adbe motion", "adbe motion"],
+        compDisplay: "motion",
+        paramMatchNames: ["adbe scale width"],
+        paramDisplay: "scale width",
+      },
+      uniformScale: {
+        compMatchNames: ["ae.adbe motion", "adbe motion"],
+        compDisplay: "motion",
+        paramMatchNames: ["adbe uniform scale"],
+        paramDisplay: "uniform scale",
+      },
+      rotation: {
+        compMatchNames: ["ae.adbe motion", "adbe motion"],
+        compDisplay: "motion",
+        paramMatchNames: ["adbe rotation"],
+        paramDisplay: "rotation",
+      },
+      opacity: {
+        compMatchNames: ["ae.adbe opacity", "adbe opacity"],
+        compDisplay: "opacity",
+        paramMatchNames: ["adbe opacity level", "adbe opacity"],
+        paramDisplay: "opacity",
+      },
+      volumeDb: {
+        compMatchNames: ["adbe audio volume", "adbe volume"],
+        compDisplay: "volume",
+        paramMatchNames: ["adbe volume level"],
+        paramDisplay: "level",
+      },
     };
     const spec = mapping[propKey];
     if (!spec) {
@@ -2817,20 +3537,62 @@ export class PremiereUxpHostAdapter implements HostAdapter {
     }
 
     const comps = await this.getComponentList(clip);
+    // Pass 1: locale-independent matchName lookup
     for (const comp of comps) {
-      const compName = (await this.readComponentName(comp)).toLowerCase();
-      if (compName !== spec.comp) {
+      const compMatch = ((await this.readComponentMatchName(comp)) ?? "").toLowerCase();
+      if (!spec.compMatchNames.includes(compMatch)) {
         continue;
       }
-      const params = await this.getComponentParams(comp);
-      for (const param of params) {
+      const compParams = await this.getComponentParams(comp);
+      for (const param of compParams) {
+        const paramMatch = ((await this.readParamMatchName(param)) ?? "").toLowerCase();
+        if (spec.paramMatchNames.includes(paramMatch)) {
+          return param;
+        }
+      }
+    }
+
+    // Pass 2: displayName fallback
+    for (const comp of comps) {
+      const compName = (await this.readComponentName(comp)).toLowerCase();
+      const compMatch = ((await this.readComponentMatchName(comp)) ?? "").toLowerCase();
+      if (compName !== spec.compDisplay && !spec.compMatchNames.includes(compMatch)) {
+        continue;
+      }
+      const compParams = await this.getComponentParams(comp);
+      for (const param of compParams) {
         const paramName = (await this.readParamName(param)).toLowerCase();
-        if (paramName === spec.param) {
+        if (paramName === spec.paramDisplay) {
           return param;
         }
       }
     }
     return null;
+  }
+
+  private validateKeyframeValueShape(property: string, value: unknown): void {
+    if (property === "position" || property === "anchorPoint") {
+      if (
+        !Array.isArray(value) ||
+        value.length !== 2 ||
+        typeof value[0] !== "number" ||
+        typeof value[1] !== "number" ||
+        !Number.isFinite(value[0]) ||
+        !Number.isFinite(value[1])
+      ) {
+        throw new PulseError(
+          "ERR_INVALID_PARAMS",
+          `Keyframe property '${property}' requires a 2-number [x, y] array value`,
+        );
+      }
+      return;
+    }
+    if (typeof value !== "number" || !Number.isFinite(value)) {
+      throw new PulseError(
+        "ERR_INVALID_PARAMS",
+        `Keyframe property '${property}' requires a finite numeric value`,
+      );
+    }
   }
 
   private normalizeMotionValue(
@@ -2852,11 +3614,10 @@ export class PremiereUxpHostAdapter implements HostAdapter {
     return value;
   }
 
-  private async handleSetClipMotion(
+  private async prepareSetClipMotion(
+    project: UxpProject,
     params: PremiereSetClipMotionParams,
-    activeTx: UxpCompoundAction | null,
-  ): Promise<Record<string, unknown>> {
-    const project = await this.requireProject();
+  ): Promise<PreparedBatchOperation> {
     const seq = await this.resolveSequence(project, params.sequenceId);
     const frameSize = seq.getFrameSize ? await seq.getFrameSize() : { width: 1920, height: 1080 };
     const frameW = Math.max(1, frameSize.width || 1920);
@@ -2873,106 +3634,128 @@ export class PremiereUxpHostAdapter implements HostAdapter {
       "volumeDb",
     ] as const;
 
+    const actions: UxpAction[] = [];
     const updated: Array<Record<string, unknown>> = [];
     const warnings: string[] = [];
 
-    await this.runInTransaction(project, "set_clip_motion", activeTx, async (compoundAction) => {
-      for (let i = 0; i < params.items.length; i += 1) {
-        const item = params.items[i]!;
-        const resolved = await this.resolveClipTarget(seq, item.target);
-        const clip = resolved.clip;
-        const updatedProperties: string[] = [];
-        let keyframesSet = 0;
+    for (let i = 0; i < params.items.length; i += 1) {
+      const item = params.items[i]!;
+      const resolved = await this.resolveClipTarget(seq, item.target);
+      const clip = resolved.clip;
+      const updatedProperties: string[] = [];
+      let keyframesSet = 0;
 
-        for (const key of staticKeys) {
-          const val = item[key];
-          if (val === undefined) {
-            continue;
-          }
-          const param = await this.findClipMotionParam(clip, key);
+      // Validate all keyframe value shapes up front before preparing any action
+      if (item.keyframes) {
+        for (const kf of item.keyframes) {
+          this.validateKeyframeValueShape(kf.property, kf.value);
+        }
+      }
+
+      for (const key of staticKeys) {
+        const val = item[key];
+        if (val === undefined) {
+          continue;
+        }
+        const param = await this.findClipMotionParam(clip, key);
+        if (!param) {
+          warnings.push(`Property '${key}' not found on clip index ${resolved.clipIndex}`);
+          continue;
+        }
+        if (!param.createSetValueAction) {
+          throw new PulseError(
+            "ERR_UNSUPPORTED",
+            `ComponentParam.createSetValueAction() is unavailable for '${key}' on this Premiere Pro 25.6 UXP build. Switch to CEP 12 (pulse setup --runtime cep).`,
+          );
+        }
+        const normalized = this.normalizeMotionValue(key, val, frameW, frameH);
+        actions.push(param.createSetValueAction(normalized, true));
+        updatedProperties.push(key);
+      }
+
+      if (item.keyframes) {
+        const clipInSec = readTickTimeSeconds(
+          clip.getInPoint ? await clip.getInPoint() : undefined,
+        );
+        const markedTimeVarying = new Set<UxpComponentParam>();
+        for (const kf of item.keyframes) {
+          const param = await this.findClipMotionParam(clip, kf.property);
           if (!param) {
-            warnings.push(`Property '${key}' not found on clip index ${resolved.clipIndex}`);
+            warnings.push(`Keyframe property '${kf.property}' not found on clip`);
             continue;
           }
-          if (!param.createSetValueAction) {
+          if (!param.createAddKeyframeAction) {
             throw new PulseError(
               "ERR_UNSUPPORTED",
-              `ComponentParam.createSetValueAction() is unavailable for '${key}' on this Premiere Pro 25.6 UXP build. Switch to CEP 12 (pulse setup --runtime cep).`,
+              `ComponentParam.createAddKeyframeAction() is unavailable on this Premiere Pro 25.6 UXP build. Switch to CEP 12 (pulse setup --runtime cep) for motion keyframing.`,
             );
           }
-          const normalized = this.normalizeMotionValue(key, val, frameW, frameH);
-          compoundAction.addAction(param.createSetValueAction(normalized, true));
-          updatedProperties.push(key);
-        }
+          const isTimeVarying = param.isTimeVarying ? Boolean(await param.isTimeVarying()) : false;
+          if (!isTimeVarying && !markedTimeVarying.has(param) && param.createSetTimeVaryingAction) {
+            actions.push(param.createSetTimeVaryingAction(true));
+            markedTimeVarying.add(param);
+          }
+          const kfTime = this.api.TickTime.createWithSeconds(clipInSec + kf.timeOffsetSec);
+          const kfValue = this.normalizeMotionValue(kf.property, kf.value, frameW, frameH);
+          actions.push(param.createAddKeyframeAction(kfTime, kfValue, kf.interpolation));
 
-        if (item.keyframes) {
-          const clipInSec = readTickTimeSeconds(
-            clip.getInPoint ? await clip.getInPoint() : undefined,
-          );
-          for (const kf of item.keyframes) {
-            const param = await this.findClipMotionParam(clip, kf.property);
-            if (!param) {
-              warnings.push(`Keyframe property '${kf.property}' not found on clip`);
-              continue;
-            }
-            if (!param.createAddKeyframeAction) {
-              throw new PulseError(
-                "ERR_UNSUPPORTED",
-                `ComponentParam.createAddKeyframeAction() is unavailable on this Premiere Pro 25.6 UXP build. Switch to CEP 12 (pulse setup --runtime cep) for motion keyframing.`,
+          if (kf.interpolation === "bezier") {
+            if (param.createSetInterpolationAtKeyframeAction) {
+              actions.push(param.createSetInterpolationAtKeyframeAction(kfTime, "bezier"));
+            } else {
+              warnings.push(
+                `Bezier temporal interpolation on '${kf.property}' may fall back to linear on Premiere Pro 25.6 UXP.`,
               );
             }
-            const isTimeVarying = param.isTimeVarying
-              ? Boolean(await param.isTimeVarying())
-              : false;
-            if (!isTimeVarying && param.createSetTimeVaryingAction) {
-              compoundAction.addAction(param.createSetTimeVaryingAction(true));
-            }
-            const kfTime = this.api.TickTime.createWithSeconds(clipInSec + kf.timeOffsetSec);
-            const kfValue = this.normalizeMotionValue(kf.property, kf.value, frameW, frameH);
-            compoundAction.addAction(
-              param.createAddKeyframeAction(kfTime, kfValue, kf.interpolation),
-            );
+          }
 
-            if (kf.interpolation === "bezier") {
-              if (param.createSetInterpolationAtKeyframeAction) {
-                compoundAction.addAction(
-                  param.createSetInterpolationAtKeyframeAction(kfTime, "bezier"),
-                );
-              } else {
-                warnings.push(
-                  `Bezier temporal interpolation on '${kf.property}' may fall back to linear on Premiere Pro 25.6 UXP.`,
-                );
-              }
-            }
-
-            keyframesSet += 1;
-            if (!updatedProperties.includes(kf.property)) {
-              updatedProperties.push(kf.property);
-            }
+          keyframesSet += 1;
+          if (!updatedProperties.includes(kf.property)) {
+            updatedProperties.push(kf.property);
           }
         }
-
-        updated.push({
-          index: i,
-          mediaType: resolved.mediaType,
-          trackIndex: resolved.trackIndex,
-          updatedProperties,
-          keyframesSet,
-        });
       }
-    });
+
+      updated.push({
+        index: i,
+        mediaType: resolved.mediaType,
+        trackIndex: resolved.trackIndex,
+        updatedProperties,
+        keyframesSet,
+      });
+    }
 
     return {
-      sequenceId: seq.guid,
-      updated,
-      warnings,
+      enqueue: (compoundAction) => {
+        for (const action of actions) {
+          compoundAction.addAction(action);
+        }
+      },
+      plannedResult: {
+        sequenceId: seq.guid,
+        updated,
+        warnings,
+      },
     };
   }
 
-  private async handleApplyEffectOrTransition(
-    params: PremiereApplyEffectOrTransitionParams,
-    activeTx: UxpCompoundAction | null,
+  private async handleSetClipMotion(
+    params: PremiereSetClipMotionParams,
   ): Promise<Record<string, unknown>> {
+    const project = await this.requireProject();
+    const op = await this.prepareSetClipMotion(project, params);
+    const actions: UxpAction[] = [];
+    op.enqueue({
+      addAction: (a) => actions.push(a),
+    });
+    await this.commitActions(project, "set_clip_motion", actions);
+    return op.plannedResult as Record<string, unknown>;
+  }
+
+  private async prepareApplyEffectOrTransition(
+    project: UxpProject,
+    params: PremiereApplyEffectOrTransitionParams,
+  ): Promise<PreparedBatchOperation> {
     if (params.mediaType === "audio") {
       throw new PulseError(
         "ERR_UNSUPPORTED",
@@ -2987,9 +3770,7 @@ export class PremiereUxpHostAdapter implements HostAdapter {
       );
     }
 
-    const project = await this.requireProject();
     const seq = await this.resolveSequence(project, params.sequenceId);
-    const warnings: string[] = [];
 
     if (params.kind === "effect") {
       const resolved = await this.resolveClipTarget(seq, {
@@ -3031,24 +3812,34 @@ export class PremiereUxpHostAdapter implements HostAdapter {
         if (!targetComp) {
           throw new PulseError("ERR_HOST_EXECUTION", `Effect not found on clip: ${params.name}`);
         }
-        await this.runInTransaction(
-          project,
-          "apply_effect_or_transition (remove effect)",
-          activeTx,
-          async (compoundAction) => {
-            compoundAction.addAction(chain.createRemoveComponentAction!(targetComp!));
-          },
-        );
-        const afterCount = (await this.getComponentList(resolved.clip)).length;
+        const removeAction = chain.createRemoveComponentAction(targetComp);
         return {
-          sequenceId: seq.guid,
-          kind: "effect",
-          action: "remove",
-          name: params.name,
-          verified: afterCount < beforeCount,
-          componentCountBefore: beforeCount,
-          componentCountAfter: afterCount,
-          warnings,
+          enqueue: (compoundAction) => {
+            compoundAction.addAction(removeAction);
+          },
+          plannedResult: {
+            sequenceId: seq.guid,
+            kind: "effect",
+            action: "remove",
+            name: params.name,
+            verified: true,
+            componentCountBefore: beforeCount,
+            componentCountAfter: Math.max(0, beforeCount - 1),
+            warnings: [],
+          },
+          finalizeAfterCommit: async () => {
+            const afterCount = (await this.getComponentList(resolved.clip)).length;
+            return {
+              sequenceId: seq.guid,
+              kind: "effect",
+              action: "remove",
+              name: params.name,
+              verified: afterCount < beforeCount,
+              componentCountBefore: beforeCount,
+              componentCountAfter: afterCount,
+              warnings: [],
+            };
+          },
         };
       }
 
@@ -3075,25 +3866,65 @@ export class PremiereUxpHostAdapter implements HostAdapter {
         );
       }
 
-      await this.runInTransaction(
-        project,
-        `apply_effect (${params.name})`,
-        activeTx,
-        async (compoundAction) => {
-          compoundAction.addAction(addActionFn.call(chain, component));
-          if (params.params && Object.keys(params.params).length > 0) {
-            const afterComps = await this.getComponentList(resolved.clip);
+      const actions: UxpAction[] = [addActionFn.call(chain, component)];
+      const appliedUpfrontKeys = new Set<string>();
+
+      // If newly created component already exposes params upfront, prepare them in the same tx
+      if (params.params && Object.keys(params.params).length > 0) {
+        const compParams = await this.getComponentParams(component);
+        if (compParams.length > 0) {
+          for (const [key, val] of Object.entries(params.params)) {
+            const targetKey = key.toLowerCase();
+            for (const p of compParams) {
+              const pName = (await this.readParamName(p)).toLowerCase();
+              if (pName === targetKey && p.createSetValueAction) {
+                actions.push(p.createSetValueAction(val, true));
+                appliedUpfrontKeys.add(targetKey);
+                break;
+              }
+            }
+          }
+        }
+      }
+
+      return {
+        enqueue: (compoundAction) => {
+          for (const action of actions) {
+            compoundAction.addAction(action);
+          }
+        },
+        plannedResult: {
+          sequenceId: seq.guid,
+          kind: "effect",
+          action: "apply",
+          name: params.name,
+          verified: true,
+          componentCountBefore: beforeCount,
+          componentCountAfter: beforeCount + 1,
+          warnings: [],
+        },
+        finalizeAfterCommit: async () => {
+          const warnings: string[] = [];
+          const afterComps = await this.getComponentList(resolved.clip);
+          const afterCount = afterComps.length;
+
+          // Apply any remaining effect parameters after the filter has hydrated on ComponentChain
+          if (params.params && Object.keys(params.params).length > 0 && afterCount > beforeCount) {
             const addedComp = afterComps[afterComps.length - 1];
             if (addedComp) {
               const compParams = await this.getComponentParams(addedComp);
+              const postParamActions: UxpAction[] = [];
               for (const [key, val] of Object.entries(params.params)) {
                 const targetKey = key.toLowerCase();
+                if (appliedUpfrontKeys.has(targetKey)) {
+                  continue;
+                }
                 let applied = false;
                 for (const p of compParams) {
                   const pName = (await this.readParamName(p)).toLowerCase();
                   if (pName === targetKey) {
                     if (p.createSetValueAction) {
-                      compoundAction.addAction(p.createSetValueAction(val, true));
+                      postParamActions.push(p.createSetValueAction(val, true));
                       applied = true;
                     }
                     break;
@@ -3103,21 +3934,27 @@ export class PremiereUxpHostAdapter implements HostAdapter {
                   warnings.push(`Effect parameter not found or read-only: ${key}`);
                 }
               }
+              if (postParamActions.length > 0) {
+                await this.commitActions(
+                  project,
+                  `apply_effect params (${params.name})`,
+                  postParamActions,
+                );
+              }
             }
           }
-        },
-      );
 
-      const afterCount = (await this.getComponentList(resolved.clip)).length;
-      return {
-        sequenceId: seq.guid,
-        kind: "effect",
-        action: "apply",
-        name: params.name,
-        verified: afterCount > beforeCount,
-        componentCountBefore: beforeCount,
-        componentCountAfter: afterCount,
-        warnings,
+          return {
+            sequenceId: seq.guid,
+            kind: "effect",
+            action: "apply",
+            name: params.name,
+            verified: afterCount > beforeCount,
+            componentCountBefore: beforeCount,
+            componentCountAfter: afterCount,
+            warnings,
+          };
+        },
       };
     }
 
@@ -3138,22 +3975,30 @@ export class PremiereUxpHostAdapter implements HostAdapter {
         );
       }
       const beforeTransitions = track.getTransitions ? (await track.getTransitions()).length : 0;
-      await this.runInTransaction(
-        project,
-        `remove_transition (${params.name})`,
-        activeTx,
-        async (compoundAction) => {
-          compoundAction.addAction(resolved.clip.createRemoveVideoTransitionAction!(params.name));
-        },
-      );
-      const afterTransitions = track.getTransitions ? (await track.getTransitions()).length : 0;
+      const removeAction = resolved.clip.createRemoveVideoTransitionAction(params.name);
       return {
-        sequenceId: seq.guid,
-        kind: "transition",
-        action: "remove",
-        name: params.name,
-        verified: afterTransitions < beforeTransitions,
-        warnings,
+        enqueue: (compoundAction) => {
+          compoundAction.addAction(removeAction);
+        },
+        plannedResult: {
+          sequenceId: seq.guid,
+          kind: "transition",
+          action: "remove",
+          name: params.name,
+          verified: true,
+          warnings: [],
+        },
+        finalizeAfterCommit: async () => {
+          const afterTransitions = track.getTransitions ? (await track.getTransitions()).length : 0;
+          return {
+            sequenceId: seq.guid,
+            kind: "transition",
+            action: "remove",
+            name: params.name,
+            verified: afterTransitions < beforeTransitions,
+            warnings: [],
+          };
+        },
       };
     }
 
@@ -3179,31 +4024,53 @@ export class PremiereUxpHostAdapter implements HostAdapter {
     }
 
     const beforeTransitions = track.getTransitions ? (await track.getTransitions()).length : 0;
-    await this.runInTransaction(
-      project,
-      `apply_transition (${params.name})`,
-      activeTx,
-      async (compoundAction) => {
-        compoundAction.addAction(resolved.clip.createAddVideoTransitionAction!(transition, true));
-      },
-    );
-    const afterTransitions = track.getTransitions ? (await track.getTransitions()).length : 0;
-
+    const addAction = resolved.clip.createAddVideoTransitionAction(transition, true);
     return {
-      sequenceId: seq.guid,
-      kind: "transition",
-      action: "apply",
-      name: params.name,
-      verified: afterTransitions > beforeTransitions,
-      warnings,
+      enqueue: (compoundAction) => {
+        compoundAction.addAction(addAction);
+      },
+      plannedResult: {
+        sequenceId: seq.guid,
+        kind: "transition",
+        action: "apply",
+        name: params.name,
+        verified: true,
+        warnings: [],
+      },
+      finalizeAfterCommit: async () => {
+        const afterTransitions = track.getTransitions ? (await track.getTransitions()).length : 0;
+        return {
+          sequenceId: seq.guid,
+          kind: "transition",
+          action: "apply",
+          name: params.name,
+          verified: afterTransitions > beforeTransitions,
+          warnings: [],
+        };
+      },
     };
   }
 
-  private async handleRazorTimeline(
-    params: PremiereRazorTimelineParams,
-    activeTx: UxpCompoundAction | null,
+  private async handleApplyEffectOrTransition(
+    params: PremiereApplyEffectOrTransitionParams,
   ): Promise<Record<string, unknown>> {
     const project = await this.requireProject();
+    const op = await this.prepareApplyEffectOrTransition(project, params);
+    const actions: UxpAction[] = [];
+    op.enqueue({
+      addAction: (a) => actions.push(a),
+    });
+    await this.commitActions(project, `apply_${params.kind} (${params.name})`, actions);
+    return (op.finalizeAfterCommit ? await op.finalizeAfterCommit() : op.plannedResult) as Record<
+      string,
+      unknown
+    >;
+  }
+
+  private async prepareRazorTimeline(
+    project: UxpProject,
+    params: PremiereRazorTimelineParams,
+  ): Promise<PreparedBatchOperation> {
     const seq = await this.resolveSequence(project, params.sequenceId);
     const editor = await this.requireSequenceEditor(seq);
 
@@ -3234,48 +4101,104 @@ export class PremiereUxpHostAdapter implements HostAdapter {
       }
     }
 
-    const tracksSplit: Array<{ mediaType: "video" | "audio"; trackIndex: number }> = [];
-    let clipsCreated = 0;
+    interface RazorTrackPlan {
+      target: { mediaType: "video" | "audio"; trackIndex: number };
+      track: UxpTrack;
+      beforeCount: number;
+      actions: UxpAction[];
+      expectedNewClips: number;
+    }
 
-    await this.runInTransaction(project, "razor_timeline", activeTx, async (compoundAction) => {
-      for (const target of targets) {
-        const track = await this.getTrackAt(seq, target.mediaType, target.trackIndex);
-        const beforeClips = await this.getTrackClips(track);
-        const beforeCount = beforeClips.length;
+    const trackPlans: RazorTrackPlan[] = [];
+    for (const target of targets) {
+      const track = await this.getTrackAt(seq, target.mediaType, target.trackIndex);
+      const beforeClips = await this.getTrackClips(track);
+      const beforeCount = beforeClips.length;
+      const actions: UxpAction[] = [];
+      let expectedNewClips = 0;
 
-        if (editor.createRazorAction) {
-          compoundAction.addAction(
-            editor.createRazorAction(target.mediaType, target.trackIndex, splitTime),
+      if (editor.createRazorAction) {
+        actions.push(editor.createRazorAction(target.mediaType, target.trackIndex, splitTime));
+        for (const clip of beforeClips) {
+          const startSec = readTickTimeSeconds(
+            clip.getStartTime ? await clip.getStartTime() : undefined,
           );
-        } else if (editor.createSplitItemAction) {
-          for (const clip of beforeClips) {
-            const startSec = readTickTimeSeconds(
-              clip.getStartTime ? await clip.getStartTime() : undefined,
-            );
-            const endSec = readTickTimeSeconds(
-              clip.getEndTime ? await clip.getEndTime() : undefined,
-            );
-            if (params.timeSec > startSec && params.timeSec < endSec) {
-              compoundAction.addAction(editor.createSplitItemAction(clip, splitTime));
-            }
+          const endSec = readTickTimeSeconds(clip.getEndTime ? await clip.getEndTime() : undefined);
+          if (params.timeSec > startSec && params.timeSec < endSec) {
+            expectedNewClips += 1;
           }
         }
-
-        const afterCount = (await this.getTrackClips(track)).length;
-        if (afterCount > beforeCount) {
-          clipsCreated += afterCount - beforeCount;
-          tracksSplit.push(target);
+      } else if (editor.createSplitItemAction) {
+        for (const clip of beforeClips) {
+          const startSec = readTickTimeSeconds(
+            clip.getStartTime ? await clip.getStartTime() : undefined,
+          );
+          const endSec = readTickTimeSeconds(clip.getEndTime ? await clip.getEndTime() : undefined);
+          if (params.timeSec > startSec && params.timeSec < endSec) {
+            actions.push(editor.createSplitItemAction(clip, splitTime));
+            expectedNewClips += 1;
+          }
         }
       }
-    });
+
+      trackPlans.push({ target, track, beforeCount, actions, expectedNewClips });
+    }
+
+    const plannedTracksSplit = trackPlans
+      .filter((p) => p.expectedNewClips > 0)
+      .map((p) => p.target);
+    const plannedClipsCreated = trackPlans.reduce((sum, p) => sum + p.expectedNewClips, 0);
 
     return {
-      sequenceId: seq.guid,
-      timeSec: params.timeSec,
-      timecode,
-      tracksSplit,
-      clipsCreated,
+      enqueue: (compoundAction) => {
+        for (const p of trackPlans) {
+          for (const action of p.actions) {
+            compoundAction.addAction(action);
+          }
+        }
+      },
+      plannedResult: {
+        sequenceId: seq.guid,
+        timeSec: params.timeSec,
+        timecode,
+        tracksSplit: plannedTracksSplit,
+        clipsCreated: plannedClipsCreated,
+      },
+      finalizeAfterCommit: async () => {
+        const tracksSplit: Array<{ mediaType: "video" | "audio"; trackIndex: number }> = [];
+        let clipsCreated = 0;
+        for (const p of trackPlans) {
+          const afterCount = (await this.getTrackClips(p.track)).length;
+          if (afterCount > p.beforeCount) {
+            clipsCreated += afterCount - p.beforeCount;
+            tracksSplit.push(p.target);
+          }
+        }
+        return {
+          sequenceId: seq.guid,
+          timeSec: params.timeSec,
+          timecode,
+          tracksSplit,
+          clipsCreated,
+        };
+      },
     };
+  }
+
+  private async handleRazorTimeline(
+    params: PremiereRazorTimelineParams,
+  ): Promise<Record<string, unknown>> {
+    const project = await this.requireProject();
+    const op = await this.prepareRazorTimeline(project, params);
+    const actions: UxpAction[] = [];
+    op.enqueue({
+      addAction: (a) => actions.push(a),
+    });
+    await this.commitActions(project, "razor_timeline", actions);
+    return (op.finalizeAfterCommit ? await op.finalizeAfterCommit() : op.plannedResult) as Record<
+      string,
+      unknown
+    >;
   }
 
   private async handleExportSequence(
@@ -3372,10 +4295,10 @@ export class PremiereUxpHostAdapter implements HostAdapter {
       );
     }
 
-    if (pngBytes.byteLength === 0 || !hasPngSignature(pngBytes)) {
+    if (pngBytes.byteLength === 0 || !hasPngSignature(pngBytes) || !hasPngIendTrailer(pngBytes)) {
       throw new PulseError(
         "ERR_HOST_EXECUTION",
-        "Captured frame bytes are empty or do not contain a valid PNG signature",
+        "Captured frame bytes are empty, truncated, or do not contain a valid PNG signature and IEND trailer",
       );
     }
 
