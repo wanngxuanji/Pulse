@@ -11,7 +11,7 @@
 Pulse connects local AI coding agents (Claude Code, Antigravity, Codex) to running instances of Adobe Premiere Pro and Adobe After Effects over an encrypted loopback WebSocket. Each Adobe app runs its own CEP 12 panel and pairs with a dedicated `stdio` MCP server:
 
 - `pulse-premiere` on `127.0.0.1:19421` exposes 32 MCP tools (24 Premiere Pro tools and 8 local FFmpeg/SFX tools) plus the `pulse://premiere/live-context` resource.
-- `pulse-ae` on `127.0.0.1:19422` exposes 21 MCP tools for After Effects compositions, layers, text animators, masks, effects, and rendering plus the `pulse://ae/live-context` resource.
+- `pulse-ae` on `127.0.0.1:19422` exposes 22 MCP tools for After Effects compositions, layers, text animators, masks, effects, alpha overlay/MOGRT export, and rendering plus the `pulse://ae/live-context` resource.
 
 ![Pulse CEP panels showing Premiere Pro Activity Log with Live Context Bar, After Effects Plugin Catalog, and Security pairing controls](docs/assets/pulse-panel-v1.png)
 
@@ -103,12 +103,12 @@ node tools/installer/dist/cli.js doctor --json
 | `@pulse/protocol`            | `packages/protocol`              | JSON-RPC 2.0 schemas, error codes, host capability types, and `HostAdapter` interface                                                     |
 | `@pulse/security`            | `packages/security`              | Pairing bundles, AES-256-GCM + HMAC WebSocket transport, replay guard, approval gate, DPAPI and Keychain stores                           |
 | `@pulse/media-engine`        | `packages/media-engine`          | FFmpeg/FFprobe runner (`-protocol_whitelist file,pipe`), silence/beat/scene/loudness analysis, PNG compositing, SFX search                |
-| `@pulse/skill-manager`       | `packages/skill-manager`         | Project-scoped skill catalog (`.agents/skills/`, 69 skills including 4 `pulse-*` skills) and deterministic project/video style extractors |
+| `@pulse/skill-manager`       | `packages/skill-manager`         | Project-scoped skill catalog (`.agents/skills/`, 70 skills including 5 `pulse-*` skills) and deterministic project/video style extractors |
 | `@pulse/panel-ui`            | `packages/panel-ui`              | React 19 CEP panel UI (`LiveContextBar`, Activity Log, Plugin Catalog, Security and Confirm Mode controls)                                |
 | `@pulse/premiere-cep-plugin` | `apps/pulse-premiere/cep-plugin` | Premiere Pro CEP 12 bundle, ES3 ExtendScript host, `.mogrt`/LUT/QE effect scanner, `_Pulse_Backups` pruning, clip capture                 |
 | `@pulse/premiere-mcp`        | `apps/pulse-premiere/mcp-server` | `stdio` MCP server exposing 32 tools (24 Premiere Pro + 8 Media/SFX) and `pulse://premiere/live-context`                                  |
 | `@pulse/ae-cep-plugin`       | `apps/pulse-ae/cep-plugin`       | After Effects CEP 12 bundle, ES3 ExtendScript host, text animators, masks/mattes, batch execution, `aerender` clip capture                |
-| `@pulse/ae-mcp`              | `apps/pulse-ae/mcp-server`       | `stdio` MCP server exposing 21 After Effects tools and `pulse://ae/live-context`                                                          |
+| `@pulse/ae-mcp`              | `apps/pulse-ae/mcp-server`       | `stdio` MCP server exposing 22 After Effects tools and `pulse://ae/live-context`                                                          |
 | `@pulse/cli`                 | `tools/installer`                | Cross-platform CLI (`setup`, `pair`, `doctor`, `skills list`, `skills install`)                                                           |
 
 ## Development commands
