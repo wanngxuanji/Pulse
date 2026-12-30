@@ -52,12 +52,7 @@ import {
   removeUxpBridgeSession,
   writeUxpBridgeSession,
 } from "./uxp-bridge-session.js";
-import {
-  computeUxpBridgeMac,
-  encodeBase64Url,
-  generateUxpNonce,
-  verifyUxpBridgeMac,
-} from "./uxp-crypto.js";
+import { computeUxpBridgeMac, encodeBase64Url, verifyUxpBridgeMac } from "./uxp-crypto.js";
 
 const APP_ID = "premiere" as const;
 const LOOPBACK_HOST = "127.0.0.1" as const;
@@ -1021,7 +1016,7 @@ export class PulseUxpBridge {
 
     // Authenticated ready phase
     if (msg.type === "uxp_rpc_response") {
-      this.handleUxpRpcResponse(msg);
+      this.handleUxpRpcResponse(ws, msg);
       return;
     }
 
@@ -1062,7 +1057,7 @@ export class PulseUxpBridge {
     let bridgeMac: string;
     let expectedPanelMac: string;
     try {
-      bridgeNonce = generateUxpNonce();
+      bridgeNonce = encodeBase64Url(randomBytes(24));
       bridgeMac = computeUxpBridgeMac(
         secretB64u,
         "pulse-uxp-bridge-v1",
@@ -1140,15 +1135,19 @@ export class PulseUxpBridge {
     };
     await sendJson(ws, ready);
 
+    if (!this.running || this.activeUxpSocket !== ws) {
+      return;
+    }
+
     this.updateSnapshot({
       capabilities: state.capabilities,
       lastError: null,
     });
   }
 
-  private handleUxpRpcResponse(msg: UxpRpcResponseMessage): void {
+  private handleUxpRpcResponse(ws: WebSocket, msg: UxpRpcResponseMessage): void {
     const entry = this.pendingRpcs.get(msg.id);
-    if (!entry) {
+    if (!entry || entry.ws !== ws) {
       return;
     }
     if (msg.ok) {
@@ -1194,6 +1193,19 @@ export class PulseUxpBridge {
         }
       });
 
+      if (!this.running) {
+        if (!socket.destroyed && socket.writable) {
+          socket.write("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n", () => {
+            if (!socket.destroyed) {
+              socket.destroy();
+            }
+          });
+        } else if (!socket.destroyed) {
+          socket.destroy();
+        }
+        return;
+      }
+
       if (!isLoopbackRemoteAddress(req.socket.remoteAddress) || hasNonEmptyOriginHeader(req)) {
         if (!socket.destroyed && socket.writable) {
           socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n", () => {
@@ -1237,13 +1249,14 @@ export class PulseUxpBridge {
         httpServer.listen(this.requestedBridgePort, LOOPBACK_HOST);
       });
 
+      this.bridgeHttpServer = httpServer;
+      this.bridgeWss = wss;
+
       const bridgeAddr = httpServer.address();
       if (bridgeAddr === null || typeof bridgeAddr === "string") {
         throw new PulseError("ERR_HOST_EXECUTION", "UXP bridge failed to resolve TCP port");
       }
 
-      this.bridgeHttpServer = httpServer;
-      this.bridgeWss = wss;
       this.boundBridgePort = bridgeAddr.port;
 
       this.unsubscribeLogs?.();
@@ -1258,17 +1271,6 @@ export class PulseUxpBridge {
       const startedPanel = await this.panelServer.start();
       this.boundPanelPort = startedPanel.port;
 
-      await writeUxpBridgeSession(this.sessionFilePath, {
-        protocolVersion: UXP_BRIDGE_PROTOCOL_VERSION,
-        host: LOOPBACK_HOST,
-        bridgePort: bridgeAddr.port,
-        panelPort: startedPanel.port,
-        secret: secretB64u,
-        pid: process.pid,
-        updatedAt: Math.max(0, Math.floor(this.now())),
-      });
-      this.sessionFileWritten = true;
-
       const pairedClients = await this.secretStore.listAgentIds(APP_ID).catch(() => []);
       const connectedClients = this.panelServer.getConnectedClientIds();
       this.running = true;
@@ -1282,6 +1284,17 @@ export class PulseUxpBridge {
         lastError: null,
         ...this.syncPolicyPatch(),
       });
+
+      await writeUxpBridgeSession(this.sessionFilePath, {
+        protocolVersion: UXP_BRIDGE_PROTOCOL_VERSION,
+        host: LOOPBACK_HOST,
+        bridgePort: bridgeAddr.port,
+        panelPort: startedPanel.port,
+        secret: secretB64u,
+        pid: process.pid,
+        updatedAt: Math.max(0, Math.floor(this.now())),
+      });
+      this.sessionFileWritten = true;
 
       return this.getStatus();
     } catch (err) {
@@ -1304,6 +1317,21 @@ export class PulseUxpBridge {
       this.cleanupBridgeSocketState(ws);
     }
 
+    const wss = this.bridgeWss;
+    const httpServer = this.bridgeHttpServer;
+    this.bridgeWss = null;
+    this.bridgeHttpServer = null;
+    this.boundBridgePort = null;
+    this.boundPanelPort = null;
+
+    // Stop accepting new TCP connections immediately before draining active sockets.
+    const httpClosePromise =
+      httpServer !== null
+        ? new Promise<void>((resolve) => {
+            httpServer.close(() => resolve());
+          })
+        : Promise.resolve();
+
     const sockets = [...this.bridgeSockets];
     this.bridgeSockets.clear();
     this.activeUxpSocket = null;
@@ -1311,13 +1339,6 @@ export class PulseUxpBridge {
     this.uxpCapabilities = null;
 
     await Promise.all(sockets.map((ws) => closeSocketGracefully(ws, 1001, "Bridge shutting down")));
-
-    const wss = this.bridgeWss;
-    const httpServer = this.bridgeHttpServer;
-    this.bridgeWss = null;
-    this.bridgeHttpServer = null;
-    this.boundBridgePort = null;
-    this.boundPanelPort = null;
 
     if (wss !== null) {
       await new Promise<void>((resolve) => {
@@ -1327,9 +1348,7 @@ export class PulseUxpBridge {
 
     if (httpServer !== null) {
       httpServer.closeAllConnections?.();
-      await new Promise<void>((resolve) => {
-        httpServer.close(() => resolve());
-      });
+      await httpClosePromise;
     }
 
     await this.panelServer.stop();

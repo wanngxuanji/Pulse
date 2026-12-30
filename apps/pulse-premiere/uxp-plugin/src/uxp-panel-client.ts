@@ -8,6 +8,7 @@ import {
   type HostAdapter,
   type LiveContextSummary,
   type PremiereGetLiveContextResult,
+  type PulseErrorCode,
   type UxpAuthMessage,
   type UxpBridgeMessage,
   type UxpEventMessage,
@@ -60,6 +61,12 @@ export interface UxpWebSocketLike {
 export interface UxpPanelVisibilitySource {
   getVisibilityState(): "visible" | "hidden";
   subscribe(cb: () => void): () => void;
+}
+
+export interface UxpPanelConnectionEvent {
+  connected: boolean;
+  reason?: string;
+  errorCode?: PulseErrorCode;
 }
 
 export interface UxpPanelClientOptions {
@@ -263,9 +270,11 @@ export class UxpPanelClient {
   private readonly handshakeTimeoutMs: number;
   private readonly now: () => number;
   private readonly panelStateListeners = new Set<(snapshot: UxpPanelStateSnapshot) => void>();
+  private readonly connectionStateListeners = new Set<(event: UxpPanelConnectionEvent) => void>();
 
   private socket: UxpWebSocketLike | null = null;
   private detachSocket: (() => void) | null = null;
+  private abortInFlightConnect: (() => void) | null = null;
   private connected = false;
   private sessionId: string | null = null;
   private latestSnapshot: UxpPanelStateSnapshot | null = null;
@@ -327,6 +336,23 @@ export class UxpPanelClient {
     return () => {
       this.panelStateListeners.delete(listener);
     };
+  }
+
+  onConnectionStateChange(listener: (event: UxpPanelConnectionEvent) => void): () => void {
+    this.connectionStateListeners.add(listener);
+    return () => {
+      this.connectionStateListeners.delete(listener);
+    };
+  }
+
+  private emitConnectionState(event: UxpPanelConnectionEvent): void {
+    for (const listener of this.connectionStateListeners) {
+      try {
+        listener(event);
+      } catch {
+        // Isolate subscriber exceptions from transport handling.
+      }
+    }
   }
 
   private emitPanelState(snapshot: UxpPanelStateSnapshot): void {
@@ -394,12 +420,19 @@ export class UxpPanelClient {
         }
       };
 
+      const clearAbortHook = () => {
+        if (this.abortInFlightConnect === abortThisConnect) {
+          this.abortInFlightConnect = null;
+        }
+      };
+
       const failHandshake = (err: PulseError, closeCode?: number) => {
         if (handshakeSettled) {
           return;
         }
         handshakeSettled = true;
         clearTimer();
+        clearAbortHook();
         if (this.socket === ws) {
           this.detachSocket?.();
           this.detachSocket = null;
@@ -416,6 +449,11 @@ export class UxpPanelClient {
         }
         reject(err);
       };
+
+      const abortThisConnect = () => {
+        failHandshake(new PulseError("ERR_HOST_UNREACHABLE", "UXP panel client disconnected"));
+      };
+      this.abortInFlightConnect = abortThisConnect;
 
       handshakeTimer = setTimeout(() => {
         failHandshake(new PulseError("ERR_TIMEOUT", "UXP bridge handshake timed out"), 4008);
@@ -578,8 +616,10 @@ export class UxpPanelClient {
             phase = "ready";
             handshakeSettled = true;
             clearTimer();
+            clearAbortHook();
             this.connected = true;
             this.sessionId = msg.sessionId;
+            this.emitConnectionState({ connected: true });
             this.startLiveContextPoller(epoch);
             resolve();
           }
@@ -634,11 +674,22 @@ export class UxpPanelClient {
     this.detachSocket = null;
     this.socket = null;
 
+    const isAuthError = closeCode === AUTH_INVALID_CLOSE_CODE;
+    this.emitConnectionState({
+      connected: false,
+      ...(isAuthError
+        ? {
+            errorCode: "ERR_AUTH_INVALID" as const,
+            reason: "UXP bridge rejected authentication",
+          }
+        : { reason: "Disconnected from PulseUxpBridge" }),
+    });
+
     if (
       !this.manuallyDisconnected &&
       epoch === this.connectEpoch &&
       this.reconnectDelayMs > 0 &&
-      closeCode !== AUTH_INVALID_CLOSE_CODE
+      !isAuthError
     ) {
       this.scheduleReconnect(epoch);
     }
@@ -660,8 +711,20 @@ export class UxpPanelClient {
       if (this.manuallyDisconnected || epoch !== this.connectEpoch) {
         return;
       }
-      void this.connect().catch(() => {
-        if (!this.manuallyDisconnected && this.reconnectDelayMs > 0) {
+      void this.connect().catch((err) => {
+        if (this.manuallyDisconnected) {
+          return;
+        }
+        if (err instanceof PulseError && err.code === "ERR_AUTH_INVALID") {
+          this.clearReconnectTimer();
+          this.emitConnectionState({
+            connected: false,
+            errorCode: "ERR_AUTH_INVALID",
+            reason: err.message,
+          });
+          return;
+        }
+        if (this.reconnectDelayMs > 0) {
           this.scheduleReconnect(this.connectEpoch);
         }
       });
@@ -907,6 +970,13 @@ export class UxpPanelClient {
     this.unsubscribeVisibility?.();
     this.unsubscribeVisibility = null;
 
+    const wasConnected = this.connected;
+    const abortConnect = this.abortInFlightConnect;
+    this.abortInFlightConnect = null;
+    if (abortConnect !== null) {
+      abortConnect();
+    }
+
     const ws = this.socket;
     this.detachSocket?.();
     this.detachSocket = null;
@@ -920,6 +990,10 @@ export class UxpPanelClient {
       } catch {
         // Ignore teardown errors on already-closed sockets.
       }
+    }
+
+    if (wasConnected) {
+      this.emitConnectionState({ connected: false, reason: "UXP panel disconnected" });
     }
   }
 }

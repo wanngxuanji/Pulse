@@ -58,6 +58,7 @@ export {
 export {
   UxpPanelClient,
   type UxpPanelClientOptions,
+  type UxpPanelConnectionEvent,
   type UxpPanelVisibilitySource,
   type UxpWebSocketCloseEventLike,
   type UxpWebSocketLike,

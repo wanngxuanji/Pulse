@@ -17,7 +17,7 @@ import {
 } from "@pulse/protocol";
 import { MemorySecretStore, PulseAgentClient } from "@pulse/security";
 import { afterEach, describe, expect, it } from "vitest";
-import { WebSocket } from "ws";
+import { WebSocket, WebSocketServer } from "ws";
 import {
   DEFAULT_UXP_BRIDGE_PORT,
   PremiereUxpHostAdapter,
@@ -35,6 +35,7 @@ import {
   type PremiereUxpApi,
   type UxpAction,
   type UxpMarker,
+  type UxpPanelConnectionEvent,
   type UxpProject,
   type UxpSequence,
   type UxpTickTime,
@@ -491,6 +492,14 @@ describe("uxp-bridge-session (atomic persistence, 0600 permissions, symlink reje
       code: "ERR_PERMISSION_DENIED",
     });
 
+    // removeUxpBridgeSession must also refuse symlinked parent directories and leave real files intact
+    const realTargetFile = path.join(realDir, "uxp-bridge-session.json");
+    await fs.writeFile(realTargetFile, JSON.stringify(sample), "utf8");
+    await expect(removeUxpBridgeSession(sessionInLinkedDir)).rejects.toMatchObject({
+      code: "ERR_PERMISSION_DENIED",
+    });
+    expect(await fs.stat(realTargetFile)).toBeTruthy();
+
     // Also test direct symlinked file when OS permits creating file symlinks
     const realFile = path.join(realDir, "real-session.json");
     await fs.writeFile(realFile, JSON.stringify(sample), "utf8");
@@ -915,6 +924,111 @@ describe("PulseUxpBridge + UxpPanelClient end-to-end loopback integration", () =
     // 4. bridge.stop() removes uxp-bridge-session.json
     await bridge.stop();
     expect(await readUxpBridgeSession(sessionFilePath)).toBeNull();
+  });
+
+  it("aborts an in-flight handshake promptly on disconnect() without waiting for handshakeTimeoutMs", async () => {
+    // Silent WebSocket server that accepts upgrade but never replies to uxp_hello
+    const silentWss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await new Promise<void>((resolve) => silentWss.once("listening", resolve));
+    const addr = silentWss.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+    cleanups.push(
+      () =>
+        new Promise<void>((resolve) => {
+          for (const client of silentWss.clients) {
+            client.terminate();
+          }
+          silentWss.close(() => resolve());
+        }),
+    );
+
+    const mock = createDeferredMockPremiereUxpApi();
+    const client = new UxpPanelClient({
+      bridgeUrl: `ws://127.0.0.1:${port}`,
+      bridgeSecret: encodeBase64Url(randomBytes(32)),
+      adapter: new PremiereUxpHostAdapter({ api: mock.api }),
+      liveContextPollMs: 0,
+      handshakeTimeoutMs: 10_000,
+      webSocketFactory: (url) => new WebSocket(url),
+    });
+
+    const helloReceived = new Promise<void>((resolve) => {
+      silentWss.once("connection", (ws) => {
+        ws.once("message", () => resolve());
+      });
+    });
+
+    const startedAt = Date.now();
+    const connectPromise = client.connect();
+    await helloReceived;
+
+    await client.disconnect();
+    await expect(connectPromise).rejects.toMatchObject({
+      code: "ERR_HOST_UNREACHABLE",
+    });
+    expect(Date.now() - startedAt).toBeLessThan(2_000);
+  });
+
+  it("stops auto-reconnecting on ERR_AUTH_INVALID (rotated bridge secret) and notifies connection-state listeners", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "pulse-uxp-reconnect-"));
+    cleanups.push(async () => {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    });
+
+    const sessionFilePath = path.join(tmpDir, "session", "uxp-bridge-session.json");
+    const secretStore = new MemorySecretStore();
+
+    const bridge1 = new PulseUxpBridge({
+      secretStore,
+      port: 0,
+      bridgePort: 0,
+      sessionFilePath,
+    });
+    cleanups.push(() => bridge1.stop());
+    const status1 = await bridge1.start();
+    const session1 = await readUxpBridgeSession(sessionFilePath);
+    expect(session1).not.toBeNull();
+
+    let socketAttempts = 0;
+    const events: UxpPanelConnectionEvent[] = [];
+    const client = new UxpPanelClient({
+      bridgeUrl: `ws://127.0.0.1:${status1.bridgePort}`,
+      bridgeSecret: session1!.secret,
+      adapter: new PremiereUxpHostAdapter({ api: createDeferredMockPremiereUxpApi().api }),
+      liveContextPollMs: 0,
+      reconnectDelayMs: 40,
+      webSocketFactory: (url) => {
+        socketAttempts += 1;
+        return new WebSocket(url);
+      },
+    });
+    cleanups.push(() => client.disconnect());
+    client.onConnectionStateChange((ev) => events.push(ev));
+
+    await client.connect();
+    expect(events.some((e) => e.connected)).toBe(true);
+
+    // Stop bridge1 and start bridge2 on the same bridgePort with a newly rotated secret
+    await bridge1.stop();
+    const bridge2 = new PulseUxpBridge({
+      secretStore,
+      port: 0,
+      bridgePort: status1.bridgePort,
+      sessionFilePath,
+    });
+    cleanups.push(() => bridge2.stop());
+    await bridge2.start();
+
+    // Wait for reconnect to hit bridge2 and fail with ERR_AUTH_INVALID
+    const authErrEvent = await waitForCondition(() =>
+      events.find((e) => !e.connected && e.errorCode === "ERR_AUTH_INVALID"),
+    );
+    expect(authErrEvent.errorCode).toBe("ERR_AUTH_INVALID");
+
+    // Verify reconnect loop stopped cleanly (no further attempts over ~160ms = 4x reconnectDelayMs)
+    const attemptsAfterAuthFail = socketAttempts;
+    await new Promise((resolve) => setTimeout(resolve, 160));
+    expect(socketAttempts).toBe(attemptsAfterAuthFail);
   });
 });
 

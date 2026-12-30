@@ -72,17 +72,32 @@ function getStorage(): UxpStorageLike | null {
   return null;
 }
 
+declare const require: ((moduleId: string) => unknown) | undefined;
+
 function loadUxpModule(): UxpModuleLike | null {
-  const req = (globalThis as { require?: (id: string) => unknown }).require;
-  if (typeof req !== "function") {
-    return null;
+  const globalReq = (globalThis as { require?: unknown }).require;
+  const candidates: Array<(moduleId: string) => unknown> = [];
+  if (typeof require === "function") {
+    candidates.push(require);
   }
-  try {
-    const mod = req("uxp");
-    return typeof mod === "object" && mod !== null ? (mod as UxpModuleLike) : null;
-  } catch {
-    return null;
+  if (typeof globalReq === "function") {
+    const fn = globalReq as (moduleId: string) => unknown;
+    if (!candidates.includes(fn)) {
+      candidates.push(fn);
+    }
   }
+
+  for (const req of candidates) {
+    try {
+      const mod = req("uxp");
+      if (typeof mod === "object" && mod !== null) {
+        return mod as UxpModuleLike;
+      }
+    } catch {
+      // Try fallback require candidate.
+    }
+  }
+  return null;
 }
 
 function readSavedConfig(): SavedBridgeConfig | null {
@@ -326,9 +341,31 @@ class PulseUxpPanelController {
     });
 
     client.onPanelState((nextSnapshot) => {
+      if (this.client !== client) {
+        return;
+      }
       this.snapshot = nextSnapshot;
       this.bridgeConnected = client.isConnected();
       this.localError = null;
+      this.render();
+    });
+
+    client.onConnectionStateChange((event) => {
+      if (this.client !== client) {
+        return;
+      }
+      this.bridgeConnected = event.connected;
+      if (!event.connected) {
+        this.snapshot = null;
+        if (event.errorCode === "ERR_AUTH_INVALID") {
+          this.localError =
+            "Bridge secret mismatch (session rotated). Reload uxp-bridge-session.json to reconnect.";
+        } else if (event.reason) {
+          this.localError = event.reason;
+        }
+      } else {
+        this.localError = null;
+      }
       this.render();
     });
 

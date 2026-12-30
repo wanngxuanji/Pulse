@@ -350,18 +350,23 @@ export function computeUxpBridgeMac(
 export function verifyUxpBridgeMac(expected: string, provided: string): boolean {
   const expectedBytes = decodeBase64Url(expected);
   const providedBytes = decodeBase64Url(provided);
-  if (
-    expectedBytes === null ||
-    providedBytes === null ||
-    expectedBytes.length !== MAC_BYTES_LENGTH ||
-    providedBytes.length !== MAC_BYTES_LENGTH
-  ) {
-    return false;
-  }
+  try {
+    if (
+      expectedBytes === null ||
+      providedBytes === null ||
+      expectedBytes.length !== MAC_BYTES_LENGTH ||
+      providedBytes.length !== MAC_BYTES_LENGTH
+    ) {
+      return false;
+    }
 
-  let diff = 0;
-  for (let i = 0; i < MAC_BYTES_LENGTH; i += 1) {
-    diff |= expectedBytes[i]! ^ providedBytes[i]!;
+    let diff = 0;
+    for (let i = 0; i < MAC_BYTES_LENGTH; i += 1) {
+      diff |= expectedBytes[i]! ^ providedBytes[i]!;
+    }
+    return diff === 0;
+  } finally {
+    expectedBytes?.fill(0);
+    providedBytes?.fill(0);
   }
-  return diff === 0;
 }

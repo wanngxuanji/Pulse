@@ -69,7 +69,18 @@ async function assertSafeParentDirectory(
       if (!opts.createIfMissing) {
         return false;
       }
-      await mkdir(parentDir, { recursive: true, mode: 0o700 });
+      try {
+        await mkdir(parentDir, { recursive: true, mode: 0o700 });
+      } catch (mkdirErr) {
+        const mkdirCode = getErrorCode(mkdirErr);
+        if (mkdirCode === "EPERM" || mkdirCode === "EACCES") {
+          throw new PulseError(
+            "ERR_PERMISSION_DENIED",
+            "Permission denied creating UXP bridge session directory",
+          );
+        }
+        throw new PulseError("ERR_HOST_EXECUTION", "Failed to create UXP bridge session directory");
+      }
       st = await lstat(parentDir);
     } else {
       throw new PulseError("ERR_HOST_EXECUTION", "Failed to inspect UXP bridge session directory");
@@ -92,7 +103,21 @@ async function assertSafeParentDirectory(
       );
     }
     if (opts.createIfMissing) {
-      await chmod(parentDir, 0o700);
+      try {
+        await chmod(parentDir, 0o700);
+      } catch (chmodErr) {
+        const chmodCode = getErrorCode(chmodErr);
+        if (chmodCode === "EPERM" || chmodCode === "EACCES") {
+          throw new PulseError(
+            "ERR_PERMISSION_DENIED",
+            "Permission denied setting 0700 on UXP bridge session directory",
+          );
+        }
+        throw new PulseError(
+          "ERR_HOST_EXECUTION",
+          "Failed to set permissions on UXP bridge session directory",
+        );
+      }
       st = await lstat(parentDir);
       if (st.isSymbolicLink() || !st.isDirectory()) {
         throw new PulseError(
@@ -169,9 +194,6 @@ export async function writeUxpBridgeSession(
     }
 
     await renameWithRetry(tmpPath, resolvedPath);
-    if (process.platform !== "win32") {
-      await chmod(resolvedPath, 0o600);
-    }
   } catch (err) {
     await unlink(tmpPath).catch(() => undefined);
     if (err instanceof PulseError) {
@@ -216,11 +238,36 @@ export async function readUxpBridgeSession(filePath: string): Promise<UxpBridgeS
     const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
     const handle = await open(resolvedPath, flags);
     try {
+      const fdStat = await handle.stat();
+      if (!fdStat.isFile()) {
+        throw new PulseError(
+          "ERR_PERMISSION_DENIED",
+          "UXP bridge session target must be a regular file",
+        );
+      }
+      if (process.platform !== "win32") {
+        const currentUid = process.getuid?.();
+        if (currentUid !== undefined && fdStat.uid !== currentUid) {
+          throw new PulseError(
+            "ERR_PERMISSION_DENIED",
+            "UXP bridge session file is not owned by the current user",
+          );
+        }
+        if ((fdStat.mode & 0o077) !== 0) {
+          throw new PulseError(
+            "ERR_PERMISSION_DENIED",
+            "UXP bridge session file must not be group- or world-accessible",
+          );
+        }
+      }
       rawText = await handle.readFile({ encoding: "utf8" });
     } finally {
       await handle.close();
     }
   } catch (err) {
+    if (err instanceof PulseError) {
+      throw err;
+    }
     const code = getErrorCode(err);
     if (code === "ENOENT") {
       return null;
@@ -251,9 +298,16 @@ export async function readUxpBridgeSession(filePath: string): Promise<UxpBridgeS
   return validated.data;
 }
 
-/** Removes `uxp-bridge-session.json` safely, ignoring `ENOENT` and never unlinking symlinks. */
+/** Removes `uxp-bridge-session.json` safely, ignoring `ENOENT` and rejecting symlinked parents/targets. */
 export async function removeUxpBridgeSession(filePath: string): Promise<void> {
   const resolvedPath = assertValidFilePath(filePath);
+  const parentExists = await assertSafeParentDirectory(path.dirname(resolvedPath), {
+    createIfMissing: false,
+  });
+  if (!parentExists) {
+    return;
+  }
+
   try {
     const st = await lstat(resolvedPath);
     if (st.isSymbolicLink() || !st.isFile()) {
