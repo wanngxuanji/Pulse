@@ -1,12 +1,13 @@
 ﻿# Pulse — Local Video Editing & Motion Skills Catalog
 
-> **Active Craft Skills (65 skills, MIT / Apache-2.0):** nằm cục bộ trong `.agents/skills/` của dự án **Pulse** (không cài global). Hoàn toàn không xung đột tool với Pulse MCP.
+> **Active Local Skills (70 skills — 5 Pulse-Native MIT + 65 Craft Skills MIT / Apache-2.0):** nằm cục bộ trong `.agents/skills/` của dự án **Pulse** (không cài global). Hoàn toàn không xung đột tool với Pulse MCP.
 > **Reference Adobe-Bridge Skills (13 skills):** tách riêng vào `docs/reference-skills/` chỉ để đội ngũ tham khảo kiến trúc/kỹ thuật Adobe (không phát hành trong gói skill cài cho người dùng).
 
-## 1. Active Local Craft Skills (65)
+## 1. Active Local Skills (70)
 
 | Nhóm                           | Số lượng | Repo nguồn                                                                                                                                                                 |
 | :----------------------------- | :------: | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Pulse-Native**               |    5     | Pulse first-party (`.agents/skills/pulse-*`)                                                                                                                               |
 | **Color Grading**              |    1     | [`kajisho5/color-grading-skill`](https://github.com/kajisho5/color-grading-skill)                                                                                          |
 | **Motion & Sound**             |    4     | [`whaleyxbt/claude-motion`](https://github.com/whaleyxbt/claude-motion)                                                                                                    |
 | **Motion Craft (HyperFrames)** |    6     | [`heygen-com/hyperframes`](https://github.com/heygen-com/hyperframes)                                                                                                      |
@@ -18,6 +19,16 @@
 | **Video Editing & FFmpeg**     |    1     | [`kajisho5/ffmpeg-skill`](https://github.com/kajisho5/ffmpeg-skill)                                                                                                        |
 | **Video Editing Pipeline**     |    7     | [`EditAtlas/skills`](https://github.com/EditAtlas/skills)                                                                                                                  |
 | **Video Editing Toolkit**      |    26    | [`iamaanahmad/agents-video-editing-skills`](https://github.com/iamaanahmad/agents-video-editing-skills)                                                                    |
+
+### Pulse-Native (5)
+
+| Skill                      | Đường dẫn                                          | Nguồn             | Commit | License |
+| :------------------------- | :------------------------------------------------- | :---------------- | :----: | :------ |
+| `pulse-ae-motion-craft`    | `.agents/skills/pulse-ae-motion-craft/SKILL.md`    | Pulse first-party | local  | MIT     |
+| `pulse-learn-from-project` | `.agents/skills/pulse-learn-from-project/SKILL.md` | Pulse first-party | local  | MIT     |
+| `pulse-learn-from-video`   | `.agents/skills/pulse-learn-from-video/SKILL.md`   | Pulse first-party | local  | MIT     |
+| `pulse-pr-ae-roundtrip`    | `.agents/skills/pulse-pr-ae-roundtrip/SKILL.md`    | Pulse first-party | local  | MIT     |
+| `pulse-premiere-coeditor`  | `.agents/skills/pulse-premiere-coeditor/SKILL.md`  | Pulse first-party | local  | MIT     |
 
 ### Color Grading (1)
 
