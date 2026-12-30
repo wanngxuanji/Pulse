@@ -1,7 +1,7 @@
 ---
 name: pulse-premiere-coeditor
 description: Co-edit directly inside a live Adobe Premiere Pro project with Pulse MCP — inspect playhead and selection context, edit the active sequence in place with silent _Pulse_Backups checkpoints, discover installed effects/transitions/MOGRTs/LUTs, inspect clip effects, place MOGRTs, run atomic batch edits, verify motion/audio via premiere_capture_clip and premiere_capture_frame, and mix EditAtlas/local SFX with linear dB gain scaling.
-license: MIT
+license: SEE LICENSE IN LICENSE
 tags: [pulse, premiere-pro, co-editor, mogrt, sfx, mixing, batch, video-vision]
 ---
 

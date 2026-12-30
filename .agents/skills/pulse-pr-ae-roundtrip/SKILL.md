@@ -1,7 +1,7 @@
 ---
 name: pulse-pr-ae-roundtrip
 description: Round-trip motion graphics between Adobe Premiere Pro and After Effects via Pulse MCP — match Premiere sequence resolution, frame rate, and playhead timecode in AE, render verified alpha-channel overlays (ProRes 4444 / PNG) or editable .mogrt templates with ae_render_overlay, checkpoint the sequence, place on upper tracks, and verify the final composite.
-license: MIT
+license: SEE LICENSE IN LICENSE
 tags: [pulse, premiere-pro, after-effects, roundtrip, alpha-overlay, mogrt, prores-4444]
 ---
 

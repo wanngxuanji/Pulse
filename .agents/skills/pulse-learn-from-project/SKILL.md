@@ -1,7 +1,7 @@
 ---
 name: pulse-learn-from-project
 description: Extract deterministic editing or motion-design telemetry from a live Adobe Premiere Pro or After Effects project via Pulse MCP (zero external LLM API keys) and compile it into a reusable project-local SKILL.md and executable JSON recipe.
-license: MIT
+license: SEE LICENSE IN LICENSE
 tags: [pulse, learning, project-style, premiere-pro, after-effects, recipe]
 ---
 
@@ -44,7 +44,7 @@ Interpret the returned JSON strictly from measured evidence (never invent metric
 Write the learned style strictly inside the user's workspace (never into global user agent folders unless explicitly requested):
 
 1. **Project Skill (`./.agents/skills/<style-slug>/SKILL.md`):**
-   - YAML frontmatter with `name`, `description`, `license: MIT` (or project license), and `tags`.
+   - YAML frontmatter with `name`, `description`, `license` (project license), and `tags`.
    - Concrete numeric guardrails derived from the telemetry: target resolution/fps, ASL range, cuts/min, track layout, signature effect stack, and QA checkpoints.
 2. **Executable Batch Recipe (`./.agents/skills/<style-slug>/recipe.json`):**
    - Parameterized `premiere_batch_execute` or `ae_batch_execute` step template using exact `matchName`s discovered in the project so future edits replay the look cleanly in one call.

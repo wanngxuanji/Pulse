@@ -98,18 +98,18 @@ node tools/installer/dist/cli.js doctor --json
 
 ## Workspace layout
 
-| Package                      | Path                             | Purpose                                                                                                                                   |
-| :--------------------------- | :------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------- |
-| `@pulse/protocol`            | `packages/protocol`              | JSON-RPC 2.0 schemas, error codes, host capability types, and `HostAdapter` interface                                                     |
-| `@pulse/security`            | `packages/security`              | Pairing bundles, AES-256-GCM + HMAC WebSocket transport, replay guard, approval gate, DPAPI and Keychain stores                           |
-| `@pulse/media-engine`        | `packages/media-engine`          | FFmpeg/FFprobe runner (`-protocol_whitelist file,pipe`), silence/beat/scene/loudness analysis, PNG compositing, SFX search                |
-| `@pulse/skill-manager`       | `packages/skill-manager`         | Project-scoped skill catalog (`.agents/skills/`, 70 skills including 5 `pulse-*` skills) and deterministic project/video style extractors |
-| `@pulse/panel-ui`            | `packages/panel-ui`              | React 19 CEP panel UI (`LiveContextBar`, Activity Log, Plugin Catalog, Security and Confirm Mode controls)                                |
-| `@pulse/premiere-cep-plugin` | `apps/pulse-premiere/cep-plugin` | Premiere Pro CEP 12 bundle, ES3 ExtendScript host, `.mogrt`/LUT/QE effect scanner, `_Pulse_Backups` pruning, clip capture                 |
-| `@pulse/premiere-mcp`        | `apps/pulse-premiere/mcp-server` | `stdio` MCP server exposing 32 tools (24 Premiere Pro + 8 Media/SFX) and `pulse://premiere/live-context`                                  |
-| `@pulse/ae-cep-plugin`       | `apps/pulse-ae/cep-plugin`       | After Effects CEP 12 bundle, ES3 ExtendScript host, text animators, masks/mattes, batch execution, `aerender` clip capture                |
-| `@pulse/ae-mcp`              | `apps/pulse-ae/mcp-server`       | `stdio` MCP server exposing 22 After Effects tools and `pulse://ae/live-context`                                                          |
-| `@pulse/cli`                 | `tools/installer`                | Cross-platform CLI (`setup`, `pair`, `doctor`, `skills list`, `skills install`)                                                           |
+| Package                      | Path                             | Purpose                                                                                                                              |
+| :--------------------------- | :------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------- |
+| `@pulse/protocol`            | `packages/protocol`              | JSON-RPC 2.0 schemas, error codes, host capability types, and `HostAdapter` interface                                                |
+| `@pulse/security`            | `packages/security`              | Pairing bundles, AES-256-GCM + HMAC WebSocket transport, replay guard, approval gate, DPAPI and Keychain stores                      |
+| `@pulse/media-engine`        | `packages/media-engine`          | FFmpeg/FFprobe runner (`-protocol_whitelist file,pipe`), silence/beat/scene/loudness analysis, PNG compositing, SFX search           |
+| `@pulse/skill-manager`       | `packages/skill-manager`         | Project-scoped skill catalog (`.agents/skills/pulse-*`, 5 first-party Pulse skills) and deterministic project/video style extractors |
+| `@pulse/panel-ui`            | `packages/panel-ui`              | React 19 CEP panel UI (`LiveContextBar`, Activity Log, Plugin Catalog, Security and Confirm Mode controls)                           |
+| `@pulse/premiere-cep-plugin` | `apps/pulse-premiere/cep-plugin` | Premiere Pro CEP 12 bundle, ES3 ExtendScript host, `.mogrt`/LUT/QE effect scanner, `_Pulse_Backups` pruning, clip capture            |
+| `@pulse/premiere-mcp`        | `apps/pulse-premiere/mcp-server` | `stdio` MCP server exposing 32 tools (24 Premiere Pro + 8 Media/SFX) and `pulse://premiere/live-context`                             |
+| `@pulse/ae-cep-plugin`       | `apps/pulse-ae/cep-plugin`       | After Effects CEP 12 bundle, ES3 ExtendScript host, text animators, masks/mattes, batch execution, `aerender` clip capture           |
+| `@pulse/ae-mcp`              | `apps/pulse-ae/mcp-server`       | `stdio` MCP server exposing 22 After Effects tools and `pulse://ae/live-context`                                                     |
+| `@pulse/cli`                 | `tools/installer`                | Cross-platform CLI (`setup`, `pair`, `doctor`, `skills list`, `skills install`)                                                      |
 
 ## Development commands
 
@@ -128,11 +128,13 @@ pnpm test
 - [CLI, Co-Editor, Motion, and Learning Guide](docs/guides/m3-cli-and-coeditor-guide.md)
 - [Premiere Pro 2025 Smoke Checklist](docs/guides/premiere-2025-smoke-checklist.md)
 - [After Effects 2025 Smoke Checklist](docs/guides/ae-2025-smoke-checklist.md)
-- [Architecture Design Spec](docs/superpowers/specs/2026-12-27-pulse-architecture-design.md)
+- [Premiere Pro UXP Parity Audit](docs/architecture/premiere-uxp-parity-audit.md)
 - [Skills Catalog](docs/skills-catalog.md)
-- [Contributing](CONTRIBUTING.md)
-- [Code of Conduct](CODE_OF_CONDUCT.md)
+
+## Development Note
+
+Pulse is a personal, solo-developed project published for reference and personal use. Unsolicited external pull requests are not accepted.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+Source-Available (personal, non-commercial use only). See [LICENSE](LICENSE).

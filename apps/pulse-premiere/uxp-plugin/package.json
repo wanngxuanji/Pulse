@@ -1,7 +1,7 @@
 {
   "name": "@pulse/premiere-uxp-plugin",
   "version": "1.2.0",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "private": true,
   "type": "module",
   "main": "./dist/index.js",

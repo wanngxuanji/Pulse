@@ -87,10 +87,10 @@ afterEach(async () => {
 });
 
 describe("@pulse/skill-manager catalog", () => {
-  it("lists all skills in .agents/skills/ including all 5 MIT Pulse-native skills and excludes docs/reference-skills/", async () => {
+  it("lists all skills in .agents/skills/ including all 5 Pulse-native skills and excludes docs/reference-skills/", async () => {
     const skills = await listAvailableSkills(REPO_SKILLS_ROOT);
 
-    expect(skills.length).toBeGreaterThanOrEqual(70);
+    expect(skills.length).toBeGreaterThanOrEqual(5);
 
     for (const entry of skills) {
       expect(() => SkillCatalogEntrySchema.parse(entry)).not.toThrow();
@@ -106,17 +106,17 @@ describe("@pulse/skill-manager catalog", () => {
     });
     expect(skills).toEqual(sorted);
 
-    // Verify all 5 Pulse-native skills exist with license: MIT
+    // Verify all 5 Pulse-native skills exist with the repository Source-Available license
     const pulseNative = skills.filter((s) => s.isPulseNative);
     expect(pulseNative.map((s) => s.name).sort()).toEqual([...PULSE_NATIVE_SKILLS]);
     for (const nativeSkill of pulseNative) {
-      expect(nativeSkill.license).toBe("MIT");
+      expect(nativeSkill.license).toBe("SEE LICENSE IN LICENSE");
       expect(nativeSkill.description.trim().length).toBeGreaterThan(20);
     }
 
     const roundtripSkill = pulseNative.find((s) => s.name === "pulse-pr-ae-roundtrip");
     expect(roundtripSkill).toBeDefined();
-    expect(roundtripSkill?.license).toBe("MIT");
+    expect(roundtripSkill?.license).toBe("SEE LICENSE IN LICENSE");
     expect(roundtripSkill?.description).toContain("ae_render_overlay");
     expect(roundtripSkill?.tags).toEqual([
       "pulse",

@@ -163,7 +163,7 @@ Complete each item before switching `https://github.com/wanngxuanji/Pulse` from 
 - [ ] **CI Matrix Green:** `.github/workflows/ci.yml` passes `lint`, `format:check`, `typecheck`, `build`, and `test` across `windows-latest`, `ubuntu-latest`, and `macos-latest`.
 - [ ] **Full Local Verification:** `pnpm build`, `pnpm typecheck`, `pnpm lint`, `pnpm format:check`, `pnpm test`, and `node tools/installer/dist/cli.js doctor --json` all pass cleanly.
 - [ ] **Real Adobe Host Smoke Tests:** Complete [Premiere Pro 2025 Smoke Checklist](premiere-2025-smoke-checklist.md) and [After Effects 2025 Smoke Checklist](ae-2025-smoke-checklist.md) on Windows 11 (and macOS if a macOS Adobe host is available).
-- [ ] **Root `LICENSE` & Package Metadata:** Add root `LICENSE` (MIT) and ensure `"license": "MIT"` is set in workspace `package.json` manifests prior to npm publishing.
+- [ ] **Root `LICENSE` & Package Metadata:** Verify root `LICENSE` (Pulse Source-Available License) and `"license": "SEE LICENSE IN LICENSE"` in workspace `package.json` manifests.
 - [ ] **License & Secret Audit:** Confirm zero raw secrets, `.env` files, `.dpapi` blobs, or CC-BY-SA skills exist in git history or `.agents/skills/`; confirm `docs/reference-skills/` remains excluded from active skill catalogs.
 - [ ] **GitHub Repository Settings:** Enable Private Vulnerability Reporting (GitHub Security Advisories) matching `SECURITY.md`, branch protection on `main` (require all 3 CI matrix jobs), and issue/PR templates.
 - [ ] **Version Bump & Release Tag:** Run Changesets (`pnpm dlx @changesets/cli version`) to bump all 10 lockstepped `@pulse/*` packages in `.changeset/config.json` to `1.0.0`, merge to `main`, tag `v1.0.0`, and publish GitHub Release notes.

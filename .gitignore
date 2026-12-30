@@ -67,3 +67,20 @@ test-results/
 
 # Local third-party reference repositories (never committed)
 .ref-repos/
+
+# Internal agent scratch, milestone plans, and local third-party skills/references
+.superpowers/
+docs/superpowers/
+docs/reference-skills/
+docs/reference-architecture-notes.md
+.agents/skills/*
+!.agents/skills/pulse-ae-motion-craft/
+!.agents/skills/pulse-learn-from-project/
+!.agents/skills/pulse-learn-from-video/
+!.agents/skills/pulse-pr-ae-roundtrip/
+!.agents/skills/pulse-premiere-coeditor/
+
+# Source brand artwork masters (README uses pulse-mark-trimmed.png)
+docs/brand/pulse-logo-master.jpg
+docs/brand/pulse-logo.png
+docs/brand/pulse-logo-transparent.png

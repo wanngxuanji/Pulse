@@ -1,21 +1,27 @@
-MIT License
+Pulse Source-Available License
 
-Copyright (c) 2026 Pulse Contributors
+Copyright (c) 2026 wanngxuanji. All rights reserved.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+Permission is hereby granted to view, download, build, and run this software
+and its associated documentation files (the "Software") solely for personal,
+non-commercial, and educational use.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+Restrictions:
+1. No Commercial Use: You may not use the Software, in whole or in part, for
+   any commercial purpose, including providing paid services, paid production
+   workflows, or incorporating the Software into a commercial product.
+2. No Redistribution: You may not copy, publish, distribute, sublicense,
+   sell, rent, or redistribute the Software or any derivative or modified
+   version of the Software, in source or binary form, without prior written
+   permission from the copyright holder.
+3. Solo Development: This repository is publicly visible for reference and
+   personal use only. It is maintained solely by the author and does not
+   accept unsolicited external pull requests.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+AUTHOR OR COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.

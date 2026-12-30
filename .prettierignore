@@ -1,5 +1,7 @@
 .agents/
 docs/reference-skills/
+docs/superpowers/
+docs/reference-architecture-notes.md
 .superpowers/
 .ref-repos/
 dist/

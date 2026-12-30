@@ -1,7 +1,7 @@
 ---
 name: pulse-learn-from-video
 description: Extract deterministic pacing, scene-cut, beat-grid, and loudness telemetry from a local reference video via Pulse MCP (zero external LLM API keys) and compile it into a reusable VIDEO.md breakdown and executable Pulse batch recipe.
-license: MIT
+license: SEE LICENSE IN LICENSE
 tags: [pulse, learning, reference-video, breakdown, pacing, beats, loudness, recipe]
 ---
 

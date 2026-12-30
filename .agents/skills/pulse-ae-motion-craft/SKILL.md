@@ -1,7 +1,7 @@
 ---
 name: pulse-ae-motion-craft
 description: Build studio-grade motion graphics in Adobe After Effects with Pulse MCP — typography-safe text layers, kinetic text animators, vector shapes, precomps, masks and track mattes, spring/bounce easing, atomic batch execution with built-in motion review, and multi-frame contact-sheet inspection.
-license: MIT
+license: SEE LICENSE IN LICENSE
 tags: [pulse, after-effects, motion-graphics, typography, kinetic-text, spring, contact-sheet]
 ---
 
