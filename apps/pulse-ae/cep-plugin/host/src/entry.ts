@@ -1,5 +1,6 @@
 /* eslint-disable no-var */
 import { handleBatchExecute } from "./batch";
+import { handleEssentialGraphics } from "./essential-graphics";
 import {
   handleGetCompDetail,
   handleGetEditContext,
@@ -108,6 +109,9 @@ function dispatch(jsonPayload: string): string {
         break;
       case "ae.render_overlay":
         data = handleRenderOverlay(params);
+        break;
+      case "ae.essential_graphics":
+        data = handleEssentialGraphics(params);
         break;
       case "ae.modify_layer":
         data = handleModifyLayer(params);

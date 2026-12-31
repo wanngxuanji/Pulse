@@ -8,6 +8,8 @@ interface AeFile {
   name: string;
   fsName: string;
   exists: boolean;
+  length?: number;
+  modified?: Date;
   parent?: AeFolder | null;
 }
 
@@ -83,6 +85,9 @@ interface AePropertyBase {
   enabled?: boolean;
   remove?(): void;
   property(indexOrName: number | string): AePropertyBase | null;
+  canAddToMotionGraphicsTemplate?(comp: AeCompItem): boolean;
+  addToMotionGraphicsTemplate?(comp: AeCompItem): boolean;
+  addToMotionGraphicsTemplateAs?(comp: AeCompItem, name: string): boolean;
 }
 
 interface AePropertyGroup extends AePropertyBase {
@@ -120,6 +125,7 @@ interface AeProperty extends AePropertyBase {
     inTemporalEase: AeKeyframeEaseInstance[],
     outTemporalEase: AeKeyframeEaseInstance[],
   ): void;
+  setAlternateSource?(item: AeItem): void;
 }
 
 interface AeSourceItem {
@@ -170,6 +176,8 @@ interface AeLayer {
   moveToEnd?(): void;
   duplicate?(): AeLayer;
   remove?(): void;
+  addToMotionGraphicsTemplateAs?(comp: AeCompItem, name: string): boolean;
+  addToMotionGraphicsTemplate?(comp: AeCompItem): boolean;
 }
 
 type AeAVLayer = AeLayer;
@@ -223,6 +231,10 @@ interface AeCompItem extends AeItem {
   openInViewer?(): unknown;
   saveFrameToPng(time: number, file: AeFile): void;
   exportAsMotionGraphicsTemplate?(doOverWriteFileIfExisting: boolean, filePath: string): boolean;
+  motionGraphicsTemplateName?: string;
+  motionGraphicsTemplateControllerCount?: number;
+  getMotionGraphicsTemplateControllerName?(index: number): string;
+  setMotionGraphicsControllerName?(index: number, name: string): string;
 }
 
 interface AeImportOptionsInstance {
@@ -242,12 +254,15 @@ interface AeItemCollection {
 
 interface AeProject {
   file: AeFile | null;
+  dirty?: boolean;
   numItems: number;
   activeItem: AeItem | null;
   items: AeItemCollection;
   renderQueue?: AeRenderQueue;
   item(index: number): AeItem | null;
+  itemByID?(id: number): AeItem | null;
   importFile?(importOptions: AeImportOptionsInstance): AeItem;
+  save?(): void;
 }
 
 interface AeApplication {
@@ -257,6 +272,8 @@ interface AeApplication {
   project: AeProject | null;
   beginUndoGroup(undoString: string): void;
   endUndoGroup(): void;
+  beginSuppressDialogs?(): void;
+  endSuppressDialogs?(alert: boolean): void;
   executeCommand(id: number): void;
 }
 

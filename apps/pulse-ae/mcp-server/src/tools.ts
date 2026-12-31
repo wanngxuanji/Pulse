@@ -15,6 +15,8 @@ import {
   AeCompDetailResultSchema,
   AeCreateCompParamsSchema,
   AeCreateCompResultSchema,
+  AeEssentialGraphicsParamsSchema,
+  AeEssentialGraphicsResultSchema,
   AeGetCompDetailParamsSchema,
   AeGetEditContextParamsSchema,
   AeGetEditContextResultSchema,
@@ -143,6 +145,14 @@ const READ_METHODS = new Set<string>([
  * matching `AeCepHostAdapter` / `resolveAeMethodTier` (including `$stepId` indirection).
  */
 export function resolveAeToolTier(method: AeMethod, params?: unknown): PermissionTier {
+  if (method === AE_METHODS.ESSENTIAL_GRAPHICS) {
+    const rawAction = readOwnField(params, "action");
+    if (rawAction === undefined || rawAction === "list") {
+      return "read";
+    }
+    return "mutate";
+  }
+
   if (method === AE_METHODS.MODIFY_LAYER) {
     const rawAction = readOwnField(params, "action");
     const rawDelete = readOwnField(params, "delete");
@@ -410,7 +420,7 @@ export interface RegisterAeToolsOptions {
   visionHandoffDir?: string;
 }
 
-/** Registers all 22 dedicated After Effects MCP tools on the provided `McpServer`. */
+/** Registers all 23 dedicated After Effects MCP tools on the provided `McpServer`. */
 export function registerAeTools(
   server: McpServer,
   invoker: AeRpcInvoker,
@@ -774,6 +784,18 @@ export function registerAeTools(
       start: "Starting After Effects overlay render...",
       complete: "After Effects overlay render complete.",
     },
+  });
+
+  registerJsonTool(server, invoker, {
+    name: "ae_essential_graphics",
+    description:
+      "Inspect or manage After Effects Essential Graphics panel controllers (list, add_properties, rename_controller, set_template_name) for Motion Graphics Template (.mogrt) authoring.",
+    method: AE_METHODS.ESSENTIAL_GRAPHICS,
+    annotations: MUTATE_ANNOTATIONS,
+    inputSchema: AeEssentialGraphicsParamsSchema,
+    advertisedSchema: (unwrapEffectsSchema(AeEssentialGraphicsParamsSchema) as z.AnyZodObject)
+      .shape,
+    resultSchema: AeEssentialGraphicsResultSchema,
   });
 
   server.registerTool(

@@ -227,13 +227,19 @@ describe("ae.render_overlay ES3 ExtendScript host handler", () => {
     expect(removedCount).toBe(2);
   });
 
-  it("export_mogrt creates parent directory, invokes exportAsMotionGraphicsTemplate, and fails cleanly when unsupported", async () => {
+  it("export_mogrt creates parent directory, passes directory to exportAsMotionGraphicsTemplate, sets motionGraphicsTemplateName, suppresses dialogs, and fails cleanly when unsupported", async () => {
     const bundle = await fs.readFile(hostBundlePath, "utf8");
     function CompItem() {}
 
     let parentCreated = false;
     const exportCalls: Array<{ overwrite: boolean; fsName: string }> = [];
+    const suppressEvents: string[] = [];
     let exportReturnValue = true;
+    const fileState = {
+      exists: true,
+      length: 1024,
+      modified: undefined as Date | undefined,
+    };
 
     const comp: Record<string, unknown> = Object.assign(Object.create(CompItem.prototype), {
       id: 22,
@@ -246,6 +252,8 @@ describe("ae.render_overlay ES3 ExtendScript host handler", () => {
       time: 0,
       numLayers: 3,
       selectedLayers: [],
+      motionGraphicsTemplateName: "",
+      motionGraphicsTemplateControllerCount: 1,
       exportAsMotionGraphicsTemplate: (overwrite: boolean, fsName: string) => {
         exportCalls.push({ overwrite, fsName });
         return exportReturnValue;
@@ -254,8 +262,17 @@ describe("ae.render_overlay ES3 ExtendScript host handler", () => {
 
     function MockFile(this: Record<string, unknown>, p: string) {
       this.fsName = p;
+      const parts = p.split(/[\\/]/);
+      this.name = parts[parts.length - 1] ?? p;
+      const parentFs = p.replace(/[\\/][^\\/]+$/, "");
+      this.exists = fileState.exists;
+      this.length = fileState.length;
+      if (fileState.modified) {
+        this.modified = fileState.modified;
+      }
       this.parent = {
         exists: false,
+        fsName: parentFs,
         create: () => {
           parentCreated = true;
           return true;
@@ -268,8 +285,11 @@ describe("ae.render_overlay ES3 ExtendScript host handler", () => {
       app: {
         version: "25.1.0",
         effects: [],
+        beginSuppressDialogs: () => suppressEvents.push("begin"),
+        endSuppressDialogs: (alert: boolean) => suppressEvents.push(`end:${String(alert)}`),
         project: {
-          file: null,
+          file: { name: "Demo.aep", fsName: "D:\\Projects\\Demo.aep" },
+          dirty: false,
           numItems: 1,
           activeItem: comp,
           item: () => comp,
@@ -303,21 +323,25 @@ describe("ae.render_overlay ES3 ExtendScript host handler", () => {
 
     expect(okRes.ok).toBe(true);
     expect(parentCreated).toBe(true);
-    expect(exportCalls).toEqual([
-      { overwrite: false, fsName: "D:\\Projects\\Pulse_Renders\\Callout.mogrt" },
-    ]);
+    expect(comp.motionGraphicsTemplateName).toBe("Callout");
+    expect(suppressEvents).toEqual(["begin", "end:false"]);
+    expect(exportCalls).toEqual([{ overwrite: false, fsName: "D:\\Projects\\Pulse_Renders" }]);
     expect(okRes.data).toEqual({
       compName: "Callout Graphic",
-      outputPath: "D:\\Projects\\Pulse_Renders\\Callout.mogrt",
+      templateName: "Callout",
+      outputPath: "D:\\Projects\\Pulse_Renders/Callout.mogrt",
       width: 1920,
       height: 1080,
       fps: 29.97,
       durationSec: 6.5,
       exported: true,
+      warnings: [],
     });
 
-    // Returns ERR_HOST_EXECUTION when export returns false
+    // Returns ERR_HOST_EXECUTION when export returns false and file is missing/empty
     exportReturnValue = false;
+    fileState.exists = false;
+    fileState.length = 0;
     const failedRes = JSON.parse(
       dispatch(
         JSON.stringify({
@@ -331,6 +355,25 @@ describe("ae.render_overlay ES3 ExtendScript host handler", () => {
     ) as { ok: boolean; error: { code: string; message: string } };
     expect(failedRes.ok).toBe(false);
     expect(failedRes.error.code).toBe("ERR_HOST_EXECUTION");
+
+    // Tolerates false return when fresh non-empty file exists (AE 27.0 quirk)
+    fileState.exists = true;
+    fileState.length = 2048;
+    fileState.modified = new Date();
+    const falseNegRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.RENDER_OVERLAY,
+          params: {
+            mode: "export_mogrt",
+            outputPath: "D:\\Projects\\Pulse_Renders\\Callout.mogrt",
+          },
+        }),
+      ),
+    ) as { ok: boolean; data: { exported: boolean; warnings: string[] } };
+    expect(falseNegRes.ok).toBe(true);
+    expect(falseNegRes.data.exported).toBe(true);
+    expect(falseNegRes.data.warnings.length).toBeGreaterThan(0);
 
     // Returns ERR_HOST_EXECUTION when method does not exist on comp
     delete comp.exportAsMotionGraphicsTemplate;
@@ -891,11 +934,15 @@ describe("AeCepHostAdapter ae.render_overlay", () => {
     expect((res.warnings as string[]).some((w) => /fell back to PNG alpha/i.test(w))).toBe(true);
   });
 
-  it("exports format:'mogrt' via ES3 host and propagates host errors cleanly", async () => {
+  it("exports format:'mogrt' via ES3 host, forwards templateName & essentialProperties, rejects unsaved project, warns on posterTimeSec, and checks mtime freshness", async () => {
     const dir = await makeTempDir();
     const outDir = path.join(dir, "Mogrts");
     const outPath = path.join(outDir, "LowerThird.mogrt");
+    const savedProject = path.join(dir, "Show.aep");
+    let projectPath: string | null = savedProject;
     let failUnsupported = false;
+    let skipWriteOnOverwrite = false;
+    let lastHostParams: Record<string, unknown> | null = null;
 
     const evalScript = vi.fn(async (script: string) => {
       const { method, params } = parseAeDispatchScript(script);
@@ -913,7 +960,7 @@ describe("AeCepHostAdapter ae.render_overlay", () => {
               duration: 5,
               numLayers: 2,
             },
-            projectPath: null, // MOGRT export works even when project is unsaved
+            projectPath,
             playheadSec: 0,
             timecode: "00:00:00:00",
             workAreaStartSec: 0,
@@ -923,6 +970,7 @@ describe("AeCepHostAdapter ae.render_overlay", () => {
         });
       }
       if (method === AE_METHODS.RENDER_OVERLAY && params.mode === "export_mogrt") {
+        lastHostParams = params;
         if (failUnsupported) {
           return JSON.stringify({
             ok: false,
@@ -932,17 +980,25 @@ describe("AeCepHostAdapter ae.render_overlay", () => {
             },
           });
         }
-        await fs.writeFile(String(params.outputPath), Buffer.from("PK\x03\x04fake-mogrt-archive"));
+        const tplName = typeof params.templateName === "string" ? params.templateName : null;
+        const actualPath = tplName
+          ? path.join(path.dirname(String(params.outputPath)), `${tplName}.mogrt`)
+          : String(params.outputPath);
+        if (!skipWriteOnOverwrite) {
+          await fs.writeFile(actualPath, Buffer.from("PK\x03\x04fake-mogrt-archive"));
+        }
         return JSON.stringify({
           ok: true,
           data: {
             compName: "Lower Third",
-            outputPath: String(params.outputPath),
+            templateName: tplName ?? "LowerThird",
+            outputPath: actualPath,
             width: 1920,
             height: 1080,
             fps: 30,
             durationSec: 5,
             exported: true,
+            warnings: [],
           },
         });
       }
@@ -951,16 +1007,57 @@ describe("AeCepHostAdapter ae.render_overlay", () => {
 
     const adapter = new AeCepHostAdapter({ evalScript, tempDir: dir });
 
+    // 1. Unsaved project fails fast before invoking export_mogrt
+    projectPath = null;
+    await expect(
+      adapter.execute(
+        AE_METHODS.RENDER_OVERLAY,
+        { format: "mogrt", outputPath: outPath, outputDir: outDir },
+        mutateCtx,
+      ),
+    ).rejects.toMatchObject({
+      code: "ERR_HOST_EXECUTION",
+      message: expect.stringMatching(/unsaved/i),
+    });
+    expect(lastHostParams).toBeNull();
+
+    // 2. Saved project exports, forwards templateName & essentialProperties, warns on posterTimeSec
+    projectPath = savedProject;
+    const essentialProps = [
+      { layerIndex: 1, propertyPath: ["Text", "Source Text"], controllerName: "Headline" },
+    ];
     const res = await adapter.execute<Record<string, unknown>, Record<string, unknown>>(
       AE_METHODS.RENDER_OVERLAY,
-      { format: "mogrt", outputPath: outPath, outputDir: outDir },
+      {
+        format: "mogrt",
+        outputPath: outPath,
+        outputDir: outDir,
+        templateName: "BrandedLowerThird",
+        essentialProperties: essentialProps,
+        posterTimeSec: 1.5,
+      },
       mutateCtx,
     );
 
+    const expectedActualPath = path.join(outDir, "BrandedLowerThird.mogrt");
+    expect(lastHostParams).toMatchObject({
+      mode: "export_mogrt",
+      templateName: "BrandedLowerThird",
+      essentialProperties: [
+        {
+          layerIndex: 1,
+          propertyPath: ["Text", "Source Text"],
+          controllerName: "Headline",
+          mediaReplacement: false,
+        },
+      ],
+    });
     expect(res).toMatchObject({
       compName: "Lower Third",
       format: "mogrt",
-      outputPath: outPath,
+      templateName: "BrandedLowerThird",
+      posterPatched: false,
+      outputPath: expectedActualPath,
       mimeType: "application/octet-stream",
       byteLength: Buffer.byteLength("PK\x03\x04fake-mogrt-archive"),
       width: 1920,
@@ -971,6 +1068,31 @@ describe("AeCepHostAdapter ae.render_overlay", () => {
       usedSoftwareFallback: false,
       alphaVerified: null,
     });
+    expect(
+      (res.warnings as string[]).some((w) => /posterTimeSec patching not yet implemented/i.test(w)),
+    ).toBe(true);
+
+    // 3. Stale mtime on pre-existing file when host doesn't rewrite is rejected
+    const staleDate = new Date(Date.now() - 10_000);
+    await fs.utimes(expectedActualPath, staleDate, staleDate);
+    skipWriteOnOverwrite = true;
+    await expect(
+      adapter.execute(
+        AE_METHODS.RENDER_OVERLAY,
+        {
+          format: "mogrt",
+          outputPath: outPath,
+          outputDir: outDir,
+          templateName: "BrandedLowerThird",
+          overwrite: true,
+        },
+        mutateCtx,
+      ),
+    ).rejects.toMatchObject({
+      code: "ERR_HOST_EXECUTION",
+      message: expect.stringMatching(/stale|not updated/i),
+    });
+    skipWriteOnOverwrite = false;
 
     failUnsupported = true;
     await expect(

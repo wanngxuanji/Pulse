@@ -49,6 +49,7 @@ const EXPECTED_TOOL_NAMES = [
   "ae_mask_and_matte",
   "ae_batch_execute",
   "ae_render_overlay",
+  "ae_essential_graphics",
   "ae_extract_project_style",
 ] as const;
 
@@ -141,13 +142,13 @@ function getTextBlock(content: ToolResultContent): string {
 }
 
 describe("@pulse/ae-mcp tools", () => {
-  it("lists all 22 exact AE tools with descriptions and JSON schemas", async () => {
+  it("lists all 23 exact AE tools with descriptions and JSON schemas", async () => {
     const { client } = await createHarness();
     const { tools } = await client.listTools();
 
     const names = tools.map((t) => t.name).sort();
     expect(names).toEqual([...EXPECTED_TOOL_NAMES].sort());
-    expect(tools).toHaveLength(22);
+    expect(tools).toHaveLength(23);
 
     for (const tool of tools) {
       expect(typeof tool.description).toBe("string");
@@ -322,14 +323,30 @@ describe("@pulse/ae-mcp tools", () => {
       "compId",
       "compName",
       "endSec",
+      "essentialProperties",
       "format",
       "outputDir",
       "outputModuleTemplate",
       "outputPath",
       "overwrite",
+      "posterTimeSec",
       "preferSoftwareFallback",
       "startSec",
+      "templateName",
       "verifyAlpha",
+    ]);
+
+    const essentialGraphics = tools.find((t) => t.name === "ae_essential_graphics");
+    expect(essentialGraphics?.annotations?.readOnlyHint).toBe(false);
+    expect(essentialGraphics?.annotations?.destructiveHint).toBe(false);
+    expect(Object.keys(essentialGraphics?.inputSchema.properties ?? {}).sort()).toEqual([
+      "action",
+      "compId",
+      "compName",
+      "controllerIndex",
+      "newName",
+      "properties",
+      "templateName",
     ]);
   });
 
@@ -1746,7 +1763,7 @@ describe("@pulse/ae-mcp tools", () => {
   it("emits tuple-free JSON Schemas (no prefixItems or array-typed items) for full Gemini/Antigravity MCP compatibility", async () => {
     const { client } = await createHarness();
     const { tools } = await client.listTools();
-    expect(tools).toHaveLength(22);
+    expect(tools).toHaveLength(23);
 
     const hasTupleSchema = (node: unknown): boolean => {
       if (node === null || typeof node !== "object") return false;
@@ -2075,5 +2092,122 @@ describe("@pulse/ae-mcp tools", () => {
     });
     expect(invalidRange.isError).toBe(true);
     expect(invokeMock).toHaveBeenCalledTimes(1);
+
+    // Forwards MOGRT templateName, essentialProperties, and posterTimeSec cleanly
+    const mogrtPayload = {
+      ...overlayPayload,
+      format: "mogrt" as const,
+      mimeType: "application/octet-stream" as const,
+      outputPath: "D:\\Projects\\Pulse_Renders\\Card.mogrt",
+      outputModuleTemplate: null,
+      alphaVerified: null,
+      templateName: "Card",
+      posterPatched: false,
+      warnings: ["posterTimeSec patching not yet implemented"],
+    };
+    invokeMock.mockResolvedValueOnce(mogrtPayload);
+    const mogrtRes = await client.callTool({
+      name: "ae_render_overlay",
+      arguments: {
+        compName: "Lower Third",
+        format: "mogrt",
+        templateName: "Card",
+        essentialProperties: [
+          { layerIndex: 1, propertyPath: ["Text", "Source Text"], controllerName: "Headline" },
+        ],
+        posterTimeSec: 1.25,
+      },
+    });
+    expect(mogrtRes.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      AE_METHODS.RENDER_OVERLAY,
+      {
+        compName: "Lower Third",
+        format: "mogrt",
+        overwrite: true,
+        preferSoftwareFallback: true,
+        verifyAlpha: true,
+        templateName: "Card",
+        essentialProperties: [
+          {
+            layerIndex: 1,
+            propertyPath: ["Text", "Source Text"],
+            controllerName: "Headline",
+            mediaReplacement: false,
+          },
+        ],
+        posterTimeSec: 1.25,
+      },
+      { tier: "mutate", timeoutMs: 125_000 },
+    );
+  });
+
+  it("registers ae_essential_graphics with lockstep dynamic permission tier (list -> read, mutations/dynamic -> mutate)", async () => {
+    expect(resolveAeToolTier(AE_METHODS.ESSENTIAL_GRAPHICS)).toBe("read");
+    expect(resolveAeToolTier(AE_METHODS.ESSENTIAL_GRAPHICS, {})).toBe("read");
+    expect(resolveAeToolTier(AE_METHODS.ESSENTIAL_GRAPHICS, { action: "list" })).toBe("read");
+    expect(resolveAeToolTier(AE_METHODS.ESSENTIAL_GRAPHICS, { action: "add_properties" })).toBe(
+      "mutate",
+    );
+    expect(resolveAeToolTier(AE_METHODS.ESSENTIAL_GRAPHICS, { action: "rename_controller" })).toBe(
+      "mutate",
+    );
+    expect(resolveAeToolTier(AE_METHODS.ESSENTIAL_GRAPHICS, { action: "set_template_name" })).toBe(
+      "mutate",
+    );
+    expect(resolveAeToolTier(AE_METHODS.ESSENTIAL_GRAPHICS, { action: "$step0.action" })).toBe(
+      "mutate",
+    );
+
+    const egPayload = {
+      compName: "Lower Third",
+      templateName: "Card",
+      controllerCount: 1,
+      controllers: [{ index: 1, name: "Headline" }],
+      added: ["Headline"],
+      warnings: [],
+    };
+    const { client, invokeMock } = await createHarness(async () => egPayload);
+
+    const listRes = await client.callTool({
+      name: "ae_essential_graphics",
+      arguments: { compName: "Lower Third" },
+    });
+    expect(listRes.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      AE_METHODS.ESSENTIAL_GRAPHICS,
+      { compName: "Lower Third", action: "list" },
+      { tier: "read", timeoutMs: 30_000 },
+    );
+
+    const addRes = await client.callTool({
+      name: "ae_essential_graphics",
+      arguments: {
+        compName: "Lower Third",
+        action: "add_properties",
+        templateName: "Card",
+        properties: [
+          { layerIndex: 1, propertyPath: ["Text", "Source Text"], controllerName: "Headline" },
+        ],
+      },
+    });
+    expect(addRes.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      AE_METHODS.ESSENTIAL_GRAPHICS,
+      {
+        compName: "Lower Third",
+        action: "add_properties",
+        templateName: "Card",
+        properties: [
+          {
+            layerIndex: 1,
+            propertyPath: ["Text", "Source Text"],
+            controllerName: "Headline",
+            mediaReplacement: false,
+          },
+        ],
+      },
+      { tier: "mutate", timeoutMs: 75_000 },
+    );
   });
 });

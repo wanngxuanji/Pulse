@@ -1,4 +1,5 @@
 /* eslint-disable no-var */
+import { handleEssentialGraphics } from "./essential-graphics";
 import {
   detectLayerType,
   handleGetCompDetail,
@@ -221,6 +222,8 @@ function resolveBatchHandler(method: string): AeBatchHandler | null {
       return handleTextAnimate;
     case "ae.mask_and_matte":
       return handleMaskAndMatte;
+    case "ae.essential_graphics":
+      return handleEssentialGraphics;
     case "ae.health_check":
       return function () {
         return handleHealthCheck();
@@ -709,6 +712,14 @@ export function handleBatchExecute(params: Record<string, unknown>): Record<stri
       throw makeHostError(
         "ERR_INVALID_PARAMS",
         "ae.undo_last cannot be executed inside ae.batch_execute (step index " + String(v) + ")",
+      );
+    }
+    if (stepMethod === "ae.render_overlay") {
+      throw makeHostError(
+        "ERR_INVALID_PARAMS",
+        "ae.render_overlay cannot be executed inside ae.batch_execute (step index " +
+          String(v) +
+          ")",
       );
     }
     var handler = resolveBatchHandler(stepMethod);

@@ -24,6 +24,8 @@ import {
   AeCompDetailResultSchema,
   AeCreateCompParamsSchema,
   AeCreateCompResultSchema,
+  AeEssentialGraphicsParamsSchema,
+  AeEssentialGraphicsResultSchema,
   AeGetCompDetailParamsSchema,
   AeGetEditContextParamsSchema,
   AeGetEditContextResultSchema,
@@ -217,6 +219,8 @@ const RawExportMogrtHostResultSchema = z.object({
   fps: z.number().finite().positive(),
   durationSec: z.number().finite().nonnegative(),
   exported: z.literal(true),
+  templateName: z.string().optional(),
+  warnings: z.array(z.string()).optional(),
 });
 
 const HostEnvelopeSchema = z.union([
@@ -298,6 +302,12 @@ const METHOD_CONTRACTS: Record<string, MethodContract> = {
   [AE_METHODS.RENDER_OVERLAY]: {
     paramsSchema: AeRenderOverlayParamsSchema,
     resultSchema: AeRenderOverlayResultSchema,
+    tier: "mutate",
+    allowUndefinedParams: true,
+  },
+  [AE_METHODS.ESSENTIAL_GRAPHICS]: {
+    paramsSchema: AeEssentialGraphicsParamsSchema,
+    resultSchema: AeEssentialGraphicsResultSchema,
     tier: "mutate",
     allowUndefinedParams: true,
   },
@@ -387,6 +397,14 @@ const SAFE_APPLY_EFFECT_ACTIONS = new Set<unknown>(["add", "set", "enable", "dis
  * Unknown methods default conservatively to `"mutate"`.
  */
 export function resolveAeMethodTier(method: string, params?: unknown): PermissionTier {
+  if (method === AE_METHODS.ESSENTIAL_GRAPHICS) {
+    const rawAction = readOwnField(params, "action");
+    if (rawAction === undefined || rawAction === "list") {
+      return "read";
+    }
+    return "mutate";
+  }
+
   if (method === AE_METHODS.MODIFY_LAYER) {
     const rawAction = readOwnField(params, "action");
     const rawDelete = readOwnField(params, "delete");
@@ -1591,6 +1609,12 @@ export class AeCepHostAdapter implements HostAdapter {
 
     const comp = live.comp;
     const projectPath = live.projectPath ?? null;
+    if (params.format === "mogrt" && !projectPath) {
+      throw new PulseError(
+        "ERR_HOST_EXECUTION",
+        "After Effects project is unsaved (projectPath is null); save the .aep project first before exporting a Motion Graphics Template (.mogrt)",
+      );
+    }
     const fps = comp.frameRate > 0 ? comp.frameRate : 30;
     const warnings: string[] = [];
 
@@ -1653,25 +1677,36 @@ export class AeCepHostAdapter implements HostAdapter {
         );
       }
       const stem = sanitizeOverlayFileStem(comp.name);
-      targetOutputPath = path.join(
-        durableDir,
-        `${stem}_${Date.now()}_${randomUUID().slice(0, 8)}${expectedExt}`,
-      );
+      targetOutputPath =
+        params.format === "mogrt" && params.templateName !== undefined
+          ? path.join(durableDir, `${params.templateName}.mogrt`)
+          : path.join(
+              durableDir,
+              `${stem}_${Date.now()}_${randomUUID().slice(0, 8)}${expectedExt}`,
+            );
+    }
+
+    const effectiveCheckPath =
+      params.format === "mogrt" && params.templateName !== undefined
+        ? path.join(path.dirname(targetOutputPath), `${params.templateName}.mogrt`)
+        : targetOutputPath;
+    if (params.outputDir !== undefined && effectiveCheckPath !== targetOutputPath) {
+      await assertPathStrictlyInsideDir(params.outputDir, effectiveCheckPath);
     }
 
     let preExisting: ExistingFileFingerprint | null = null;
     try {
-      const existingLstat = await fs.lstat(targetOutputPath);
+      const existingLstat = await fs.lstat(effectiveCheckPath);
       if (existingLstat.isSymbolicLink()) {
         throw new PulseError(
           "ERR_PERMISSION_DENIED",
-          `outputPath must not be a symbolic link: ${targetOutputPath}`,
+          `outputPath must not be a symbolic link: ${effectiveCheckPath}`,
         );
       }
       if (existingLstat.isDirectory()) {
         throw new PulseError(
           "ERR_INVALID_PARAMS",
-          `outputPath points to an existing directory: ${targetOutputPath}`,
+          `outputPath points to an existing directory: ${effectiveCheckPath}`,
         );
       }
       preExisting = { size: existingLstat.size, mtimeMs: existingLstat.mtimeMs };
@@ -1686,7 +1721,7 @@ export class AeCepHostAdapter implements HostAdapter {
       if (code !== "ENOENT") {
         throw new PulseError(
           "ERR_HOST_EXECUTION",
-          `Failed to inspect outputPath: ${targetOutputPath}`,
+          `Failed to inspect outputPath: ${effectiveCheckPath}`,
           undefined,
           { cause: err },
         );
@@ -1696,7 +1731,7 @@ export class AeCepHostAdapter implements HostAdapter {
     if (preExisting !== null && !params.overwrite) {
       throw new PulseError(
         "ERR_INVALID_PARAMS",
-        `Output file already exists and overwrite is false: ${targetOutputPath}`,
+        `Output file already exists and overwrite is false: ${effectiveCheckPath}`,
       );
     }
 
@@ -1707,7 +1742,9 @@ export class AeCepHostAdapter implements HostAdapter {
         );
       }
       await fs.mkdir(path.dirname(targetOutputPath), { recursive: true });
+      let cleanupPath = effectiveCheckPath;
       try {
+        const mogrtStartedAtMs = Date.now();
         const rawExport = await this.invokeHost(
           AE_METHODS.RENDER_OVERLAY,
           {
@@ -1716,6 +1753,10 @@ export class AeCepHostAdapter implements HostAdapter {
             ...(params.compName !== undefined ? { compName: params.compName } : {}),
             outputPath: targetOutputPath,
             overwrite: params.overwrite,
+            ...(params.templateName !== undefined ? { templateName: params.templateName } : {}),
+            ...(params.essentialProperties !== undefined
+              ? { essentialProperties: params.essentialProperties }
+              : {}),
           },
           getRemainingBudgetMs(this.renderOverlayTimeoutMs),
           ctx.signal,
@@ -1729,25 +1770,49 @@ export class AeCepHostAdapter implements HostAdapter {
           );
         }
 
+        const actualOutputPath = path.resolve(parsedExport.data.outputPath);
+        cleanupPath = actualOutputPath;
+        if (params.outputDir !== undefined) {
+          await assertPathStrictlyInsideDir(params.outputDir, actualOutputPath);
+        }
+
         let statSize = 0;
+        let statMtimeMs = 0;
         try {
-          const stat = await fs.stat(targetOutputPath);
+          const stat = await fs.stat(actualOutputPath);
           statSize = stat.size;
+          statMtimeMs = stat.mtimeMs;
         } catch {
           statSize = 0;
         }
         if (statSize <= 0) {
           throw new PulseError(
             "ERR_HOST_EXECUTION",
-            `Exported MOGRT file is missing or empty at ${targetOutputPath}`,
+            `Exported MOGRT file is missing or empty at ${actualOutputPath}`,
           );
+        }
+        if (preExisting !== null && statMtimeMs < mogrtStartedAtMs - 2000) {
+          throw new PulseError(
+            "ERR_HOST_EXECUTION",
+            `Exported MOGRT file was not updated (stale mtime) at ${actualOutputPath}`,
+          );
+        }
+
+        if (parsedExport.data.warnings && parsedExport.data.warnings.length > 0) {
+          warnings.push(...parsedExport.data.warnings);
+        }
+
+        let posterPatched: boolean | undefined;
+        if (params.posterTimeSec !== undefined) {
+          warnings.push("posterTimeSec patching not yet implemented");
+          posterPatched = false;
         }
 
         const mogrtDuration = Math.max(0, Number(parsedExport.data.durationSec.toFixed(4)));
         const validatedMogrt = AeRenderOverlayResultSchema.safeParse({
           compName: parsedExport.data.compName,
           format: "mogrt",
-          outputPath: targetOutputPath,
+          outputPath: actualOutputPath,
           mimeType: "application/octet-stream",
           byteLength: statSize,
           width: parsedExport.data.width,
@@ -1760,6 +1825,10 @@ export class AeCepHostAdapter implements HostAdapter {
           usedFallbackFormat: false,
           usedSoftwareFallback: false,
           alphaVerified: null,
+          ...(parsedExport.data.templateName !== undefined
+            ? { templateName: parsedExport.data.templateName }
+            : {}),
+          ...(posterPatched !== undefined ? { posterPatched } : {}),
           warnings,
         });
         if (!validatedMogrt.success) {
@@ -1769,7 +1838,7 @@ export class AeCepHostAdapter implements HostAdapter {
         }
         return validatedMogrt.data;
       } catch (err) {
-        await cleanupPartialOutput(targetOutputPath, preExisting, err);
+        await cleanupPartialOutput(cleanupPath, preExisting, err);
         throw err;
       }
     }

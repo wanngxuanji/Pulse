@@ -1562,3 +1562,657 @@ describe("AeCepHostAdapter", () => {
     }
   });
 });
+
+describe("ae.essential_graphics & MOGRT export host hardening", () => {
+  beforeAll(() => {
+    execFileSync(process.execPath, [hostBuildScript], { cwd: pluginRoot, stdio: "pipe" });
+  });
+
+  function createEgMockEnv(options?: {
+    compName?: string;
+    initialControllers?: string[];
+    templateName?: string;
+    projectFile?: { name: string; fsName: string } | null;
+    dirty?: boolean;
+    exportImpl?: (overwrite: boolean, dirPath: string, state: Record<string, unknown>) => boolean;
+    invalidateAfterExport?: boolean;
+    files?: Record<string, { exists: boolean; length: number; modified?: Date }>;
+  }) {
+    function CompItem() {}
+    function TextLayer() {}
+    function ShapeLayer() {}
+    function AVLayer() {}
+    function CameraLayer() {}
+    function LightLayer() {}
+
+    const state: Record<string, unknown> = {
+      controllers: [...(options?.initialControllers ?? [])],
+      templateName: options?.templateName ?? "",
+      undoEvents: [] as string[],
+      suppressEvents: [] as string[],
+      saveCalls: 0,
+      dirty: options?.dirty ?? false,
+      exportCalls: [] as Array<{ overwrite: boolean; dirPath: string }>,
+      exported: false,
+      addLog: [] as string[],
+      renamedLog: [] as Array<{ index: number; name: string }>,
+    };
+
+    const files = options?.files ?? {};
+
+    function makeMockProp(cfg: {
+      name: string;
+      matchName: string;
+      canAdd?: boolean;
+      addReturns?: boolean;
+      hasAddAs?: boolean;
+      hasAdd?: boolean;
+      propertyType?: number;
+      children?: Array<Record<string, unknown>>;
+    }): Record<string, unknown> {
+      const propertyType = cfg.propertyType ?? 6212;
+      const children = cfg.children ?? [];
+      const prop: Record<string, unknown> = {
+        name: cfg.name,
+        matchName: cfg.matchName,
+        propertyIndex: 1,
+        propertyType,
+        numProperties: children.length,
+        property: (key: number | string) => {
+          if (typeof key === "number") {
+            return children[key - 1] ?? null;
+          }
+          return children.find((c) => c.name === key || c.matchName === key) ?? null;
+        },
+      };
+      if (cfg.canAdd !== undefined) {
+        prop.canAddToMotionGraphicsTemplate = () => cfg.canAdd;
+      }
+      if (cfg.hasAddAs !== false && propertyType === 6212) {
+        prop.addToMotionGraphicsTemplateAs = (_c: unknown, label: string) => {
+          (state.addLog as string[]).push(`as:${cfg.name}:${label}`);
+          if (cfg.addReturns === false) {
+            return false;
+          }
+          (state.controllers as string[]).unshift(label);
+          return true;
+        };
+      }
+      if (cfg.hasAdd !== false && propertyType === 6212) {
+        prop.addToMotionGraphicsTemplate = () => {
+          (state.addLog as string[]).push(`plain:${cfg.name}`);
+          if (cfg.addReturns === false) {
+            return false;
+          }
+          (state.controllers as string[]).unshift(cfg.name);
+          return true;
+        };
+      }
+      return prop;
+    }
+
+    const titleProp = makeMockProp({
+      name: "Source Text",
+      matchName: "ADBE Text Document",
+      canAdd: true,
+    });
+    const subtitleProp = makeMockProp({
+      name: "Subtitle Text",
+      matchName: "ADBE Text Document",
+      canAdd: true,
+      hasAddAs: false,
+      hasAdd: true,
+    });
+    const unsupportedProp = makeMockProp({
+      name: "Z Rotation",
+      matchName: "ADBE Rotate Z",
+      canAdd: false,
+    });
+    const sliderLeaf = makeMockProp({
+      name: "Slider",
+      matchName: "ADBE Slider Control-0001",
+      canAdd: true,
+    });
+    const sliderEffectGroup = makeMockProp({
+      name: "Slider Control",
+      matchName: "ADBE Slider Control",
+      propertyType: 6213,
+      children: [sliderLeaf],
+    });
+    const alreadyAddedProp = makeMockProp({
+      name: "Existing Control",
+      matchName: "ADBE Text Document",
+      canAdd: false,
+    });
+    const opacityProp = makeMockProp({
+      name: "Opacity",
+      matchName: "ADBE Opacity",
+      canAdd: true,
+    });
+
+    const layer1: Record<string, unknown> = Object.assign(Object.create(TextLayer.prototype), {
+      index: 1,
+      name: "Title",
+      enabled: true,
+      inPoint: 0,
+      outPoint: 5,
+      startTime: 0,
+      parent: null,
+      numProperties: 3,
+      property: (key: string | number) => {
+        if (key === "ADBE Text Properties" || key === "Text") {
+          return {
+            property: (sub: string) =>
+              sub === "ADBE Text Document" || sub === "Source Text"
+                ? titleProp
+                : sub === "Subtitle Text"
+                  ? subtitleProp
+                  : null,
+          };
+        }
+        if (key === "ADBE Effect Parade" || key === "Effects") {
+          return {
+            property: (sub: string) => (sub === "Slider Control" ? sliderEffectGroup : null),
+          };
+        }
+        if (key === "ADBE Transform Group" || key === "Transform") {
+          return {
+            property: (sub: string) =>
+              sub === "Z Rotation"
+                ? unsupportedProp
+                : sub === "Opacity"
+                  ? opacityProp
+                  : sub === "Existing Control"
+                    ? alreadyAddedProp
+                    : null,
+          };
+        }
+        return null;
+      },
+    });
+
+    const layer2: Record<string, unknown> = Object.assign(Object.create(AVLayer.prototype), {
+      index: 2,
+      name: "Avatar",
+      enabled: true,
+      inPoint: 0,
+      outPoint: 5,
+      startTime: 0,
+      parent: null,
+      numProperties: 0,
+      property: () => null,
+      addToMotionGraphicsTemplateAs: (_c: unknown, label: string) => {
+        (state.addLog as string[]).push(`media:${label}`);
+        (state.controllers as string[]).unshift(label);
+        return true;
+      },
+    });
+
+    const guardInvalid = () => {
+      if (options?.invalidateAfterExport && state.exported) {
+        throw new Error("Object is invalid");
+      }
+    };
+
+    const comp = Object.defineProperties(
+      Object.create(CompItem.prototype) as Record<string, unknown>,
+      Object.getOwnPropertyDescriptors({
+        id: 42,
+        get name() {
+          guardInvalid();
+          return options?.compName ?? "Hero Card";
+        },
+        get width() {
+          guardInvalid();
+          return 1920;
+        },
+        get height() {
+          guardInvalid();
+          return 1080;
+        },
+        get frameRate() {
+          guardInvalid();
+          return 30;
+        },
+        get duration() {
+          guardInvalid();
+          return 6;
+        },
+        pixelAspect: 1,
+        time: 0,
+        get numLayers() {
+          guardInvalid();
+          return 2;
+        },
+        selectedLayers: [],
+        get motionGraphicsTemplateName() {
+          guardInvalid();
+          return state.templateName as string;
+        },
+        set motionGraphicsTemplateName(v: string) {
+          guardInvalid();
+          state.templateName = v;
+        },
+        get motionGraphicsTemplateControllerCount() {
+          guardInvalid();
+          return (state.controllers as string[]).length;
+        },
+        getMotionGraphicsTemplateControllerName: (index: number) => {
+          guardInvalid();
+          return (state.controllers as string[])[index - 1] ?? "";
+        },
+        setMotionGraphicsControllerName: (index: number, newName: string) => {
+          guardInvalid();
+          (state.controllers as string[])[index - 1] = newName;
+          (state.renamedLog as Array<{ index: number; name: string }>).push({
+            index,
+            name: newName,
+          });
+          return newName;
+        },
+        layer: (index: number) => (index === 1 ? layer1 : layer2),
+        exportAsMotionGraphicsTemplate: (overwrite: boolean, dirPath: string) => {
+          (state.exportCalls as Array<{ overwrite: boolean; dirPath: string }>).push({
+            overwrite,
+            dirPath,
+          });
+          const ok = options?.exportImpl ? options.exportImpl(overwrite, dirPath, state) : true;
+          state.exported = true;
+          return ok;
+        },
+      }),
+    );
+
+    function MockFile(this: Record<string, unknown>, rawPath: string) {
+      this.fsName = rawPath;
+      const parts = rawPath.split(/[\\/]/);
+      this.name = parts[parts.length - 1] ?? rawPath;
+      const parentFs = rawPath.replace(/[\\/][^\\/]+$/, "");
+      const info = files[rawPath] ??
+        files[rawPath.replace(/\\/g, "/")] ?? { exists: false, length: 0 };
+      this.exists = info.exists;
+      this.length = info.length;
+      if (info.modified) {
+        this.modified = info.modified;
+      }
+      this.parent = {
+        exists: true,
+        fsName: parentFs,
+        create: () => true,
+      };
+    }
+
+    const project = {
+      file:
+        options?.projectFile === undefined
+          ? { name: "Show.aep", fsName: "D:\\Projects\\Show.aep" }
+          : options.projectFile,
+      get dirty() {
+        return state.dirty;
+      },
+      save: () => {
+        state.saveCalls = (state.saveCalls as number) + 1;
+        state.dirty = false;
+      },
+      numItems: 1,
+      activeItem: comp,
+      item: () => comp,
+      itemByID: (id: number) => (id === 42 ? comp : null),
+    };
+
+    const vmCtx = vm.createContext({
+      $: { global: {} },
+      app: {
+        version: "27.0.0",
+        effects: [],
+        project,
+        beginUndoGroup: (label: string) => (state.undoEvents as string[]).push(`begin:${label}`),
+        endUndoGroup: () => (state.undoEvents as string[]).push("end"),
+        beginSuppressDialogs: () => (state.suppressEvents as string[]).push("begin"),
+        endSuppressDialogs: (alert: boolean) =>
+          (state.suppressEvents as string[]).push(`end:${String(alert)}`),
+      },
+      File: MockFile,
+      CompItem,
+      TextLayer,
+      ShapeLayer,
+      AVLayer,
+      CameraLayer,
+      LightLayer,
+      PropertyType: { PROPERTY: 6212, INDEXED_GROUP: 6213, NAMED_GROUP: 6214 },
+      PropertyValueType: { NO_VALUE: 6412, TEXT_DOCUMENT: 6424, OneD: 6417 },
+    });
+
+    return { vmCtx, state, files, comp };
+  }
+
+  it("lists controllers, sets template name, renames controller, and adds properties in reverse order with auto-drill and mediaReplacement", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const { vmCtx, state } = createEgMockEnv({
+      initialControllers: ["Existing Control"],
+      templateName: "Old Template",
+    });
+    vm.runInContext(bundle, vmCtx);
+    const dispatch = vmCtx.__pulseAeDispatch as (payload: string) => string;
+
+    // 1. list
+    const listRes = JSON.parse(
+      dispatch(
+        JSON.stringify({ method: AE_METHODS.ESSENTIAL_GRAPHICS, params: { action: "list" } }),
+      ),
+    ) as { ok: boolean; data: Record<string, unknown> };
+    expect(listRes.ok).toBe(true);
+    expect(listRes.data).toEqual({
+      compName: "Hero Card",
+      templateName: "Old Template",
+      controllerCount: 1,
+      controllers: [{ index: 1, name: "Existing Control" }],
+      added: [],
+      warnings: [],
+    });
+    expect(state.undoEvents).toEqual([]);
+
+    // 2. set_template_name rejects unsafe path separators
+    const badNameRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.ESSENTIAL_GRAPHICS,
+          params: { action: "set_template_name", templateName: "../escape" },
+        }),
+      ),
+    ) as { ok: boolean; error: { code: string } };
+    expect(badNameRes.ok).toBe(false);
+    expect(badNameRes.error.code).toBe("ERR_INVALID_PARAMS");
+
+    // 3. set_template_name valid
+    const setNameRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.ESSENTIAL_GRAPHICS,
+          params: { action: "set_template_name", templateName: "Hero Card v2" },
+        }),
+      ),
+    ) as { ok: boolean; data: Record<string, unknown> };
+    expect(setNameRes.ok).toBe(true);
+    expect(setNameRes.data.templateName).toBe("Hero Card v2");
+
+    // 4. add_properties in reverse order + auto-drill Effect PropertyGroup + mediaReplacement + fallback rename without As
+    const addRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.ESSENTIAL_GRAPHICS,
+          params: {
+            action: "add_properties",
+            properties: [
+              { layerIndex: 1, propertyPath: ["Text", "Source Text"], controllerName: "Headline" },
+              {
+                layerIndex: 1,
+                propertyPath: ["Effects", "Slider Control"],
+                controllerName: "Amount",
+              },
+              {
+                layerIndex: 1,
+                propertyPath: ["Text", "Subtitle Text"],
+                controllerName: "Subtitle",
+              },
+              { layerIndex: 2, mediaReplacement: true, controllerName: "Avatar Photo" },
+            ],
+          },
+        }),
+      ),
+    ) as {
+      ok: boolean;
+      data: {
+        controllers: Array<{ index: number; name: string }>;
+        added: string[];
+        warnings: string[];
+      };
+    };
+    expect(addRes.ok).toBe(true);
+    // Reverse add order -> first item ends up at index 1!
+    expect(addRes.data.controllers.map((c) => c.name)).toEqual([
+      "Headline",
+      "Amount",
+      "Subtitle",
+      "Avatar Photo",
+      "Existing Control",
+    ]);
+    expect(addRes.data.added).toEqual(
+      expect.arrayContaining(["Headline", "Amount", "Subtitle", "Avatar Photo"]),
+    );
+    expect(addRes.data.added).toHaveLength(4);
+    expect(state.addLog).toEqual([
+      "media:Avatar Photo",
+      "plain:Subtitle Text",
+      "as:Slider:Amount",
+      "as:Source Text:Headline",
+    ]);
+
+    // 5. rename_controller
+    const renameRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.ESSENTIAL_GRAPHICS,
+          params: { action: "rename_controller", controllerIndex: 2, newName: "Slider Value" },
+        }),
+      ),
+    ) as { ok: boolean; data: { controllers: Array<{ index: number; name: string }> } };
+    expect(renameRes.ok).toBe(true);
+    expect(renameRes.data.controllers[1]).toEqual({ index: 2, name: "Slider Value" });
+
+    // 6. canAddToMotionGraphicsTemplate=false when already present warns cleanly, when unsupported throws
+    const dupRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.ESSENTIAL_GRAPHICS,
+          params: {
+            action: "add_properties",
+            properties: [{ layerIndex: 1, propertyPath: ["Transform", "Existing Control"] }],
+          },
+        }),
+      ),
+    ) as { ok: boolean; data: { added: string[]; warnings: string[] } };
+    expect(dupRes.ok).toBe(true);
+    expect(dupRes.data.added).toEqual([]);
+    expect(dupRes.data.warnings.some((w) => /already/i.test(w))).toBe(true);
+
+    const unsupRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.ESSENTIAL_GRAPHICS,
+          params: {
+            action: "add_properties",
+            properties: [{ layerIndex: 1, propertyPath: ["Transform", "Z Rotation"] }],
+          },
+        }),
+      ),
+    ) as { ok: boolean; error: { code: string; message: string } };
+    expect(unsupRes.ok).toBe(false);
+    expect(unsupRes.error.code).toBe("ERR_HOST_EXECUTION");
+
+    // Balanced undo groups (every begin matched by end)
+    const begins = (state.undoEvents as string[]).filter((e) => e.startsWith("begin:")).length;
+    const ends = (state.undoEvents as string[]).filter((e) => e === "end").length;
+    expect(begins).toBeGreaterThan(0);
+    expect(ends).toBe(begins);
+  });
+
+  it("hardens export_mogrt: rejects unsaved project and 0 controllers, saves dirty project, passes directory not file path, suppresses dialogs in finally, survives Object is invalid, and tolerates AE 27 false-negative return", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+
+    // Case A: unsaved project rejected fast
+    const unsavedEnv = createEgMockEnv({ initialControllers: ["Title"], projectFile: null });
+    vm.runInContext(bundle, unsavedEnv.vmCtx);
+    const unsavedRes = JSON.parse(
+      (unsavedEnv.vmCtx.__pulseAeDispatch as (p: string) => string)(
+        JSON.stringify({
+          method: AE_METHODS.RENDER_OVERLAY,
+          params: { mode: "export_mogrt", outputPath: "D:\\Exports\\Card.mogrt" },
+        }),
+      ),
+    ) as { ok: boolean; error: { code: string; message: string } };
+    expect(unsavedRes.ok).toBe(false);
+    expect(unsavedRes.error.code).toBe("ERR_HOST_EXECUTION");
+    expect(unsavedRes.error.message).toMatch(/saved/i);
+
+    // Case B: 0 controllers rejected fast
+    const emptyEgEnv = createEgMockEnv({ initialControllers: [] });
+    vm.runInContext(bundle, emptyEgEnv.vmCtx);
+    const emptyEgRes = JSON.parse(
+      (emptyEgEnv.vmCtx.__pulseAeDispatch as (p: string) => string)(
+        JSON.stringify({
+          method: AE_METHODS.RENDER_OVERLAY,
+          params: { mode: "export_mogrt", outputPath: "D:\\Exports\\Card.mogrt" },
+        }),
+      ),
+    ) as { ok: boolean; error: { code: string; message: string } };
+    expect(emptyEgRes.ok).toBe(false);
+    expect(emptyEgRes.error.code).toBe("ERR_HOST_EXECUTION");
+    expect(emptyEgRes.error.message).toMatch(/0 Essential Graphics controllers/i);
+
+    // Case C: dirty project auto-saved, essentialProperties added before export, directory passed,
+    // comp invalidated after export ("Object is invalid"), AE 27 false-negative tolerated when fresh file exists
+    const filesMap: Record<string, { exists: boolean; length: number; modified?: Date }> = {};
+    const okEnv = createEgMockEnv({
+      initialControllers: [],
+      dirty: true,
+      invalidateAfterExport: true,
+      files: filesMap,
+      exportImpl: (_overwrite, dirPath) => {
+        filesMap[`${dirPath}/HeroBanner.mogrt`] = {
+          exists: true,
+          length: 4096,
+          modified: new Date(),
+        };
+        return false; // simulate AE 27.0 false-negative return
+      },
+    });
+    vm.runInContext(bundle, okEnv.vmCtx);
+    const okRes = JSON.parse(
+      (okEnv.vmCtx.__pulseAeDispatch as (p: string) => string)(
+        JSON.stringify({
+          method: AE_METHODS.RENDER_OVERLAY,
+          params: {
+            mode: "export_mogrt",
+            outputPath: "D:\\Exports\\IgnoredName.mogrt",
+            templateName: "HeroBanner",
+            essentialProperties: [
+              { layerIndex: 1, propertyPath: ["Text", "Source Text"], controllerName: "Title" },
+            ],
+            overwrite: true,
+          },
+        }),
+      ),
+    ) as { ok: boolean; data: Record<string, unknown> };
+    expect(okRes.ok).toBe(true);
+    expect(okEnv.state.saveCalls).toBe(1);
+    expect(okEnv.state.templateName).toBe("HeroBanner");
+    expect(okEnv.state.exportCalls).toEqual([{ overwrite: true, dirPath: "D:\\Exports" }]);
+    expect(okEnv.state.suppressEvents).toEqual(["begin", "end:false"]);
+    // Undo group for add_properties was closed cleanly before export ran
+    expect(okEnv.state.undoEvents).toEqual(["begin:Pulse: ae.essential_graphics", "end"]);
+    expect(okRes.data).toMatchObject({
+      compName: "Hero Card",
+      templateName: "HeroBanner",
+      outputPath: "D:\\Exports/HeroBanner.mogrt",
+      width: 1920,
+      height: 1080,
+      fps: 30,
+      durationSec: 6,
+      exported: true,
+    });
+    expect((okRes.data.warnings as string[]).some((w) => /false/i.test(w))).toBe(true);
+
+    // Case D: throwing inside export still calls endSuppressDialogs(false)
+    const throwEnv = createEgMockEnv({
+      initialControllers: ["Title"],
+      exportImpl: () => {
+        throw new Error("AE export crash");
+      },
+    });
+    vm.runInContext(bundle, throwEnv.vmCtx);
+    const throwRes = JSON.parse(
+      (throwEnv.vmCtx.__pulseAeDispatch as (p: string) => string)(
+        JSON.stringify({
+          method: AE_METHODS.RENDER_OVERLAY,
+          params: { mode: "export_mogrt", outputPath: "D:\\Exports\\Crash.mogrt" },
+        }),
+      ),
+    ) as { ok: boolean; error: { code: string; message: string } };
+    expect(throwRes.ok).toBe(false);
+    expect(throwRes.error.message).toContain("AE export crash");
+    expect(throwEnv.state.suppressEvents).toEqual(["begin", "end:false"]);
+  });
+
+  it("rejects ae.render_overlay inside ae.batch_execute and allows ae.essential_graphics without nested undo groups", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const { vmCtx, state } = createEgMockEnv({ initialControllers: [] });
+    vm.runInContext(bundle, vmCtx);
+    const dispatch = vmCtx.__pulseAeDispatch as (payload: string) => string;
+
+    const bannedRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.BATCH_EXECUTE,
+          params: {
+            steps: [
+              {
+                method: AE_METHODS.RENDER_OVERLAY,
+                params: { mode: "export_mogrt", outputPath: "D:\\Exports\\Bad.mogrt" },
+              },
+            ],
+          },
+        }),
+      ),
+    ) as { ok: boolean; error: { code: string; message: string } };
+    expect(bannedRes.ok).toBe(false);
+    expect(bannedRes.error.code).toBe("ERR_INVALID_PARAMS");
+    expect(bannedRes.error.message).toContain("ae.render_overlay");
+
+    const egBatchRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.BATCH_EXECUTE,
+          params: {
+            undoGroupName: "Pulse: EG Batch",
+            steps: [
+              {
+                method: AE_METHODS.ESSENTIAL_GRAPHICS,
+                params: { action: "set_template_name", templateName: "BatchTpl" },
+              },
+              {
+                method: AE_METHODS.ESSENTIAL_GRAPHICS,
+                params: {
+                  action: "add_properties",
+                  properties: [{ layerIndex: 1, propertyPath: ["Transform", "Opacity"] }],
+                },
+              },
+            ],
+          },
+        }),
+      ),
+    ) as { ok: boolean; data: { ok: boolean; completedSteps: number } };
+    expect(egBatchRes.ok).toBe(true);
+    expect(egBatchRes.data.ok).toBe(true);
+    expect(egBatchRes.data.completedSteps).toBe(2);
+    expect(state.undoEvents).toEqual(["begin:Pulse: EG Batch", "end"]);
+  });
+
+  it("classifies ae.essential_graphics dynamically in resolveAeMethodTier (list/undefined -> read, else mutate)", () => {
+    expect(resolveAeMethodTier(AE_METHODS.ESSENTIAL_GRAPHICS)).toBe("read");
+    expect(resolveAeMethodTier(AE_METHODS.ESSENTIAL_GRAPHICS, {})).toBe("read");
+    expect(resolveAeMethodTier(AE_METHODS.ESSENTIAL_GRAPHICS, { action: "list" })).toBe("read");
+    expect(resolveAeMethodTier(AE_METHODS.ESSENTIAL_GRAPHICS, { action: "add_properties" })).toBe(
+      "mutate",
+    );
+    expect(
+      resolveAeMethodTier(AE_METHODS.ESSENTIAL_GRAPHICS, { action: "rename_controller" }),
+    ).toBe("mutate");
+    expect(
+      resolveAeMethodTier(AE_METHODS.ESSENTIAL_GRAPHICS, { action: "set_template_name" }),
+    ).toBe("mutate");
+    expect(resolveAeMethodTier(AE_METHODS.ESSENTIAL_GRAPHICS, { action: "$s1.action" })).toBe(
+      "mutate",
+    );
+  });
+});
