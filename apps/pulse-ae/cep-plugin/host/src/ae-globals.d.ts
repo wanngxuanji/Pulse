@@ -148,6 +148,9 @@ interface AeLayer {
   index: number;
   name: string;
   enabled: boolean;
+  audioEnabled?: boolean;
+  hasAudio?: boolean;
+  hasVideo?: boolean;
   solo?: boolean;
   shy?: boolean;
   locked?: boolean;
@@ -164,6 +167,8 @@ interface AeLayer {
   lightType?: number;
   trackMatteType?: number;
   source?: AeSourceItem | null;
+  audioLevels?: AeProperty;
+  timeRemap?: AeProperty;
   numProperties: number;
   property(indexOrName: number | string): AePropertyBase | null;
   sourceRectAtTime?(time: number, extents: boolean): AeRectBounds;
@@ -274,6 +279,7 @@ interface AeApplication {
   endUndoGroup(): void;
   beginSuppressDialogs?(): void;
   endSuppressDialogs?(alert: boolean): void;
+  onError?: ((err: unknown) => void) | null;
   executeCommand(id: number): void;
 }
 

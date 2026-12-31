@@ -480,6 +480,26 @@ export function handleModifyLayer(
         layer.enabled = params.enabled;
         updatedFields.push("enabled");
       }
+      if (typeof params.audioEnabled === "boolean") {
+        var layerHasAudio: boolean | undefined = undefined;
+        try {
+          if (typeof layer.hasAudio === "boolean") {
+            layerHasAudio = layer.hasAudio;
+          }
+        } catch (audioFlagErr) {
+          void audioFlagErr;
+        }
+        if (params.audioEnabled === true && layerHasAudio === false) {
+          throw makeHostError(
+            "ERR_HOST_EXECUTION",
+            'Cannot enable audio on layer "' +
+              String(layer.name || layer.index) +
+              '" because it has no audio stream (hasAudio is false)',
+          );
+        }
+        layer.audioEnabled = params.audioEnabled;
+        updatedFields.push("audioEnabled");
+      }
       if (typeof params.solo === "boolean") {
         layer.solo = params.solo;
         updatedFields.push("solo");
@@ -557,21 +577,22 @@ export function handleModifyLayer(
       comp.motionBlur = params.compMotionBlur;
       updatedFields.push("compMotionBlur");
     }
-    var shutterVal =
-      typeof params.compShutterAngle === "number"
-        ? params.compShutterAngle
-        : typeof params.shutterAngle === "number"
-          ? params.shutterAngle
-          : undefined;
+    var shutterVal: number | undefined = undefined;
+    if (typeof params.compShutterAngle === "number") {
+      shutterVal = params.compShutterAngle;
+    } else if (typeof params.shutterAngle === "number") {
+      shutterVal = params.shutterAngle;
+    }
     if (typeof shutterVal === "number") {
       comp.shutterAngle = shutterVal;
       updatedFields.push("compShutterAngle");
     }
-    var bgVal = isArray(params.compBgColor)
-      ? (params.compBgColor as number[])
-      : isArray(params.bgColor)
-        ? (params.bgColor as number[])
-        : undefined;
+    var bgVal: number[] | undefined = undefined;
+    if (isArray(params.compBgColor)) {
+      bgVal = params.compBgColor as number[];
+    } else if (isArray(params.bgColor)) {
+      bgVal = params.bgColor as number[];
+    }
     if (bgVal) {
       comp.bgColor = bgVal;
       updatedFields.push("compBgColor");
@@ -761,38 +782,45 @@ export function handleTextAnimate(
       throw makeHostError("ERR_HOST_EXECUTION", "Text animator missing Properties or Selectors");
     }
 
-    var positionOffset = isArray(params.positionOffset)
-      ? (params.positionOffset as number[])
-      : preset === "fade_up"
-        ? [0, 40]
-        : preset === "slide_in"
-          ? [-80, 0]
-          : undefined;
-    var scaleVal = isArray(params.scale)
-      ? (params.scale as number[])
-      : preset === "scale_pop"
-        ? [0, 0]
-        : undefined;
+    var positionOffset: number[] | undefined = undefined;
+    if (isArray(params.positionOffset)) {
+      positionOffset = params.positionOffset as number[];
+    } else if (preset === "fade_up") {
+      positionOffset = [0, 40];
+    } else if (preset === "slide_in") {
+      positionOffset = [-80, 0];
+    }
+    var scaleVal: number[] | undefined = undefined;
+    if (isArray(params.scale)) {
+      scaleVal = params.scale as number[];
+    } else if (preset === "scale_pop") {
+      scaleVal = [0, 0];
+    }
     var rotationVal = typeof params.rotation === "number" ? params.rotation : undefined;
-    var opacityVal =
-      typeof params.opacity === "number" ? params.opacity : preset !== "custom" ? 0 : undefined;
-    var trackingVal =
-      typeof params.trackingAmount === "number"
-        ? params.trackingAmount
-        : preset === "tracking_reveal"
-          ? 40
-          : undefined;
-    var charOffsetVal =
-      typeof params.characterOffset === "number"
-        ? params.characterOffset
-        : preset === "character_offset"
-          ? 12
-          : undefined;
-    var blurVal = isArray(params.blur)
-      ? (params.blur as number[])
-      : preset === "blur_in"
-        ? [24, 24]
-        : undefined;
+    var opacityVal: number | undefined = undefined;
+    if (typeof params.opacity === "number") {
+      opacityVal = params.opacity;
+    } else if (preset !== "custom") {
+      opacityVal = 0;
+    }
+    var trackingVal: number | undefined = undefined;
+    if (typeof params.trackingAmount === "number") {
+      trackingVal = params.trackingAmount;
+    } else if (preset === "tracking_reveal") {
+      trackingVal = 40;
+    }
+    var charOffsetVal: number | undefined = undefined;
+    if (typeof params.characterOffset === "number") {
+      charOffsetVal = params.characterOffset;
+    } else if (preset === "character_offset") {
+      charOffsetVal = 12;
+    }
+    var blurVal: number[] | undefined = undefined;
+    if (isArray(params.blur)) {
+      blurVal = params.blur as number[];
+    } else if (preset === "blur_in") {
+      blurVal = [24, 24];
+    }
 
     if (positionOffset) {
       var posProp = animatorProps.addProperty("ADBE Text Position 3D") as AeProperty;

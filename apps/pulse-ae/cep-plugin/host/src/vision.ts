@@ -1,6 +1,8 @@
 /* eslint-disable no-var */
 import { handleEssentialGraphics, sanitizeTemplateName } from "./essential-graphics";
 import {
+  enterSuppressDialogs,
+  exitSuppressDialogs,
   isArray,
   makeHostError,
   requireProject,
@@ -219,16 +221,11 @@ export function handleRenderOverlay(params: Record<string, unknown>): Record<str
 
     var overwrite = params.overwrite !== false;
     var exported = false;
-    var hasSuppressDialogs = typeof app.beginSuppressDialogs === "function";
+    var suppressedHere = enterSuppressDialogs();
     try {
-      if (hasSuppressDialogs && app.beginSuppressDialogs) {
-        app.beginSuppressDialogs();
-      }
       exported = mogrtComp.exportAsMotionGraphicsTemplate(overwrite, destDirFsName);
     } finally {
-      if (hasSuppressDialogs && typeof app.endSuppressDialogs === "function") {
-        app.endSuppressDialogs(false);
-      }
+      exitSuppressDialogs(suppressedHere);
     }
 
     // Re-stat the expected output path without touching mogrtComp

@@ -2298,3 +2298,533 @@ describe("ae.essential_graphics & MOGRT export host hardening", () => {
     );
   });
 });
+
+describe("AE host DOM, audio switch, and introspection hardening", () => {
+  beforeAll(() => {
+    execFileSync(process.execPath, [hostBuildScript], { cwd: pluginRoot, stdio: "pipe" });
+  });
+
+  function createHardeningVm(options: {
+    comp: Record<string, unknown>;
+    project?: Record<string, unknown>;
+    appOverrides?: Record<string, unknown>;
+  }) {
+    function CompItem() {}
+    function AVLayer() {}
+    function TextLayer() {}
+    function ShapeLayer() {}
+    function CameraLayer() {}
+    function LightLayer() {}
+
+    Object.setPrototypeOf(options.comp, CompItem.prototype);
+
+    const project = options.project ?? {
+      file: { name: "Hardening.aep", fsName: "D:\\Projects\\Hardening.aep" },
+      numItems: 1,
+      activeItem: options.comp,
+      item: (idx: number) => (idx === 1 ? options.comp : null),
+      itemByID: (id: number) => (id === (options.comp.id as number) ? options.comp : null),
+    };
+
+    const appObj: Record<string, unknown> = {
+      version: "26.5.0",
+      effects: [],
+      project,
+      beginUndoGroup: () => undefined,
+      endUndoGroup: () => undefined,
+      executeCommand: () => undefined,
+      ...(options.appOverrides ?? {}),
+    };
+
+    const vmCtx = vm.createContext({
+      $: { global: {} },
+      app: appObj,
+      CompItem,
+      AVLayer,
+      TextLayer,
+      ShapeLayer,
+      CameraLayer,
+      LightLayer,
+      PropertyType: { PROPERTY: 6212, INDEXED_GROUP: 6213, NAMED_GROUP: 6214 },
+      PropertyValueType: {
+        NO_VALUE: 6412,
+        ThreeD_SPATIAL: 6413,
+        ThreeD: 6414,
+        TwoD_SPATIAL: 6415,
+        TwoD: 6416,
+        OneD: 6417,
+        COLOR: 6418,
+        CUSTOM_VALUE: 6419,
+        MARKER: 6420,
+        LAYER_INDEX: 6421,
+        MASK_INDEX: 6422,
+        SHAPE: 6423,
+        TEXT_DOCUMENT: 6424,
+      },
+      File: function File(this: { fsName: string }, p: string) {
+        this.fsName = p;
+      },
+      KeyframeEase: function KeyframeEase(
+        this: { speed: number; influence: number },
+        speed: number,
+        influence: number,
+      ) {
+        this.speed = speed;
+        this.influence = influence;
+      },
+    });
+
+    return { vmCtx, appObj, CompItem, AVLayer, ShapeLayer };
+  }
+
+  it("toggles audioEnabled independently of enabled, refuses audioEnabled:true when hasAudio is false, and summarizes audioEnabled/hasAudio/hasVideo", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const avLayer: Record<string, unknown> = {
+      index: 1,
+      name: "Clip With Audio",
+      enabled: true,
+      audioEnabled: true,
+      hasAudio: true,
+      hasVideo: true,
+      inPoint: 0,
+      outPoint: 5,
+      startTime: 0,
+      parent: null,
+      numProperties: 0,
+      property: () => null,
+    };
+    const silentLayer: Record<string, unknown> = {
+      index: 2,
+      name: "Video Only Clip",
+      enabled: true,
+      audioEnabled: false,
+      hasAudio: false,
+      hasVideo: true,
+      inPoint: 0,
+      outPoint: 5,
+      startTime: 0,
+      parent: null,
+      numProperties: 0,
+      property: () => null,
+    };
+    const comp = {
+      id: 1,
+      name: "Audio Comp",
+      width: 1920,
+      height: 1080,
+      frameRate: 30,
+      duration: 5,
+      pixelAspect: 1,
+      time: 0,
+      numLayers: 2,
+      selectedLayers: [],
+      resolutionFactor: [1, 1],
+      layer: (idx: number) => (idx === 1 ? avLayer : silentLayer),
+    };
+
+    const { vmCtx, AVLayer } = createHardeningVm({ comp });
+    Object.setPrototypeOf(avLayer, AVLayer.prototype);
+    Object.setPrototypeOf(silentLayer, AVLayer.prototype);
+    vm.runInContext(bundle, vmCtx);
+    const dispatch = vmCtx.__pulseAeDispatch as (payload: string) => string;
+
+    const muteRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.MODIFY_LAYER,
+          params: { layerIndex: 1, audioEnabled: false },
+        }),
+      ),
+    ) as { ok: boolean; data: { layer: Record<string, unknown>; updatedFields: string[] } };
+    expect(muteRes.ok).toBe(true);
+    expect(avLayer.audioEnabled).toBe(false);
+    expect(avLayer.enabled).toBe(true);
+    expect(muteRes.data.updatedFields).toEqual(["audioEnabled"]);
+    expect(muteRes.data.layer).toMatchObject({
+      audioEnabled: false,
+      hasAudio: true,
+      hasVideo: true,
+    });
+
+    const hideVideoRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.MODIFY_LAYER,
+          params: { layerIndex: 1, enabled: false },
+        }),
+      ),
+    ) as { ok: boolean; data: { layer: Record<string, unknown>; updatedFields: string[] } };
+    expect(hideVideoRes.ok).toBe(true);
+    expect(avLayer.enabled).toBe(false);
+    expect(avLayer.audioEnabled).toBe(false);
+    expect(hideVideoRes.data.updatedFields).toEqual(["enabled"]);
+
+    const detailRes = JSON.parse(
+      dispatch(JSON.stringify({ method: AE_METHODS.GET_COMP_DETAIL, params: { compId: 1 } })),
+    ) as { ok: boolean; data: { layers: Array<Record<string, unknown>> } };
+    expect(detailRes.ok).toBe(true);
+    expect(detailRes.data.layers[0]).toMatchObject({
+      audioEnabled: false,
+      hasAudio: true,
+      hasVideo: true,
+    });
+    expect(detailRes.data.layers[1]).toMatchObject({
+      audioEnabled: false,
+      hasAudio: false,
+      hasVideo: true,
+    });
+
+    const refuseAudioRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.MODIFY_LAYER,
+          params: { layerIndex: 2, audioEnabled: true },
+        }),
+      ),
+    ) as { ok: boolean; error: { code: string; message: string } };
+    expect(refuseAudioRes.ok).toBe(false);
+    expect(refuseAudioRes.error.code).toBe("ERR_HOST_EXECUTION");
+    expect(refuseAudioRes.error.message).toMatch(/hasAudio is false/i);
+    expect(silentLayer.audioEnabled).toBe(false);
+  });
+
+  it("resolves ADBE Audio Levels and ADBE Time Remap shortcuts when layer.property returns null", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const setValues: Record<string, unknown> = {};
+    const makeLeaf = (key: string): Record<string, unknown> => ({
+      name: key,
+      matchName: key,
+      propertyIndex: 1,
+      propertyType: 6212,
+      propertyValueType: 6416,
+      numKeys: 0,
+      expressionEnabled: false,
+      expression: "",
+      setValue: (val: unknown) => {
+        setValues[key] = val;
+      },
+      setValueAtTime: () => undefined,
+      nearestKeyIndex: () => 1,
+    });
+
+    const layerWithDirectProps = {
+      index: 1,
+      name: "Direct Audio",
+      audioLevels: makeLeaf("directAudioLevels"),
+      timeRemap: makeLeaf("directTimeRemap"),
+      property: () => null,
+    };
+    const layerWithAudioGroup = {
+      index: 2,
+      name: "Grouped Audio",
+      property: (name: string) =>
+        name === "ADBE Audio Group"
+          ? {
+              name: "Audio",
+              matchName: "ADBE Audio Group",
+              propertyType: 6214,
+              property: (sub: string) =>
+                sub === "ADBE Audio Levels" ? makeLeaf("groupedAudioLevels") : null,
+            }
+          : null,
+    };
+    const comp = {
+      id: 1,
+      name: "Audio Props",
+      width: 1920,
+      height: 1080,
+      frameRate: 30,
+      duration: 5,
+      pixelAspect: 1,
+      time: 0,
+      numLayers: 2,
+      selectedLayers: [],
+      resolutionFactor: [1, 1],
+      layer: (idx: number) => (idx === 1 ? layerWithDirectProps : layerWithAudioGroup),
+    };
+
+    const { vmCtx } = createHardeningVm({ comp });
+    vm.runInContext(bundle, vmCtx);
+    const dispatch = vmCtx.__pulseAeDispatch as (payload: string) => string;
+
+    const r1 = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.SET_PROPERTY,
+          params: { layerIndex: 1, propertyPath: ["ADBE Audio Levels"], value: [-6, -6] },
+        }),
+      ),
+    ) as { ok: boolean };
+    expect(r1.ok).toBe(true);
+    expect(setValues.directAudioLevels).toEqual([-6, -6]);
+
+    const r2 = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.SET_PROPERTY,
+          params: { layerIndex: 2, propertyPath: ["Audio Levels"], value: [-12, -12] },
+        }),
+      ),
+    ) as { ok: boolean };
+    expect(r2.ok).toBe(true);
+    expect(setValues.groupedAudioLevels).toEqual([-12, -12]);
+
+    const r3 = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.SET_PROPERTY,
+          params: { layerIndex: 1, propertyPath: ["ADBE Time Remap"], value: 1.5 },
+        }),
+      ),
+    ) as { ok: boolean };
+    expect(r3.ok).toBe(true);
+    expect(setValues.directTimeRemap).toBe(1.5);
+  });
+
+  it("elides ADBE Vector Materials Group by default in get_layer_properties and includes it when includeVectorMaterials is true", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const matLeaf = {
+      name: "Specular Intensity",
+      matchName: "ADBE Vector Material Specular",
+      propertyType: 6212,
+      propertyValueType: 6417,
+      value: 50,
+      numKeys: 0,
+      expressionEnabled: false,
+    };
+    const materialsGroup = {
+      name: "Material Options",
+      matchName: "ADBE Vector Materials Group",
+      propertyType: 6214,
+      numProperties: 1,
+      property: (idx: number) => (idx === 1 ? matLeaf : null),
+    };
+    const rectGroup = {
+      name: "Rectangle Path 1",
+      matchName: "ADBE Vector Shape - Rect",
+      propertyType: 6214,
+      numProperties: 0,
+      property: () => null,
+    };
+    const vectorGroup = {
+      name: "Group 1",
+      matchName: "ADBE Vector Group",
+      propertyType: 6214,
+      numProperties: 2,
+      property: (idx: number) => (idx === 1 ? rectGroup : materialsGroup),
+    };
+    const shapeLayer = {
+      index: 1,
+      name: "Card Shape",
+      numProperties: 2,
+      property: (idx: number) => (idx === 1 ? vectorGroup : materialsGroup),
+    };
+    const comp = {
+      id: 1,
+      name: "Shape Comp",
+      width: 1920,
+      height: 1080,
+      frameRate: 30,
+      duration: 5,
+      pixelAspect: 1,
+      time: 0,
+      numLayers: 1,
+      selectedLayers: [],
+      resolutionFactor: [1, 1],
+      layer: () => shapeLayer,
+    };
+
+    const { vmCtx, ShapeLayer } = createHardeningVm({ comp });
+    Object.setPrototypeOf(shapeLayer, ShapeLayer.prototype);
+    vm.runInContext(bundle, vmCtx);
+    const dispatch = vmCtx.__pulseAeDispatch as (payload: string) => string;
+
+    const defaultRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.GET_LAYER_PROPERTIES,
+          params: { layerIndex: 1, maxDepth: 4 },
+        }),
+      ),
+    ) as {
+      ok: boolean;
+      data: { properties: Array<{ matchName: string; children?: Array<{ matchName: string }> }> };
+    };
+    expect(defaultRes.ok).toBe(true);
+    expect(defaultRes.data.properties.map((p) => p.matchName)).toEqual(["ADBE Vector Group"]);
+    expect(defaultRes.data.properties[0]?.children?.map((p) => p.matchName)).toEqual([
+      "ADBE Vector Shape - Rect",
+    ]);
+
+    const includedRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.GET_LAYER_PROPERTIES,
+          params: { layerIndex: 1, maxDepth: 4, includeVectorMaterials: true },
+        }),
+      ),
+    ) as {
+      ok: boolean;
+      data: { properties: Array<{ matchName: string; children?: Array<{ matchName: string }> }> };
+    };
+    expect(includedRes.ok).toBe(true);
+    expect(includedRes.data.properties.map((p) => p.matchName)).toEqual([
+      "ADBE Vector Group",
+      "ADBE Vector Materials Group",
+    ]);
+    expect(includedRes.data.properties[0]?.children?.map((p) => p.matchName)).toEqual([
+      "ADBE Vector Shape - Rect",
+      "ADBE Vector Materials Group",
+    ]);
+  });
+
+  it("handles corrupt project slots, throwing itemByID, null selectedLayers, and throwing layer.parent in get_live_context and summarizeLayer", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const flakyLayer: Record<string, unknown> = {
+      index: 1,
+      name: "Flaky Layer",
+      enabled: true,
+      inPoint: 0,
+      outPoint: 4,
+      startTime: 0,
+      get parent() {
+        throw new Error("Object is invalid");
+      },
+      numProperties: 0,
+      property: () => null,
+    };
+    const comp = {
+      id: 1,
+      name: "Saved Comp",
+      width: 1920,
+      height: 1080,
+      frameRate: 30,
+      duration: 5,
+      pixelAspect: 1,
+      time: 1.5,
+      get workAreaStart() {
+        throw new Error("workAreaStart unavailable");
+      },
+      get workAreaDuration() {
+        throw new Error("workAreaDuration unavailable");
+      },
+      numLayers: 1,
+      selectedLayers: [null, flakyLayer, undefined],
+      resolutionFactor: [1, 1],
+      layer: () => flakyLayer,
+    };
+    const project = {
+      get file() {
+        throw new Error("stale file handle");
+      },
+      numItems: 3,
+      activeItem: null,
+      itemByID: () => {
+        throw new Error("deleted id slot");
+      },
+      item: (idx: number) => {
+        if (idx === 1) {
+          throw new Error("corrupt slot 1");
+        }
+        if (idx === 2) {
+          return null;
+        }
+        return comp;
+      },
+    };
+
+    const { vmCtx, AVLayer } = createHardeningVm({ comp, project });
+    Object.setPrototypeOf(flakyLayer, AVLayer.prototype);
+    vm.runInContext(bundle, vmCtx);
+    const dispatch = vmCtx.__pulseAeDispatch as (payload: string) => string;
+
+    const liveRes = JSON.parse(
+      dispatch(JSON.stringify({ method: AE_METHODS.GET_LIVE_CONTEXT, params: { compId: 1 } })),
+    ) as { ok: boolean; data: Record<string, unknown> };
+    expect(liveRes.ok).toBe(true);
+    expect(liveRes.data).toMatchObject({
+      hasActiveComp: true,
+      projectPath: null,
+      playheadSec: 1.5,
+      workAreaStartSec: null,
+      workAreaDurationSec: null,
+      selectedLayers: [{ index: 1, name: "Flaky Layer", layerType: "av" }],
+    });
+
+    const detailRes = JSON.parse(
+      dispatch(JSON.stringify({ method: AE_METHODS.GET_COMP_DETAIL, params: { compId: 1 } })),
+    ) as { ok: boolean; data: { layers: Array<Record<string, unknown>> } };
+    expect(detailRes.ok).toBe(true);
+    expect(detailRes.data.layers[0]?.parentIndex).toBeNull();
+  });
+
+  it("suppresses dialogs globally with balanced nesting, restores previous app.onError in finally, and captures AE warnings", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const suppressEvents: string[] = [];
+    const origOnError = () => undefined;
+    const comp = {
+      id: 1,
+      name: "Dialog Comp",
+      width: 1920,
+      height: 1080,
+      frameRate: 30,
+      duration: 5,
+      pixelAspect: 1,
+      time: 0,
+      numLayers: 1,
+      selectedLayers: [],
+      resolutionFactor: [1, 1],
+      layer: () => ({
+        index: 1,
+        name: "Layer 1",
+        property: () => {
+          const currentHandler = (appObj.onError as ((err: unknown) => void) | null) ?? null;
+          currentHandler?.("Font substitution warning");
+          throw new Error("Boom during handler");
+        },
+      }),
+    };
+
+    const { vmCtx, appObj } = createHardeningVm({
+      comp,
+      appOverrides: {
+        onError: origOnError,
+        beginSuppressDialogs: () => suppressEvents.push("begin"),
+        endSuppressDialogs: (alert: boolean) => suppressEvents.push(`end:${String(alert)}`),
+      },
+    });
+    vm.runInContext(bundle, vmCtx);
+    const dispatch = vmCtx.__pulseAeDispatch as (payload: string) => string;
+
+    const errRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.APPLY_EFFECT,
+          params: { layerIndex: 1, matchName: "ADBE Glo2" },
+        }),
+      ),
+    ) as { ok: boolean; error: { code: string; message: string }; warnings?: string[] };
+    expect(errRes.ok).toBe(false);
+    expect(errRes.error.message).toBe("Boom during handler");
+    expect(errRes.warnings).toEqual(["Font substitution warning"]);
+    expect(suppressEvents).toEqual(["begin", "end:false"]);
+    expect(appObj.onError).toBe(origOnError);
+  });
+
+  it("contains zero chained ternaries in modified host TS files and compiled pulse-ae-host.jsx", async () => {
+    const filesToCheck = [
+      path.join(pluginRoot, "host", "src", "entry.ts"),
+      path.join(pluginRoot, "host", "src", "introspect.ts"),
+      path.join(pluginRoot, "host", "src", "mutate.ts"),
+      path.join(pluginRoot, "host", "src", "pro-motion.ts"),
+      path.join(pluginRoot, "host", "src", "vision.ts"),
+      hostBundlePath,
+    ];
+    for (const filePath of filesToCheck) {
+      const stripped = stripCommentsAndStrings(await fs.readFile(filePath, "utf8"));
+      expect(stripped, `${path.basename(filePath)} must not contain chained ternaries`).not.toMatch(
+        /\?(?!:)[^;{},]*:[^;{},]*\?(?!:)[^;{},]*:/,
+      );
+    }
+  });
+});

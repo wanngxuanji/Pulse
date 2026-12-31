@@ -755,14 +755,59 @@ export function handleApplyEffect(
   }
 }
 
-export function handleSetProperty(
-  params: Record<string, unknown>,
-  options?: UndoGroupOptions,
-): Record<string, unknown> {
-  var method = "ae.set_property";
-  var comp = resolveComp(params as CompSelector);
-  var layer = resolveLayer(comp, params as LayerSelector);
-  var pathRaw = params.propertyPath;
+function lookupLayerPropertyWithFallback(layer: AeLayer, segment: string): AePropertyBase | null {
+  var direct: AePropertyBase | null = null;
+  try {
+    direct = layer.property(segment);
+  } catch (err) {
+    if (
+      segment !== "ADBE Audio Levels" &&
+      segment !== "Audio Levels" &&
+      segment !== "ADBE Time Remap" &&
+      segment !== "Time Remap"
+    ) {
+      throw err;
+    }
+  }
+  if (direct) {
+    return direct;
+  }
+  if (segment === "ADBE Audio Levels" || segment === "Audio Levels") {
+    try {
+      if (layer.audioLevels) {
+        return layer.audioLevels;
+      }
+    } catch (audioErr) {
+      void audioErr;
+    }
+    try {
+      var audioGroup = layer.property("ADBE Audio Group") as AePropertyGroup | null;
+      if (audioGroup && typeof audioGroup.property === "function") {
+        var levels = audioGroup.property("ADBE Audio Levels");
+        if (levels) {
+          return levels;
+        }
+      }
+    } catch (groupErr) {
+      void groupErr;
+    }
+  }
+  if (segment === "ADBE Time Remap" || segment === "Time Remap") {
+    try {
+      if (layer.timeRemap) {
+        return layer.timeRemap;
+      }
+    } catch (remapErr) {
+      void remapErr;
+    }
+  }
+  return null;
+}
+
+function resolvePropertyPath(
+  layer: AeLayer,
+  pathRaw: unknown,
+): { node: AePropertyBase | null; normalizedPath: Array<string | number> } {
   if (!isArray(pathRaw) || pathRaw.length === 0) {
     throw makeHostError("ERR_INVALID_PARAMS", "propertyPath must be a non-empty array");
   }
@@ -776,7 +821,11 @@ export function handleSetProperty(
       if (!current) {
         throw makeHostError("ERR_HOST_EXECUTION", "Property segment not found: " + segment);
       }
-      current = current.property(segment);
+      if (i === 0) {
+        current = lookupLayerPropertyWithFallback(layer, segment);
+      } else {
+        current = current.property(segment);
+      }
     } else if (
       typeof segment === "number" &&
       isFinite(segment) &&
@@ -795,6 +844,23 @@ export function handleSetProperty(
       );
     }
   }
+
+  return {
+    node: current as AePropertyBase | null,
+    normalizedPath: normalizedPath,
+  };
+}
+
+export function handleSetProperty(
+  params: Record<string, unknown>,
+  options?: UndoGroupOptions,
+): Record<string, unknown> {
+  var method = "ae.set_property";
+  var comp = resolveComp(params as CompSelector);
+  var layer = resolveLayer(comp, params as LayerSelector);
+  var resolved = resolvePropertyPath(layer, params.propertyPath);
+  var current = resolved.node;
+  var normalizedPath = resolved.normalizedPath;
 
   if (!current || (current as AePropertyBase).propertyType !== PropertyType.PROPERTY) {
     throw makeHostError(
@@ -847,16 +913,22 @@ export function handleSetProperty(
             }
           }
           var dims = existingIn ? existingIn.length : fallbackDims;
-          var inEase = hasEaseIn
-            ? buildEaseArray(kf.easeIn as Record<string, unknown>, dims)
-            : existingIn
-              ? existingIn
-              : defaultEaseArray(dims);
-          var outEase = hasEaseOut
-            ? buildEaseArray(kf.easeOut as Record<string, unknown>, dims)
-            : typeof prop.keyOutTemporalEase === "function"
-              ? prop.keyOutTemporalEase(keyIndex)
-              : defaultEaseArray(dims);
+          var inEase: AeKeyframeEaseInstance[];
+          if (hasEaseIn) {
+            inEase = buildEaseArray(kf.easeIn as Record<string, unknown>, dims);
+          } else if (existingIn) {
+            inEase = existingIn;
+          } else {
+            inEase = defaultEaseArray(dims);
+          }
+          var outEase: AeKeyframeEaseInstance[];
+          if (hasEaseOut) {
+            outEase = buildEaseArray(kf.easeOut as Record<string, unknown>, dims);
+          } else if (typeof prop.keyOutTemporalEase === "function") {
+            outEase = prop.keyOutTemporalEase(keyIndex);
+          } else {
+            outEase = defaultEaseArray(dims);
+          }
           prop.setTemporalEaseAtKey(keyIndex, inEase, outEase);
         } else if (
           interp === "hold" &&
