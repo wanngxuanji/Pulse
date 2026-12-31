@@ -2280,6 +2280,77 @@ describe("ae.essential_graphics & MOGRT export host hardening", () => {
     expect(state.undoEvents).toEqual(["begin:Pulse: EG Batch", "end"]);
   });
 
+  it("does not rename controller #1 when mediaReplacement fallback returns true without adding a controller", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const env = createEgMockEnv({ initialControllers: ["Existing Control"] });
+    const mediaLayer = (env.comp.layer as (index: number) => Record<string, unknown>)(2);
+    delete mediaLayer.addToMotionGraphicsTemplateAs;
+    mediaLayer.addToMotionGraphicsTemplate = () => {
+      (env.state.addLog as string[]).push("media-fallback:noop");
+      return true;
+    };
+
+    vm.runInContext(bundle, env.vmCtx);
+    const dispatch = env.vmCtx.__pulseAeDispatch as (payload: string) => string;
+
+    const noopRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.ESSENTIAL_GRAPHICS,
+          params: {
+            action: "add_properties",
+            properties: [{ layerIndex: 2, mediaReplacement: true, controllerName: "Avatar Photo" }],
+          },
+        }),
+      ),
+    ) as {
+      ok: boolean;
+      data: {
+        controllerCount: number;
+        controllers: Array<{ index: number; name: string }>;
+        added: string[];
+      };
+    };
+    expect(noopRes.ok).toBe(true);
+    expect(noopRes.data.controllerCount).toBe(1);
+    expect(noopRes.data.controllers).toEqual([{ index: 1, name: "Existing Control" }]);
+    expect(noopRes.data.added).toEqual([]);
+    expect(env.state.renamedLog).toEqual([]);
+
+    // Confirm the fallback still renames controller #1 when a new controller is actually added
+    mediaLayer.addToMotionGraphicsTemplate = () => {
+      (env.state.addLog as string[]).push("media-fallback:added");
+      (env.state.controllers as string[]).unshift("Avatar");
+      return true;
+    };
+    const addedRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.ESSENTIAL_GRAPHICS,
+          params: {
+            action: "add_properties",
+            properties: [{ layerIndex: 2, mediaReplacement: true, controllerName: "Avatar Photo" }],
+          },
+        }),
+      ),
+    ) as {
+      ok: boolean;
+      data: {
+        controllerCount: number;
+        controllers: Array<{ index: number; name: string }>;
+        added: string[];
+      };
+    };
+    expect(addedRes.ok).toBe(true);
+    expect(addedRes.data.controllerCount).toBe(2);
+    expect(addedRes.data.controllers).toEqual([
+      { index: 1, name: "Avatar Photo" },
+      { index: 2, name: "Existing Control" },
+    ]);
+    expect(addedRes.data.added).toEqual(["Avatar Photo"]);
+    expect(env.state.renamedLog).toEqual([{ index: 1, name: "Avatar Photo" }]);
+  });
+
   it("classifies ae.essential_graphics dynamically in resolveAeMethodTier (list/undefined -> read, else mutate)", () => {
     expect(resolveAeMethodTier(AE_METHODS.ESSENTIAL_GRAPHICS)).toBe("read");
     expect(resolveAeMethodTier(AE_METHODS.ESSENTIAL_GRAPHICS, {})).toBe("read");

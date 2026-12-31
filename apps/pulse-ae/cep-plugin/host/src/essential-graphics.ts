@@ -328,6 +328,7 @@ export function handleEssentialGraphics(
         }
 
         if (item.mediaReplacement === true) {
+          var countBeforeMedia = readControllerCount(comp);
           var mediaOk = false;
           var usedMediaFallback = false;
           if (
@@ -355,6 +356,7 @@ export function handleEssentialGraphics(
           if (
             usedMediaFallback &&
             controllerName.length > 0 &&
+            readControllerCount(comp) > countBeforeMedia &&
             typeof comp.setMotionGraphicsControllerName === "function"
           ) {
             comp.setMotionGraphicsControllerName(1, controllerName);

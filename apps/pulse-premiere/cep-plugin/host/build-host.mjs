@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import process from "node:process";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 
@@ -89,6 +91,45 @@ function assertStrictEs3(source) {
   }
 }
 
+const TRANSIENT_FS_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
+const RENAME_MAX_ATTEMPTS = 8;
+
+async function writeFileAtomicIfChanged(targetPath, content) {
+  try {
+    const existing = await fs.readFile(targetPath, "utf8");
+    if (existing === content) {
+      return;
+    }
+  } catch (err) {
+    if (!err || typeof err !== "object" || err.code !== "ENOENT") {
+      throw err;
+    }
+  }
+
+  await fs.mkdir(path.dirname(targetPath), { recursive: true });
+  const tmpFile = `${targetPath}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`;
+  await fs.writeFile(tmpFile, content, "utf8");
+
+  try {
+    for (let attempt = 1; attempt <= RENAME_MAX_ATTEMPTS; attempt += 1) {
+      try {
+        await fs.rename(tmpFile, targetPath);
+        return;
+      } catch (err) {
+        const code = err && typeof err === "object" ? err.code : undefined;
+        if (attempt < RENAME_MAX_ATTEMPTS && TRANSIENT_FS_CODES.has(code)) {
+          await delay(attempt * 25);
+          continue;
+        }
+        throw err;
+      }
+    }
+  } catch (err) {
+    await fs.unlink(tmpFile).catch(() => undefined);
+    throw err;
+  }
+}
+
 async function main() {
   const result = await build({
     entryPoints: [entryPoint],
@@ -125,8 +166,7 @@ async function main() {
   const finalJsx = `${output.text}\n${footerJs}`;
   assertStrictEs3(finalJsx);
 
-  await fs.mkdir(path.dirname(outFile), { recursive: true });
-  await fs.writeFile(outFile, finalJsx, "utf8");
+  await writeFileAtomicIfChanged(outFile, finalJsx);
 }
 
 await main();
