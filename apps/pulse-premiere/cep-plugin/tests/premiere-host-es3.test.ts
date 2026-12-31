@@ -711,10 +711,12 @@ function createMockPremiereVm(
       a0.getLinkedItems = () => wrapCollection([a0, v0]);
     }
   } else if (options?.unlinkedClip0EmptyLinked && v1Clips[0]) {
-    v1Clips[0].getLinkedItems = () => wrapCollection([]);
+    v1Clips[0].getLinkedItems = () =>
+      options.freshClipWrappers ? wrapFreshClipCollection([]) : wrapCollection([]);
   } else if (options?.unlinkedClip0SelfOnlyLinked && v1Clips[0]) {
     const v0 = v1Clips[0];
-    v0.getLinkedItems = () => wrapCollection([v0]);
+    v0.getLinkedItems = () =>
+      options.freshClipWrappers ? wrapFreshClipCollection([v0]) : wrapCollection([v0]);
   }
 
   function wrapFreshClipProxy(clip: Record<string, unknown>): Record<string, unknown> {
@@ -5157,6 +5159,31 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     for (const variant of [
       { label: "empty getLinkedItems()", opts: { unlinkedClip0EmptyLinked: true } },
       { label: "self-only getLinkedItems()", opts: { unlinkedClip0SelfOnlyLinked: true } },
+      {
+        label: "self-only getLinkedItems() with freshClipWrappers",
+        opts: { unlinkedClip0SelfOnlyLinked: true, freshClipWrappers: true },
+      },
+      {
+        label: "self-only getLinkedItems() with freshClipWrappers and unlinked V2 duplicate",
+        opts: {
+          unlinkedClip0SelfOnlyLinked: true,
+          freshClipWrappers: true,
+          extraVideoTracks: [
+            {
+              name: "Video 2",
+              clips: [
+                {
+                  name: "UnlinkedV2.mp4",
+                  nodeId: "item-1",
+                  mediaPath: "C:\\media\\ClipA.mp4",
+                  startSec: 2,
+                  endSec: 6,
+                },
+              ],
+            },
+          ],
+        },
+      },
     ]) {
       const env = createMockPremiereVm(bundle, {
         ...variant.opts,
@@ -5205,7 +5232,75 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
       );
       expect(tl.videoTracks[0]!.clips).toHaveLength(1);
       expect(tl.audioTracks[0]!.clips).toHaveLength(1);
+      if (tl.videoTracks[1]) {
+        expect(tl.videoTracks[1].clips).toHaveLength(1);
+      }
     }
+
+    // Fresh wrappers MUST still keep a genuine linked audio partner sharing the same projectItem.nodeId
+    const sameNodeEnv = createMockPremiereVm(bundle, {
+      freshClipWrappers: true,
+      linkClip0ToAudio0: true,
+      domClipRemoveRipples: false,
+      extraVideoClips: [
+        {
+          name: "ClipB.mp4",
+          nodeId: "item-b",
+          mediaPath: "C:\\media\\ClipB.mp4",
+          startSec: 6,
+          endSec: 10,
+        },
+      ],
+      extraAudioClips: [
+        {
+          name: "ClipA.wav",
+          nodeId: "item-1", // same projectItem.nodeId and [2, 6] span as ClipA.mp4
+          mediaPath: "C:\\media\\ClipA.mp4",
+          startSec: 2,
+          endSec: 6,
+        },
+        {
+          name: "ClipB.wav",
+          nodeId: "item-b",
+          mediaPath: "C:\\media\\ClipB.mp4",
+          startSec: 6,
+          endSec: 10,
+        },
+      ],
+    });
+    const sameNodeRaw = JSON.parse(
+      sameNodeEnv.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.EDIT_CLIPS,
+          params: {
+            action: "remove",
+            target: { mediaType: "video", trackIndex: 0, clipIndex: 0 },
+            ripple: true,
+            alignToVideo: true,
+          },
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+    expect(sameNodeRaw.ok).toBe(true);
+    const sameNodeRes = PremiereEditClipsResultSchema.parse(sameNodeRaw.data);
+    expect(sameNodeRes.verified).toBe(true);
+    const sameNodeTl = PremiereGetTimelineStateResultSchema.parse(
+      (
+        JSON.parse(
+          sameNodeEnv.dispatch(
+            JSON.stringify({
+              method: PREMIERE_METHODS.GET_TIMELINE_STATE,
+              params: { includeMarkers: false, includeEffects: false },
+            }),
+          ),
+        ) as { ok: boolean; data: unknown }
+      ).data,
+    );
+    expect(sameNodeTl.videoTracks[0]!.clips).toHaveLength(1);
+    expect(sameNodeTl.videoTracks[0]!.clips[0]!.startSec).toBeCloseTo(2, 3);
+    expect(sameNodeTl.audioTracks[0]!.clips).toHaveLength(1);
+    expect(sameNodeTl.audioTracks[0]!.clips[0]!.name).toBe("ClipB.wav");
+    expect(sameNodeTl.audioTracks[0]!.clips[0]!.startSec).toBeCloseTo(2, 3);
   });
 
   it("leaves linked partner and downstream clips untouched when target clip.remove(true) is a silent no-op", async () => {

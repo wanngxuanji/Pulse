@@ -218,9 +218,14 @@ function collectLinkedItems(targetRef: ClipIdentity): LinkedItemsResult {
   } else if (typeof (linked as unknown as PremiereTrackItem[]).length === "number") {
     count = (linked as unknown as PremiereTrackItem[]).length;
   }
+  var selfExcluded = false;
   for (var i = 0; i < count; i += 1) {
     var item = linked[i];
-    if (!item || item === targetRef.clip) {
+    if (!item) {
+      continue;
+    }
+    if (item === targetRef.clip) {
+      selfExcluded = true;
       continue;
     }
     var itemOwnNodeId = readTrackItemOwnNodeId(item);
@@ -229,7 +234,22 @@ function collectLinkedItems(targetRef: ClipIdentity): LinkedItemsResult {
       targetRef.trackItemNodeId.length > 0 &&
       itemOwnNodeId === targetRef.trackItemNodeId
     ) {
+      selfExcluded = true;
       continue;
+    }
+    var itemStartTicks = readTimeTicks(item.start);
+    var itemEndTicks = readTimeTicks(item.end);
+    var itemNodeId = readClipNodeId(item);
+    var itemMediaType = readTrackItemMediaType(item);
+    var matchesTargetSpanAndNode =
+      itemStartTicks === targetRef.startTicks &&
+      itemEndTicks === targetRef.endTicks &&
+      itemNodeId === targetRef.nodeId;
+    if (!selfExcluded && matchesTargetSpanAndNode) {
+      if (itemMediaType.length === 0 || itemMediaType === targetRef.mediaType) {
+        selfExcluded = true;
+        continue;
+      }
     }
     var itemAlreadyAdded = false;
     for (var j = 0; j < result.length; j += 1) {
@@ -249,11 +269,11 @@ function collectLinkedItems(targetRef: ClipIdentity): LinkedItemsResult {
     if (!itemAlreadyAdded) {
       result.push({
         clip: item,
-        startTicks: readTimeTicks(item.start),
-        endTicks: readTimeTicks(item.end),
-        nodeId: readClipNodeId(item),
+        startTicks: itemStartTicks,
+        endTicks: itemEndTicks,
+        nodeId: itemNodeId,
         trackItemNodeId: itemOwnNodeId,
-        mediaType: readTrackItemMediaType(item),
+        mediaType: itemMediaType,
       });
     }
   }
@@ -357,6 +377,7 @@ function sortShiftsAscending(shifts: PlannedShift[]): void {
 function findSurvivingClip(
   track: PremiereTrack,
   removal: PlannedRemoval,
+  trackMediaType: string,
 ): PremiereTrackItem | null {
   if (!track.clips || typeof track.clips.numItems !== "number") {
     return null;
@@ -381,6 +402,10 @@ function findSurvivingClip(
     if (!bySpan) {
       continue;
     }
+    var bySpanMediaType = readTrackItemMediaType(bySpan);
+    if (bySpanMediaType.length === 0) {
+      bySpanMediaType = trackMediaType;
+    }
     if (
       isSameClipIdentity(
         bySpan,
@@ -388,7 +413,7 @@ function findSurvivingClip(
         readTimeTicks(bySpan.end),
         readClipNodeId(bySpan),
         readTrackItemOwnNodeId(bySpan),
-        readTrackItemMediaType(bySpan),
+        bySpanMediaType,
         remRef,
       )
     ) {
@@ -485,13 +510,17 @@ export function planAndExecuteRippleDelete(
   var targetStartTicks = readTimeTicks(targetClip.start);
   var targetEndTicks = readTimeTicks(targetClip.end);
   var targetNodeId = readClipNodeId(targetClip);
+  var targetMediaType = readTrackItemMediaType(targetClip);
+  if (targetMediaType.length === 0) {
+    targetMediaType = resolved.mediaType;
+  }
   var targetRef: ClipIdentity = {
     clip: targetClip,
     startTicks: targetStartTicks,
     endTicks: targetEndTicks,
     nodeId: targetNodeId,
     trackItemNodeId: readTrackItemOwnNodeId(targetClip),
-    mediaType: readTrackItemMediaType(targetClip),
+    mediaType: targetMediaType,
   };
   var linkedResult: LinkedItemsResult = alignToVideo
     ? collectLinkedItems(targetRef)
@@ -537,6 +566,9 @@ export function planAndExecuteRippleDelete(
       var candNodeId = readClipNodeId(cand);
       var candOwnNodeId = readTrackItemOwnNodeId(cand);
       var candMediaType = readTrackItemMediaType(cand);
+      if (candMediaType.length === 0) {
+        candMediaType = entry.mediaType;
+      }
 
       if (
         isTargetTrack &&
@@ -778,7 +810,7 @@ export function planAndExecuteRippleDelete(
     }
     for (var ri = 0; ri < rPlan.removals.length; ri += 1) {
       var rem = rPlan.removals[ri]!;
-      var surviving = findSurvivingClip(rPlan.track, rem);
+      var surviving = findSurvivingClip(rPlan.track, rem, rPlan.mediaType);
       if (surviving && typeof surviving.remove === "function") {
         surviving.remove(false, false);
       }
