@@ -16,6 +16,8 @@ import {
 } from "./introspect";
 import { parseJson, stringifyJson } from "./json-es3";
 import {
+  alignDurationToFrameGrid,
+  attachCommitReceipt,
   createTimeFromSeconds,
   ensureQe,
   findQeSequence,
@@ -24,7 +26,10 @@ import {
   parseTimebaseTicks,
   readTimeSeconds,
   readTimeTicks,
+  readUndoStackIndex,
   secondsToTicksString,
+  secondsToTimecode,
+  ticksToSeconds,
   tryEnableQe,
 } from "./ticks";
 
@@ -697,10 +702,12 @@ export function handleApplyEffectOrTransition(
       }
 
       // Remove strictly highest-index-first to prevent index shifting
+      var rmUndoBefore = readUndoStackIndex();
       for (var ri = matchedIndices.length - 1; ri >= 0; ri -= 1) {
         var targetQeComp = matchedComps[ri]!;
         targetQeComp.remove!();
       }
+      var rmUndoAfter = readUndoStackIndex();
 
       var rmAfterCount = domClip.components ? domClip.components.numItems : 0;
       var rmVerified = rmAfterCount < beforeCount;
@@ -714,16 +721,21 @@ export function handleApplyEffectOrTransition(
         );
       }
 
-      return {
-        sequenceId: String(seq.sequenceID || ""),
-        kind: "effect",
-        action: "remove",
-        name: name,
-        verified: rmVerified,
-        componentCountBefore: beforeCount,
-        componentCountAfter: rmAfterCount,
-        warnings: warnings,
-      };
+      return attachCommitReceipt(
+        {
+          sequenceId: String(seq.sequenceID || ""),
+          kind: "effect",
+          action: "remove",
+          name: name,
+          verified: rmVerified,
+          componentCountBefore: beforeCount,
+          componentCountAfter: rmAfterCount,
+          warnings: warnings,
+        },
+        rmVerified,
+        rmUndoBefore,
+        rmUndoAfter,
+      );
     }
 
     if (action === "set") {
@@ -731,6 +743,7 @@ export function handleApplyEffectOrTransition(
       if (!targetDomComp) {
         throw makeHostError("ERR_HOST_EXECUTION", "Effect not found on clip to update: " + name);
       }
+      var setUndoBefore = readUndoStackIndex();
       var setAppliedCount = 0;
       if (hasLutPath) {
         appendLumetriLutWarning(String(params.lumetriLutPath), warnings);
@@ -755,17 +768,24 @@ export function handleApplyEffectOrTransition(
       } else if (!hasLutPath) {
         warnings.push("No parameters provided for effect action 'set'");
       }
+      var setUndoAfter = readUndoStackIndex();
+      var setVerified = setAppliedCount > 0;
 
-      return {
-        sequenceId: String(seq.sequenceID || ""),
-        kind: "effect",
-        action: "set",
-        name: name,
-        verified: setAppliedCount > 0,
-        componentCountBefore: beforeCount,
-        componentCountAfter: beforeCount,
-        warnings: warnings,
-      };
+      return attachCommitReceipt(
+        {
+          sequenceId: String(seq.sequenceID || ""),
+          kind: "effect",
+          action: "set",
+          name: name,
+          verified: setVerified,
+          componentCountBefore: beforeCount,
+          componentCountAfter: beforeCount,
+          warnings: warnings,
+        },
+        setVerified,
+        setUndoBefore,
+        setUndoAfter,
+      );
     }
 
     // action === "apply"
@@ -795,6 +815,7 @@ export function handleApplyEffectOrTransition(
       throw makeHostError("ERR_HOST_EXECUTION", "Effect not found in Premiere Pro: " + name);
     }
 
+    var applyUndoBefore = readUndoStackIndex();
     if (mediaType === "audio") {
       if (typeof qeClip.addAudioEffect !== "function") {
         throw makeHostError("ERR_HOST_EXECUTION", "QE clip does not support addAudioEffect()");
@@ -806,6 +827,7 @@ export function handleApplyEffectOrTransition(
       }
       qeClip.addVideoEffect(effectObj);
     }
+    var applyUndoAfter = readUndoStackIndex();
 
     var afterCount = domClip.components ? domClip.components.numItems : 0;
     var verified = afterCount > beforeCount;
@@ -825,16 +847,21 @@ export function handleApplyEffectOrTransition(
       }
     }
 
-    return {
-      sequenceId: String(seq.sequenceID || ""),
-      kind: "effect",
-      action: "apply",
-      name: name,
-      verified: verified,
-      componentCountBefore: beforeCount,
-      componentCountAfter: afterCount,
-      warnings: warnings,
-    };
+    return attachCommitReceipt(
+      {
+        sequenceId: String(seq.sequenceID || ""),
+        kind: "effect",
+        action: "apply",
+        name: name,
+        verified: verified,
+        componentCountBefore: beforeCount,
+        componentCountAfter: afterCount,
+        warnings: warnings,
+      },
+      verified,
+      applyUndoBefore,
+      applyUndoAfter,
+    );
   }
 
   // kind === "transition"
@@ -855,6 +882,7 @@ export function handleApplyEffectOrTransition(
     }
     var trBefore = transitions.numItems;
     var targetFolded = foldString(name);
+    var trRmUndoBefore = readUndoStackIndex();
     var removed = false;
     for (var ti = transitions.numItems - 1; ti >= 0; ti -= 1) {
       var tr = transitions[ti];
@@ -875,25 +903,111 @@ export function handleApplyEffectOrTransition(
     if (!removed) {
       throw makeHostError("ERR_HOST_EXECUTION", "Transition not found to remove: " + name);
     }
+    var trRmUndoAfter = readUndoStackIndex();
     var trAfter = transitions.numItems;
-    return {
-      sequenceId: String(seq.sequenceID || ""),
-      kind: "transition",
-      action: "remove",
-      name: name,
-      verified: trAfter < trBefore,
-      warnings: warnings,
-    };
+    var trRmVerified = trAfter < trBefore;
+    if (!trRmVerified) {
+      warnings.push(
+        "DOM transition count did not decrease after transition.remove() (" +
+          String(trBefore) +
+          " -> " +
+          String(trAfter) +
+          ")",
+      );
+    }
+    return attachCommitReceipt(
+      {
+        sequenceId: String(seq.sequenceID || ""),
+        kind: "transition",
+        action: "remove",
+        name: name,
+        verified: trRmVerified,
+        warnings: warnings,
+      },
+      trRmVerified,
+      trRmUndoBefore,
+      trRmUndoAfter,
+    );
   }
 
   // transition apply
+  var atStart = true;
+  var edgeLabel = "start";
+  if (typeof params.edge !== "undefined") {
+    if (params.edge === "start") {
+      atStart = true;
+      edgeLabel = "start";
+    } else if (params.edge === "end") {
+      atStart = false;
+      edgeLabel = "end";
+    } else {
+      throw makeHostError("ERR_INVALID_PARAMS", "Transition edge must be 'start' or 'end'");
+    }
+  }
+
+  var frameTicks = parseTimebaseTicks(seq.timebase);
+  var durationTimecode: string | null = null;
+  var reqDurationSec: number | null = null;
+  if (typeof params.durationSec !== "undefined") {
+    if (
+      typeof params.durationSec !== "number" ||
+      !isFinite(params.durationSec) ||
+      params.durationSec <= 0
+    ) {
+      throw makeHostError(
+        "ERR_INVALID_PARAMS",
+        "Transition durationSec must be a positive finite number",
+      );
+    }
+    var aligned = alignDurationToFrameGrid(params.durationSec, frameTicks);
+    durationTimecode = aligned.timecode;
+    reqDurationSec = aligned.durationSec;
+  }
+
   var resolvedTrClip = resolveClipTarget(seq, {
     mediaType: mediaType,
     trackIndex: trackIndex,
     clipIndex: typeof params.clipIndex === "number" ? params.clipIndex : 0,
     startTicks: params.startTicks,
   });
-  var trStartTicks = readTimeTicks(resolvedTrClip.clip.start);
+  var targetTrClip = resolvedTrClip.clip;
+  var trStartTicks = readTimeTicks(targetTrClip.start);
+  var cutTicks = atStart ? trStartTicks : readTimeTicks(targetTrClip.end);
+  var cutTicksNum = Number(cutTicks);
+
+  // Occupied-cut preflight before calling QE addTransition()
+  var existingTr = findTransitionAtCut(domTrack, cutTicksNum, frameTicks);
+  if (existingTr !== null) {
+    var existingTrName = String(existingTr.name || existingTr.displayName || "unknown");
+    throw makeHostError(
+      "ERR_HOST_EXECUTION",
+      "Transition '" +
+        existingTrName +
+        "' already occupies the " +
+        edgeLabel +
+        " cut of clip index " +
+        String(resolvedTrClip.clipIndex) +
+        " at " +
+        secondsToTimecode(ticksToSeconds(cutTicks), frameTicks) +
+        " (ticks=" +
+        cutTicks +
+        ")",
+    );
+  }
+
+  // Source-handle preflight when durationSec is specified and source bounds are inspectable
+  if (reqDurationSec !== null) {
+    validateTransitionHandles(
+      domTrack,
+      targetTrClip,
+      atStart,
+      edgeLabel,
+      cutTicksNum,
+      frameTicks,
+      reqDurationSec,
+    );
+  }
+
   var qTr = ensureQe();
   var qeSeqTr = findQeSequence(seq);
   var qeTrackTr =
@@ -916,17 +1030,237 @@ export function handleApplyEffectOrTransition(
   }
 
   var trCountBefore = domTrack.transitions ? domTrack.transitions.numItems : 0;
-  qeClipTr.addTransition(trObj, true);
+  var trUndoBefore = readUndoStackIndex();
+  if (durationTimecode !== null) {
+    qeClipTr.addTransition(trObj, atStart, durationTimecode);
+  } else {
+    qeClipTr.addTransition(trObj, atStart);
+  }
+  var trUndoAfter = readUndoStackIndex();
   var trCountAfter = domTrack.transitions ? domTrack.transitions.numItems : 0;
+  var cutOccupiedAfter = findTransitionAtCut(domTrack, cutTicksNum, frameTicks) !== null;
+  var trVerified = trCountAfter > trCountBefore || cutOccupiedAfter;
+  if (!trVerified) {
+    warnings.push(
+      "DOM track transitions did not update after QE addTransition() (" +
+        String(trCountBefore) +
+        " -> " +
+        String(trCountAfter) +
+        ")",
+    );
+  }
 
-  return {
-    sequenceId: String(seq.sequenceID || ""),
-    kind: "transition",
-    action: "apply",
-    name: name,
-    verified: trCountAfter > trCountBefore,
-    warnings: warnings,
-  };
+  return attachCommitReceipt(
+    {
+      sequenceId: String(seq.sequenceID || ""),
+      kind: "transition",
+      action: "apply",
+      name: name,
+      verified: trVerified,
+      warnings: warnings,
+    },
+    trVerified,
+    trUndoBefore,
+    trUndoAfter,
+  );
+}
+
+function readOptionalTimeSeconds(timeObj: PremiereTime | null | undefined): number | null {
+  if (!timeObj) {
+    return null;
+  }
+  try {
+    if (typeof timeObj.ticks === "string" && /^\d+$/.test(timeObj.ticks)) {
+      var fromTicks = ticksToSeconds(timeObj.ticks);
+      if (isFinite(fromTicks) && fromTicks >= 0) {
+        return fromTicks;
+      }
+    }
+  } catch (ticksErr) {
+    void ticksErr;
+  }
+  try {
+    if (typeof timeObj.seconds === "number" && isFinite(timeObj.seconds) && timeObj.seconds >= 0) {
+      return timeObj.seconds;
+    }
+  } catch (secErr) {
+    void secErr;
+  }
+  return null;
+}
+
+function readMediaEndSeconds(clip: PremiereTrackItem, clipOutSec: number | null): number | null {
+  var item = clip.projectItem;
+  if (!item) {
+    return null;
+  }
+  var rawEnd: PremiereTime | undefined;
+  if (typeof item.getOutPoint === "function") {
+    try {
+      rawEnd = item.getOutPoint(4);
+    } catch (outErr1) {
+      void outErr1;
+      rawEnd = undefined;
+    }
+    if (!rawEnd) {
+      try {
+        rawEnd = item.getOutPoint();
+      } catch (outErr2) {
+        void outErr2;
+        rawEnd = undefined;
+      }
+    }
+  }
+  if (!rawEnd && item.duration) {
+    rawEnd = item.duration;
+  }
+  var endSec = readOptionalTimeSeconds(rawEnd);
+  if (endSec === null || endSec <= 0) {
+    return null;
+  }
+  // Ignore stale Source Monitor out-marks smaller than the clip's placed outPoint
+  if (clipOutSec !== null && endSec < clipOutSec - 0.001) {
+    return null;
+  }
+  return endSec;
+}
+
+function findTransitionAtCut(
+  domTrack: PremiereTrack,
+  cutTicksNum: number,
+  frameTicks: number,
+): PremiereTransition | null {
+  var transitions = domTrack.transitions;
+  if (!transitions || typeof transitions.numItems !== "number") {
+    return null;
+  }
+  for (var i = 0; i < transitions.numItems; i += 1) {
+    var tr = transitions[i];
+    if (!tr || !tr.start) {
+      continue;
+    }
+    var trStartNum = Number(readTimeTicks(tr.start));
+    if (!isFinite(trStartNum)) {
+      continue;
+    }
+    if (Math.abs(trStartNum - cutTicksNum) <= frameTicks) {
+      return tr;
+    }
+    if (tr.end) {
+      var trEndNum = Number(readTimeTicks(tr.end));
+      if (isFinite(trEndNum)) {
+        if (Math.abs(trEndNum - cutTicksNum) <= frameTicks) {
+          return tr;
+        }
+        if (trStartNum - frameTicks <= cutTicksNum && trEndNum + frameTicks >= cutTicksNum) {
+          return tr;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function findAdjacentClipAtCut(
+  domTrack: PremiereTrack,
+  targetClip: PremiereTrackItem,
+  cutTicksNum: number,
+  frameTicks: number,
+  atStart: boolean,
+): PremiereTrackItem | null {
+  var clips = domTrack.clips;
+  if (!clips || typeof clips.numItems !== "number") {
+    return null;
+  }
+  for (var i = 0; i < clips.numItems; i += 1) {
+    var cand = clips[i];
+    if (!cand || cand === targetClip) {
+      continue;
+    }
+    var edgeTicks = atStart ? Number(readTimeTicks(cand.end)) : Number(readTimeTicks(cand.start));
+    if (isFinite(edgeTicks) && Math.abs(edgeTicks - cutTicksNum) <= frameTicks) {
+      return cand;
+    }
+  }
+  return null;
+}
+
+function validateTransitionHandles(
+  domTrack: PremiereTrack,
+  targetClip: PremiereTrackItem,
+  atStart: boolean,
+  edgeLabel: string,
+  cutTicksNum: number,
+  frameTicks: number,
+  reqDurationSec: number,
+): void {
+  var tolSec = 0.001;
+  var adjacent = findAdjacentClipAtCut(domTrack, targetClip, cutTicksNum, frameTicks, atStart);
+
+  if (adjacent !== null) {
+    // Two-sided abutting cut: centered transition requires half duration on each side
+    var neededHandleSec = reqDurationSec / 2;
+    var outgoingClip = atStart ? adjacent : targetClip;
+    var incomingClip = atStart ? targetClip : adjacent;
+
+    var outClipOutSec = readOptionalTimeSeconds(outgoingClip.outPoint);
+    var outMediaEndSec = readMediaEndSeconds(outgoingClip, outClipOutSec);
+    if (outClipOutSec !== null && outMediaEndSec !== null) {
+      var rightHandleSec = Math.max(0, outMediaEndSec - outClipOutSec);
+      if (rightHandleSec + tolSec < neededHandleSec) {
+        throw makeHostError(
+          "ERR_INVALID_PARAMS",
+          "Insufficient outgoing source handle at " +
+            edgeLabel +
+            " cut: need " +
+            neededHandleSec.toFixed(3) +
+            "s, available " +
+            rightHandleSec.toFixed(3) +
+            "s on '" +
+            String(outgoingClip.name || "") +
+            "'",
+        );
+      }
+    }
+
+    var inClipInSec = readOptionalTimeSeconds(incomingClip.inPoint);
+    if (inClipInSec !== null && inClipInSec + tolSec < neededHandleSec) {
+      throw makeHostError(
+        "ERR_INVALID_PARAMS",
+        "Insufficient incoming source handle at " +
+          edgeLabel +
+          " cut: need " +
+          neededHandleSec.toFixed(3) +
+          "s, available " +
+          inClipInSec.toFixed(3) +
+          "s on '" +
+          String(incomingClip.name || "") +
+          "'",
+      );
+    }
+    return;
+  }
+
+  // Open-ended single-sided fade-in / fade-out: fits inside visible clip duration without needing off-clip handles
+  var clipStartSec = readOptionalTimeSeconds(targetClip.start);
+  var clipEndSec = readOptionalTimeSeconds(targetClip.end);
+  if (clipStartSec !== null && clipEndSec !== null && clipEndSec > clipStartSec) {
+    var visibleDurationSec = clipEndSec - clipStartSec;
+    if (visibleDurationSec + tolSec < reqDurationSec) {
+      throw makeHostError(
+        "ERR_INVALID_PARAMS",
+        "Insufficient clip duration for single-sided transition at " +
+          edgeLabel +
+          " cut: need " +
+          reqDurationSec.toFixed(3) +
+          "s, available " +
+          visibleDurationSec.toFixed(3) +
+          "s on '" +
+          String(targetClip.name || "") +
+          "'",
+      );
+    }
+  }
 }
 
 function findMarkerByGuid(seq: PremiereSequence, guid: string): PremiereMarkerObj | null {

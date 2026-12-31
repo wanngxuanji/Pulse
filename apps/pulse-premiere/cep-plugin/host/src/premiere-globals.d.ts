@@ -53,6 +53,9 @@ interface PremiereProjectItem {
   isSequence?(): boolean;
   setInPoint?(time: string | number, mediaType?: number): boolean | void;
   setOutPoint?(time: string | number, mediaType?: number): boolean | void;
+  getInPoint?(mediaType?: number): PremiereTime | undefined;
+  getOutPoint?(mediaType?: number): PremiereTime | undefined;
+  duration?: PremiereTime;
 }
 
 interface PremiereProjectItemCollection {
@@ -236,7 +239,13 @@ interface PremiereQeTrackItem {
   getComponentAt?(index: number): PremiereQeComponent | null | undefined;
   addVideoEffect?(effect: PremiereQeEffect): boolean | void;
   addAudioEffect?(effect: PremiereQeEffect): boolean | void;
-  addTransition?(transition: PremiereQeTransition, applyToStart?: boolean): boolean | void;
+  addTransition?(
+    transition: PremiereQeTransition,
+    atStart?: boolean,
+    durationTimecode?: string,
+    alignment?: number,
+    singleSided?: boolean,
+  ): boolean | void;
 }
 
 interface PremiereQeTrack {

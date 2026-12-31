@@ -14,12 +14,14 @@ import {
   summarizeTrackClip,
 } from "./introspect";
 import {
+  attachCommitReceipt,
   createTimeFromSeconds,
   findQeSequence,
   makeHostError,
   parseTimebaseTicks,
   readTimeSeconds,
   readTimeTicks,
+  readUndoStackIndex,
   secondsToTicksString,
   secondsToTimecode,
   writeClipSpan,
@@ -236,6 +238,7 @@ export function handleManageTracks(params: Record<string, unknown>): Record<stri
     var insertAt =
       typeof params.trackIndex === "number" ? Math.floor(params.trackIndex) : prevCount;
     var usedQeFallback = false;
+    var addUndoBefore = readUndoStackIndex();
 
     for (var i = 0; i < count; i += 1) {
       var beforeStep = collection.numTracks;
@@ -265,6 +268,7 @@ export function handleManageTracks(params: Record<string, unknown>): Record<stri
         }
       }
     }
+    var addUndoAfter = readUndoStackIndex();
 
     var afterAddCount = collection.numTracks;
     if (afterAddCount <= prevCount) {
@@ -278,14 +282,19 @@ export function handleManageTracks(params: Record<string, unknown>): Record<stri
       );
     }
 
-    return {
-      sequenceId: String(seq.sequenceID || ""),
-      action: "add",
-      mediaType: mediaType,
-      previousTrackCount: prevCount,
-      currentTrackCount: afterAddCount,
-      usedQeFallback: usedQeFallback,
-    };
+    return attachCommitReceipt(
+      {
+        sequenceId: String(seq.sequenceID || ""),
+        action: "add",
+        mediaType: mediaType,
+        previousTrackCount: prevCount,
+        currentTrackCount: afterAddCount,
+        usedQeFallback: usedQeFallback,
+      },
+      true,
+      addUndoBefore,
+      addUndoAfter,
+    );
   }
 
   if (action === "delete") {
@@ -308,6 +317,7 @@ export function handleManageTracks(params: Record<string, unknown>): Record<stri
     }
 
     var qeSeqDel = findQeSequence(seq);
+    var delUndoBefore = readUndoStackIndex();
     if (mediaType === "video") {
       if (typeof qeSeqDel.removeVideoTrack !== "function") {
         throw makeHostError("ERR_HOST_EXECUTION", "QE removeVideoTrack() is not available");
@@ -319,21 +329,27 @@ export function handleManageTracks(params: Record<string, unknown>): Record<stri
       }
       qeSeqDel.removeAudioTrack(delIdx);
     }
+    var delUndoAfter = readUndoStackIndex();
 
     var afterDelCount = collection.numTracks;
     if (afterDelCount >= prevCount) {
       throw makeHostError("ERR_HOST_EXECUTION", "Track count did not decrease after delete");
     }
 
-    return {
-      sequenceId: String(seq.sequenceID || ""),
-      action: "delete",
-      mediaType: mediaType,
-      previousTrackCount: prevCount,
-      currentTrackCount: afterDelCount,
-      trackIndex: delIdx,
-      usedQeFallback: true,
-    };
+    return attachCommitReceipt(
+      {
+        sequenceId: String(seq.sequenceID || ""),
+        action: "delete",
+        mediaType: mediaType,
+        previousTrackCount: prevCount,
+        currentTrackCount: afterDelCount,
+        trackIndex: delIdx,
+        usedQeFallback: true,
+      },
+      true,
+      delUndoBefore,
+      delUndoAfter,
+    );
   }
 
   if (action === "set_state") {
@@ -342,22 +358,38 @@ export function handleManageTracks(params: Record<string, unknown>): Record<stri
     }
     var stateIdx = Math.floor(params.trackIndex);
     var track = getTrack(seq, mediaType, stateIdx);
+    var stateUndoBefore = readUndoStackIndex();
     if (typeof params.muted === "boolean") {
       track.setMute(params.muted ? 1 : 0);
     }
     if (typeof params.locked === "boolean") {
       track.setLocked(params.locked ? 1 : 0);
     }
-    return {
-      sequenceId: String(seq.sequenceID || ""),
-      action: "set_state",
-      mediaType: mediaType,
-      previousTrackCount: prevCount,
-      currentTrackCount: collection.numTracks,
-      trackIndex: stateIdx,
-      muted: Boolean(track.isMuted()),
-      locked: Boolean(track.isLocked()),
-    };
+    var stateUndoAfter = readUndoStackIndex();
+    var actualMuted = Boolean(track.isMuted());
+    var actualLocked = Boolean(track.isLocked());
+    var stateVerified = true;
+    if (typeof params.muted === "boolean" && actualMuted !== params.muted) {
+      stateVerified = false;
+    }
+    if (typeof params.locked === "boolean" && actualLocked !== params.locked) {
+      stateVerified = false;
+    }
+    return attachCommitReceipt(
+      {
+        sequenceId: String(seq.sequenceID || ""),
+        action: "set_state",
+        mediaType: mediaType,
+        previousTrackCount: prevCount,
+        currentTrackCount: collection.numTracks,
+        trackIndex: stateIdx,
+        muted: actualMuted,
+        locked: actualLocked,
+      },
+      stateVerified,
+      stateUndoBefore,
+      stateUndoAfter,
+    );
   }
 
   throw makeHostError("ERR_INVALID_PARAMS", "Unsupported manage_tracks action: " + action);
@@ -412,12 +444,15 @@ export function handlePlaceClips(params: Record<string, unknown>): Record<string
 
   var placed: Array<Record<string, unknown>> = [];
   var warnings: string[] = [];
+  var attemptedCount = 0;
+  var placeUndoBefore = readUndoStackIndex();
 
   for (var i = 0; i < params.items.length; i += 1) {
     var entry = params.items[i] as Record<string, unknown> | undefined;
     if (!entry) {
       continue;
     }
+    attemptedCount += 1;
     var nodeId = String(entry.projectItemNodeId || "");
     var mediaType = entry.mediaType === "audio" ? "audio" : "video";
     var trackIndex = typeof entry.trackIndex === "number" ? Math.floor(entry.trackIndex) : 0;
@@ -485,12 +520,20 @@ export function handlePlaceClips(params: Record<string, unknown>): Record<string
     placed.push(placedEntry);
   }
 
-  return {
-    sequenceId: String(seq.sequenceID || ""),
-    mode: mode,
-    placed: placed,
-    warnings: warnings,
-  };
+  var placeUndoAfter = readUndoStackIndex();
+  var placeVerified = attemptedCount > 0 && placed.length === attemptedCount;
+
+  return attachCommitReceipt(
+    {
+      sequenceId: String(seq.sequenceID || ""),
+      mode: mode,
+      placed: placed,
+      warnings: warnings,
+    },
+    placeVerified,
+    placeUndoBefore,
+    placeUndoAfter,
+  );
 }
 
 export function handleEditClips(params: Record<string, unknown>): Record<string, unknown> {
@@ -522,6 +565,7 @@ export function handleEditClips(params: Record<string, unknown>): Record<string,
       wantedEnd = origEnd;
     }
 
+    var editUndoBefore = readUndoStackIndex();
     if (wantedStart !== origStart || wantedEnd !== origEnd) {
       writeClipSpan(clip, wantedStart, wantedEnd, frameTicks);
     }
@@ -532,6 +576,7 @@ export function handleEditClips(params: Record<string, unknown>): Record<string,
     if (typeof params.outPointSec === "number") {
       clip.outPoint = createTimeFromSeconds(params.outPointSec, frameTicks);
     }
+    var editUndoAfter = readUndoStackIndex();
 
     var actualStart = readTimeSeconds(clip.start);
     var actualEnd = readTimeSeconds(clip.end);
@@ -540,39 +585,68 @@ export function handleEditClips(params: Record<string, unknown>): Record<string,
       Math.abs(actualStart - wantedStart) <= frameTol &&
       Math.abs(actualEnd - wantedEnd) <= frameTol;
 
-    return {
-      sequenceId: String(seq.sequenceID || ""),
-      action: action,
-      verified: verified,
-      clip: summarizeTrackClip(clip, resolved.clipIndex, true),
-      warnings: warnings,
-    };
+    return attachCommitReceipt(
+      {
+        sequenceId: String(seq.sequenceID || ""),
+        action: action,
+        verified: verified,
+        clip: summarizeTrackClip(clip, resolved.clipIndex, true),
+        warnings: warnings,
+      },
+      verified,
+      editUndoBefore,
+      editUndoAfter,
+    );
   }
 
   if (action === "set_enabled") {
     var enabled = Boolean(params.enabled);
+    var enUndoBefore = readUndoStackIndex();
     clip.disabled = !enabled;
+    var enUndoAfter = readUndoStackIndex();
     var verifiedEnabled = Boolean(clip.disabled) === !enabled;
-    return {
-      sequenceId: String(seq.sequenceID || ""),
-      action: "set_enabled",
-      verified: verifiedEnabled,
-      clip: summarizeTrackClip(clip, resolved.clipIndex, true),
-      warnings: warnings,
-    };
+    return attachCommitReceipt(
+      {
+        sequenceId: String(seq.sequenceID || ""),
+        action: "set_enabled",
+        verified: verifiedEnabled,
+        clip: summarizeTrackClip(clip, resolved.clipIndex, true),
+        warnings: warnings,
+      },
+      verifiedEnabled,
+      enUndoBefore,
+      enUndoAfter,
+    );
   }
 
   if (action === "remove") {
     var beforeCount = track.clips ? track.clips.numItems : 0;
+    var rmUndoBefore = readUndoStackIndex();
     clip.remove(Boolean(params.ripple), Boolean(params.alignToVideo));
+    var rmUndoAfter = readUndoStackIndex();
     var afterCount = track.clips ? track.clips.numItems : 0;
-    return {
-      sequenceId: String(seq.sequenceID || ""),
-      action: "remove",
-      verified: afterCount < beforeCount,
-      clip: null,
-      warnings: warnings,
-    };
+    var verifiedRemove = afterCount < beforeCount;
+    if (!verifiedRemove) {
+      warnings.push(
+        "DOM clip count did not decrease after clip.remove() (" +
+          String(beforeCount) +
+          " -> " +
+          String(afterCount) +
+          ")",
+      );
+    }
+    return attachCommitReceipt(
+      {
+        sequenceId: String(seq.sequenceID || ""),
+        action: "remove",
+        verified: verifiedRemove,
+        clip: null,
+        warnings: warnings,
+      },
+      verifiedRemove,
+      rmUndoBefore,
+      rmUndoAfter,
+    );
   }
 
   throw makeHostError("ERR_INVALID_PARAMS", "Unsupported edit_clips action: " + action);

@@ -5,11 +5,14 @@ import {
   parseTimebaseTicks,
   readTimeSeconds,
   readTimeTicks,
+  readUndoStackIndex,
   secondsToTimecode,
   ticksToSeconds,
   timebaseToFrameRate,
   tryEnableQe,
 } from "./ticks";
+
+export { readUndoStackIndex };
 
 export function isArray(value: unknown): value is unknown[] {
   return Object.prototype.toString.call(value) === "[object Array]";
@@ -161,21 +164,6 @@ export function resolveSequence(sequenceId?: unknown): PremiereSequence {
     return project.activeSequence;
   }
   throw makeHostError("ERR_HOST_EXECUTION", "No active Premiere Pro sequence");
-}
-
-export function readUndoStackIndex(): number | null {
-  var q = tryEnableQe();
-  if (q && q.project && typeof q.project.undoStackIndex === "function") {
-    try {
-      var idx = q.project.undoStackIndex();
-      if (typeof idx === "number" && isFinite(idx) && idx >= 0) {
-        return Math.floor(idx);
-      }
-    } catch (err) {
-      void err;
-    }
-  }
-  return null;
 }
 
 export function summarizeSequence(seq: PremiereSequence): Record<string, unknown> {

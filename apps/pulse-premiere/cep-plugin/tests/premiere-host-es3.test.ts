@@ -228,6 +228,15 @@ interface MockPremiereEnv {
   qeEffectListCalls: number;
   qeAddedEffects: Array<{ clipTicks: string; effectName: string }>;
   qeRemovedComponentCalls: Array<{ index: number; name: string }>;
+  qeTransitionCalls: Array<{
+    clipTicks: string;
+    name: string;
+    argCount: number;
+    atStart?: boolean;
+    durationTimecode?: string;
+    alignment?: number;
+    singleSided?: boolean;
+  }>;
   qeRazorCalls: Array<{ trackIdx: number; timecode: string }>;
   qeExportCalls: Array<{ timecode: string; outputStem: string }>;
   encoderCalls: Array<{ outputPath: string; presetPath: string; range: number }>;
@@ -248,20 +257,39 @@ function createMockPremiereVm(
   options?: {
     timebase?: string;
     undoStackIndex?: number;
+    omitQeUndoStackIndex?: boolean;
     existingFiles?: string[];
     domTrackAddSupported?: boolean;
     noActiveSequence?: boolean;
     clip0Selected?: boolean;
+    clip0InPointSec?: number;
+    clip0OutPointSec?: number;
+    clip0ProjectItemOutPointSec?: number;
     qeComponentRemoveNoop?: boolean;
     qeComponentAccessSupported?: boolean;
     qeMissingNumComponents?: boolean;
     qeThrowOutOfRangeComponent?: boolean;
+    qeAddTransitionNoop?: boolean;
+    qeAddTransitionPushesUndo?: boolean;
+    domClipRemoveNoop?: boolean;
+    domClipRemovePushesUndo?: boolean;
+    domClipWritePushesUndo?: boolean;
+    qeSequenceListMissing?: boolean;
+    qeActiveSequenceGuidOverride?: string | null;
+    initialVideoTransitions?: Array<{
+      name: string;
+      startSec: number;
+      endSec?: number;
+    }>;
     extraVideoClips?: Array<{
       name: string;
       nodeId: string;
       mediaPath: string;
       startSec: number;
       endSec: number;
+      inPointSec?: number;
+      outPointSec?: number;
+      projectItemOutPointSec?: number;
       selected?: boolean;
     }>;
     extraAudioClips?: Array<{
@@ -306,6 +334,15 @@ function createMockPremiereVm(
   let qeEffectListCalls = 0;
   const qeAddedEffects: Array<{ clipTicks: string; effectName: string }> = [];
   const qeRemovedComponentCalls: Array<{ index: number; name: string }> = [];
+  const qeTransitionCalls: Array<{
+    clipTicks: string;
+    name: string;
+    argCount: number;
+    atStart?: boolean;
+    durationTimecode?: string;
+    alignment?: number;
+    singleSided?: boolean;
+  }> = [];
   const qeRazorCalls: Array<{ trackIdx: number; timecode: string }> = [];
   const qeExportCalls: Array<{ timecode: string; outputStem: string }> = [];
   const encoderCalls: Array<{ outputPath: string; presetPath: string; range: number }> = [];
@@ -369,6 +406,7 @@ function createMockPremiereVm(
     endSec: number;
     inPointSec?: number;
     outPointSec?: number;
+    projectItemOutPointSec?: number;
     selected?: boolean;
     extraComponents?: Array<{
       displayName: string;
@@ -445,6 +483,9 @@ function createMockPremiereVm(
         name: opts.name,
         type: 1,
         getMediaPath: () => opts.mediaPath,
+        ...(typeof opts.projectItemOutPointSec === "number"
+          ? { getOutPoint: () => makeTime(opts.projectItemOutPointSec!) }
+          : {}),
       },
       get start() {
         return startObj;
@@ -452,6 +493,9 @@ function createMockPremiereVm(
       set start(next: { seconds: number; ticks: string }) {
         writeOrder.push(`start:${next.seconds.toFixed(3)}`);
         startObj = makeTime(next.seconds);
+        if (options?.domClipWritePushesUndo) {
+          undoStackIndex += 1;
+        }
       },
       get end() {
         return endObj;
@@ -469,6 +513,12 @@ function createMockPremiereVm(
         },
       }),
       remove: vi.fn((_ripple: boolean, _align: boolean) => {
+        if (options?.domClipRemovePushesUndo) {
+          undoStackIndex += 1;
+        }
+        if (options?.domClipRemoveNoop) {
+          return true;
+        }
         const idx = v1Clips.indexOf(clipObj);
         if (idx >= 0) {
           v1Clips.splice(idx, 1);
@@ -490,7 +540,9 @@ function createMockPremiereVm(
       mediaPath: "C:\\media\\ClipA.mp4",
       startSec: 2,
       endSec: 6,
-      inPointSec: 1.5,
+      inPointSec: options?.clip0InPointSec ?? 1.5,
+      outPointSec: options?.clip0OutPointSec,
+      projectItemOutPointSec: options?.clip0ProjectItemOutPointSec,
       selected: options?.clip0Selected ?? false,
       extraComponents: options?.extraClip0Components,
     }),
@@ -514,10 +566,22 @@ function createMockPremiereVm(
     });
   }
 
-  function makeTrack(name: string, clipsArr: Array<Record<string, unknown>>) {
+  function makeTrack(
+    name: string,
+    clipsArr: Array<Record<string, unknown>>,
+    initialTransitions?: Array<{ name: string; startSec: number; endSec?: number }>,
+  ) {
     let muted = false;
     let locked = false;
-    const transitionsArr: Array<Record<string, unknown>> = [];
+    const transitionsArr: Array<Record<string, unknown>> = (initialTransitions ?? []).map((t) => ({
+      name: t.name,
+      start: makeTime(t.startSec),
+      ...(typeof t.endSec === "number" ? { end: makeTime(t.endSec) } : {}),
+      remove: () => {
+        transitionsArr.pop();
+        return true;
+      },
+    }));
     return {
       name,
       clips: wrapCollection(clipsArr),
@@ -565,7 +629,7 @@ function createMockPremiereVm(
     };
   }
 
-  const videoTracksArr = [makeTrack("Video 1", v1Clips)];
+  const videoTracksArr = [makeTrack("Video 1", v1Clips, options?.initialVideoTransitions)];
   const audioTracksArr = [makeTrack("Audio 1", a1Clips)];
 
   const markersList: Array<Record<string, unknown>> = [];
@@ -884,11 +948,32 @@ function createMockPremiereVm(
         });
         return true;
       },
-      addTransition: (tr: { name: string }) => {
+      addTransition: function (
+        tr: { name: string },
+        atStart?: boolean,
+        durationTimecode?: string,
+        alignment?: number,
+        singleSided?: boolean,
+      ) {
+        qeTransitionCalls.push({
+          clipTicks: (domClip.start as { ticks: string }).ticks,
+          name: tr.name,
+          argCount: arguments.length,
+          ...(typeof atStart === "boolean" ? { atStart } : {}),
+          ...(typeof durationTimecode === "string" ? { durationTimecode } : {}),
+          ...(typeof alignment === "number" ? { alignment } : {}),
+          ...(typeof singleSided === "boolean" ? { singleSided } : {}),
+        });
+        if (options?.qeAddTransitionPushesUndo) {
+          undoStackIndex += 1;
+        }
+        if (options?.qeAddTransitionNoop) {
+          return true;
+        }
         const transitions = domTrack.transitions as unknown as Array<Record<string, unknown>>;
         transitions.push({
           name: tr.name,
-          start: domClip.start,
+          start: atStart === false ? domClip.end : domClip.start,
           remove: () => {
             transitions.pop();
             return true;
@@ -1026,13 +1111,29 @@ function createMockPremiereVm(
   let qeEnabled = false;
   const qeObj = {
     project: {
-      numSequences: () => sequencesArr.length,
+      numSequences: () => (options?.qeSequenceListMissing ? 0 : sequencesArr.length),
       getSequenceAt: (i: number) => {
+        if (options?.qeSequenceListMissing) return null;
         const s = sequencesArr[i];
         return s ? makeQeSequence(s) : null;
       },
-      getActiveSequence: () => (activeSeq ? makeQeSequence(activeSeq) : null),
-      undoStackIndex: () => undoStackIndex,
+      getActiveSequence: () => {
+        if (!activeSeq) return null;
+        const qeSeq = makeQeSequence(activeSeq);
+        if (options && "qeActiveSequenceGuidOverride" in options) {
+          if (options.qeActiveSequenceGuidOverride === null) {
+            delete (qeSeq as { guid?: unknown }).guid;
+          } else {
+            qeSeq.guid = options.qeActiveSequenceGuidOverride;
+          }
+        }
+        return qeSeq;
+      },
+      ...(options?.omitQeUndoStackIndex
+        ? {}
+        : {
+            undoStackIndex: () => undoStackIndex,
+          }),
       undo: () => {
         undoCalls += 1;
         undoStackIndex = Math.max(0, undoStackIndex - 1);
@@ -1131,6 +1232,7 @@ function createMockPremiereVm(
     },
     qeAddedEffects,
     qeRemovedComponentCalls,
+    qeTransitionCalls,
     qeRazorCalls,
     qeExportCalls,
     encoderCalls,
@@ -3200,6 +3302,720 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     const capCtx = PremiereGetEditContextResultSchema.parse(capRaw.data);
     expect(capCtx.nearbyClips).toHaveLength(100);
     expect(capCtx.truncatedClips).toBe(true);
+  });
+
+  it("maps addTransition edge to atStart, formats durationSec to frame-grid HH:MM:SS:FF with 1-frame floor, and validates transition edge/duration", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+
+    // 24 fps exact: 254016000000 / 24 = 10584000000 ticks/frame
+    const env24 = createMockPremiereVm(bundle, {
+      timebase: "10584000000",
+      undoStackIndex: 10,
+    });
+    vm.runInContext(
+      [
+        "delete Array.prototype.indexOf;",
+        "delete Array.prototype.forEach;",
+        "delete Array.prototype.map;",
+        "delete Array.prototype.filter;",
+        "delete Array.isArray;",
+        "delete Object.keys;",
+      ].join("\n"),
+      env24.vmCtx,
+    );
+
+    // 1. Omitted durationSec uses 2-arg call and defaults edge to "start" (atStart = true)
+    const defaultRaw = JSON.parse(
+      env24.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
+          params: {
+            kind: "transition",
+            action: "apply",
+            mediaType: "video",
+            trackIndex: 0,
+            clipIndex: 0,
+            name: "Cross Dissolve",
+          },
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+    expect(defaultRaw.ok).toBe(true);
+    const defaultRes = PremiereApplyEffectOrTransitionResultSchema.parse(defaultRaw.data);
+    expect(defaultRes.verified).toBe(true);
+    expect(defaultRes.commitState).toBe("verified");
+    expect(defaultRes.undoStackBefore).toBe(10);
+    expect(defaultRes.undoStackAfter).toBe(10);
+    expect(env24.qeTransitionCalls[0]).toMatchObject({
+      argCount: 2,
+      atStart: true,
+    });
+
+    // 2. edge: "end" -> atStart: false, tiny durationSec clamps to minimum 1 frame ("00:00:00:01")
+    const endRaw = JSON.parse(
+      env24.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
+          params: {
+            kind: "transition",
+            action: "apply",
+            mediaType: "video",
+            trackIndex: 0,
+            clipIndex: 0,
+            name: "Cross Dissolve",
+            edge: "end",
+            durationSec: 0.001,
+          },
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+    expect(endRaw.ok).toBe(true);
+    const endRes = PremiereApplyEffectOrTransitionResultSchema.parse(endRaw.data);
+    expect(endRes.verified).toBe(true);
+    expect(endRes.commitState).toBe("verified");
+    expect(env24.qeTransitionCalls[1]).toMatchObject({
+      argCount: 3,
+      atStart: false,
+      durationTimecode: "00:00:00:01",
+    });
+
+    // 3. 24 fps 1.5s -> 36 frames -> "00:00:01:12"
+    const env24b = createMockPremiereVm(bundle, { timebase: "10584000000" });
+    const start15Raw = JSON.parse(
+      env24b.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
+          params: {
+            kind: "transition",
+            action: "apply",
+            mediaType: "video",
+            trackIndex: 0,
+            clipIndex: 0,
+            name: "Cross Dissolve",
+            edge: "start",
+            durationSec: 1.5,
+          },
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+    expect(start15Raw.ok).toBe(true);
+    expect(env24b.qeTransitionCalls[0]).toMatchObject({
+      argCount: 3,
+      atStart: true,
+      durationTimecode: "00:00:01:12",
+    });
+
+    // 4. 29.97 fps NTSC 0.5s -> 15 frames -> "00:00:00:15"
+    const envNtsc = createMockPremiereVm(bundle, { timebase: "8475667200" });
+    const ntscRaw = JSON.parse(
+      envNtsc.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
+          params: {
+            kind: "transition",
+            action: "apply",
+            mediaType: "video",
+            trackIndex: 0,
+            clipIndex: 0,
+            name: "Cross Dissolve",
+            edge: "end",
+            durationSec: 0.5,
+          },
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+    expect(ntscRaw.ok).toBe(true);
+    expect(envNtsc.qeTransitionCalls[0]).toMatchObject({
+      argCount: 3,
+      atStart: false,
+      durationTimecode: "00:00:00:15",
+    });
+
+    // 5. Invalid edge or non-positive durationSec rejected before QE
+    for (const badParams of [
+      { edge: "middle", durationSec: 1.0 },
+      { edge: "start", durationSec: 0 },
+      { edge: "end", durationSec: -0.5 },
+    ]) {
+      const callsBefore = envNtsc.qeTransitionCalls.length;
+      const badRaw = JSON.parse(
+        envNtsc.dispatch(
+          JSON.stringify({
+            method: PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
+            params: {
+              kind: "transition",
+              action: "apply",
+              mediaType: "video",
+              trackIndex: 0,
+              clipIndex: 0,
+              name: "Cross Dissolve",
+              ...badParams,
+            },
+          }),
+        ),
+      ) as { ok: boolean; error?: { code: string } };
+      expect(badRaw.ok).toBe(false);
+      expect(badRaw.error?.code).toBe("ERR_INVALID_PARAMS");
+      expect(envNtsc.qeTransitionCalls.length).toBe(callsBefore);
+    }
+  });
+
+  it("rejects occupied cuts and insufficient source handles before calling QE addTransition()", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+
+    // 1. Existing transition at ClipA start (2.0s, no end property) blocks edge: "start" but allows edge: "end" (6.0s)
+    const occStartEnv = createMockPremiereVm(bundle, {
+      initialVideoTransitions: [{ name: "Cross Dissolve", startSec: 2.0 }],
+    });
+    const occStartRaw = JSON.parse(
+      occStartEnv.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
+          params: {
+            kind: "transition",
+            action: "apply",
+            mediaType: "video",
+            trackIndex: 0,
+            clipIndex: 0,
+            name: "Cross Dissolve",
+            edge: "start",
+            durationSec: 1.0,
+          },
+        }),
+      ),
+    ) as { ok: boolean; error?: { code: string; message: string } };
+    expect(occStartRaw.ok).toBe(false);
+    expect(occStartRaw.error?.code).toBe("ERR_HOST_EXECUTION");
+    expect(occStartRaw.error?.message.toLowerCase()).toContain("occup");
+    expect(occStartEnv.qeTransitionCalls).toHaveLength(0);
+
+    const openEndRaw = JSON.parse(
+      occStartEnv.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
+          params: {
+            kind: "transition",
+            action: "apply",
+            mediaType: "video",
+            trackIndex: 0,
+            clipIndex: 0,
+            name: "Cross Dissolve",
+            edge: "end",
+            durationSec: 1.0,
+          },
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+    expect(openEndRaw.ok).toBe(true);
+    expect(occStartEnv.qeTransitionCalls).toHaveLength(1);
+
+    // 2. Centered transition straddling cut [5.5, 6.5] blocks ClipA edge: "end" (6.0s) AND ClipB edge: "start" (6.0s)
+    const occCenterEnv = createMockPremiereVm(bundle, {
+      initialVideoTransitions: [{ name: "Cross Dissolve", startSec: 5.5, endSec: 6.5 }],
+      extraVideoClips: [
+        {
+          name: "ClipB.mp4",
+          nodeId: "item-2",
+          mediaPath: "C:\\media\\ClipB.mp4",
+          startSec: 6,
+          endSec: 10,
+          inPointSec: 2,
+          outPointSec: 6,
+          projectItemOutPointSec: 10,
+        },
+      ],
+    });
+    for (const req of [
+      { clipIndex: 0, edge: "end" },
+      { clipIndex: 1, edge: "start" },
+    ]) {
+      const blocked = JSON.parse(
+        occCenterEnv.dispatch(
+          JSON.stringify({
+            method: PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
+            params: {
+              kind: "transition",
+              action: "apply",
+              mediaType: "video",
+              trackIndex: 0,
+              clipIndex: req.clipIndex,
+              name: "Cross Dissolve",
+              edge: req.edge,
+              durationSec: 1.0,
+            },
+          }),
+        ),
+      ) as { ok: boolean; error?: { code: string; message: string } };
+      expect(blocked.ok).toBe(false);
+      expect(blocked.error?.message.toLowerCase()).toContain("occup");
+    }
+    expect(occCenterEnv.qeTransitionCalls).toHaveLength(0);
+
+    // 3. Two-sided abutting cut: outgoing ClipA tail handle 0.2s < 0.5s (for 1.0s centered dissolve) -> REJECT before QE
+    const shortTailEnv = createMockPremiereVm(bundle, {
+      clip0InPointSec: 1.0,
+      clip0OutPointSec: 5.0,
+      clip0ProjectItemOutPointSec: 5.2,
+      extraVideoClips: [
+        {
+          name: "ClipB.mp4",
+          nodeId: "item-2",
+          mediaPath: "C:\\media\\ClipB.mp4",
+          startSec: 6,
+          endSec: 10,
+          inPointSec: 1.5,
+          outPointSec: 5.5,
+          projectItemOutPointSec: 10,
+        },
+      ],
+    });
+    for (const req of [
+      { clipIndex: 0, edge: "end" },
+      { clipIndex: 1, edge: "start" },
+    ]) {
+      const shortTailRaw = JSON.parse(
+        shortTailEnv.dispatch(
+          JSON.stringify({
+            method: PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
+            params: {
+              kind: "transition",
+              action: "apply",
+              mediaType: "video",
+              trackIndex: 0,
+              clipIndex: req.clipIndex,
+              name: "Cross Dissolve",
+              edge: req.edge,
+              durationSec: 1.0,
+            },
+          }),
+        ),
+      ) as { ok: boolean; error?: { code: string; message: string } };
+      expect(shortTailRaw.ok).toBe(false);
+      expect(shortTailRaw.error?.code).toBe("ERR_INVALID_PARAMS");
+      expect(shortTailRaw.error?.message.toLowerCase()).toContain("handle");
+    }
+    expect(shortTailEnv.qeTransitionCalls).toHaveLength(0);
+
+    // 4. Two-sided abutting cut: incoming ClipB head handle 0.2s < 0.5s -> REJECT before QE
+    const shortHeadEnv = createMockPremiereVm(bundle, {
+      clip0InPointSec: 1.0,
+      clip0OutPointSec: 5.0,
+      clip0ProjectItemOutPointSec: 8.0,
+      extraVideoClips: [
+        {
+          name: "ClipB.mp4",
+          nodeId: "item-2",
+          mediaPath: "C:\\media\\ClipB.mp4",
+          startSec: 6,
+          endSec: 10,
+          inPointSec: 0.2,
+          outPointSec: 4.2,
+          projectItemOutPointSec: 8.0,
+        },
+      ],
+    });
+    const shortHeadRaw = JSON.parse(
+      shortHeadEnv.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
+          params: {
+            kind: "transition",
+            action: "apply",
+            mediaType: "video",
+            trackIndex: 0,
+            clipIndex: 0,
+            name: "Cross Dissolve",
+            edge: "end",
+            durationSec: 1.0,
+          },
+        }),
+      ),
+    ) as { ok: boolean; error?: { code: string; message: string } };
+    expect(shortHeadRaw.ok).toBe(false);
+    expect(shortHeadRaw.error?.code).toBe("ERR_INVALID_PARAMS");
+    expect(shortHeadRaw.error?.message.toLowerCase()).toContain("handle");
+    expect(shortHeadEnv.qeTransitionCalls).toHaveLength(0);
+
+    // 5. Two-sided abutting cut: exact 0.5s handles on both sides for 1.0s dissolve -> ALLOWED
+    const exactEnv = createMockPremiereVm(bundle, {
+      clip0InPointSec: 1.0,
+      clip0OutPointSec: 5.0,
+      clip0ProjectItemOutPointSec: 5.5,
+      extraVideoClips: [
+        {
+          name: "ClipB.mp4",
+          nodeId: "item-2",
+          mediaPath: "C:\\media\\ClipB.mp4",
+          startSec: 6,
+          endSec: 10,
+          inPointSec: 0.5,
+          outPointSec: 4.5,
+          projectItemOutPointSec: 8.0,
+        },
+      ],
+    });
+    const exactRaw = JSON.parse(
+      exactEnv.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
+          params: {
+            kind: "transition",
+            action: "apply",
+            mediaType: "video",
+            trackIndex: 0,
+            clipIndex: 0,
+            name: "Cross Dissolve",
+            edge: "end",
+            durationSec: 1.0,
+          },
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+    expect(exactRaw.ok).toBe(true);
+    expect(exactEnv.qeTransitionCalls).toHaveLength(1);
+
+    // 6. Missing projectItem.getOutPoint() must NOT false-reject abutting clip when incoming head handle is adequate
+    const missingMetaEnv = createMockPremiereVm(bundle, {
+      clip0InPointSec: 1.0,
+      clip0OutPointSec: 5.0,
+      extraVideoClips: [
+        {
+          name: "ClipB.mp4",
+          nodeId: "item-2",
+          mediaPath: "C:\\media\\ClipB.mp4",
+          startSec: 6,
+          endSec: 10,
+          inPointSec: 1.0,
+          outPointSec: 5.0,
+        },
+      ],
+    });
+    const missingMetaRaw = JSON.parse(
+      missingMetaEnv.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
+          params: {
+            kind: "transition",
+            action: "apply",
+            mediaType: "video",
+            trackIndex: 0,
+            clipIndex: 0,
+            name: "Cross Dissolve",
+            edge: "end",
+            durationSec: 1.0,
+          },
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+    expect(missingMetaRaw.ok).toBe(true);
+    expect(missingMetaEnv.qeTransitionCalls).toHaveLength(1);
+
+    // 7. Single-sided fade-in from black (inPoint=0, no preceding clip, 4s clip): 1.0s allowed, 5.0s rejected
+    const loneEnv = createMockPremiereVm(bundle, {
+      clip0InPointSec: 0,
+      clip0OutPointSec: 4,
+      clip0ProjectItemOutPointSec: 4,
+    });
+    const loneOkRaw = JSON.parse(
+      loneEnv.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
+          params: {
+            kind: "transition",
+            action: "apply",
+            mediaType: "video",
+            trackIndex: 0,
+            clipIndex: 0,
+            name: "Cross Dissolve",
+            edge: "start",
+            durationSec: 1.0,
+          },
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+    expect(loneOkRaw.ok).toBe(true);
+    expect(loneEnv.qeTransitionCalls).toHaveLength(1);
+
+    const loneTooLongRaw = JSON.parse(
+      loneEnv.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
+          params: {
+            kind: "transition",
+            action: "apply",
+            mediaType: "video",
+            trackIndex: 0,
+            clipIndex: 0,
+            name: "Cross Dissolve",
+            edge: "end",
+            durationSec: 5.0,
+          },
+        }),
+      ),
+    ) as { ok: boolean; error?: { code: string; message: string } };
+    expect(loneTooLongRaw.ok).toBe(false);
+    expect(loneTooLongRaw.error?.code).toBe("ERR_INVALID_PARAMS");
+    expect(loneEnv.qeTransitionCalls).toHaveLength(1);
+  });
+
+  it("refuses findQeSequence() getActiveSequence() fallback when active.guid mismatches targetId or is missing", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+
+    // 1. Mismatched active.guid -> ERR_HOST_EXECUTION, zero QE mutations
+    const mismatchEnv = createMockPremiereVm(bundle, {
+      qeSequenceListMissing: true,
+      qeActiveSequenceGuidOverride: "seq-WRONG",
+    });
+    const mismatchRaw = JSON.parse(
+      mismatchEnv.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
+          params: {
+            kind: "transition",
+            action: "apply",
+            mediaType: "video",
+            trackIndex: 0,
+            clipIndex: 0,
+            name: "Cross Dissolve",
+          },
+        }),
+      ),
+    ) as { ok: boolean; error?: { code: string; message: string } };
+    expect(mismatchRaw.ok).toBe(false);
+    expect(mismatchRaw.error?.code).toBe("ERR_HOST_EXECUTION");
+    expect(mismatchRaw.error?.message.toLowerCase()).toContain("guid");
+    expect(mismatchEnv.qeTransitionCalls).toHaveLength(0);
+
+    // 2. Missing active.guid -> ERR_HOST_EXECUTION, zero QE mutations
+    const missingGuidEnv = createMockPremiereVm(bundle, {
+      qeSequenceListMissing: true,
+      qeActiveSequenceGuidOverride: null,
+    });
+    const missingGuidRaw = JSON.parse(
+      missingGuidEnv.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.RAZOR_TIMELINE,
+          params: { timeSec: 3, tracks: [{ mediaType: "video", trackIndex: 0 }] },
+        }),
+      ),
+    ) as { ok: boolean; error?: { code: string; message: string } };
+    expect(missingGuidRaw.ok).toBe(false);
+    expect(missingGuidRaw.error?.code).toBe("ERR_HOST_EXECUTION");
+    expect(missingGuidEnv.qeRazorCalls).toHaveLength(0);
+
+    // 3. Matching active.guid -> fallback succeeds
+    const matchEnv = createMockPremiereVm(bundle, {
+      qeSequenceListMissing: true,
+      qeActiveSequenceGuidOverride: "seq-1",
+    });
+    const matchRaw = JSON.parse(
+      matchEnv.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.RAZOR_TIMELINE,
+          params: { timeSec: 3, tracks: [{ mediaType: "video", trackIndex: 0 }] },
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+    expect(matchRaw.ok).toBe(true);
+    expect(matchEnv.qeRazorCalls).toHaveLength(1);
+  });
+
+  it("records undoStackBefore/undoStackAfter and distinguishes verified, not_applied, and committed_unverified across mutations", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+
+    // 1. Transition silent no-op without undo push -> not_applied
+    const trNotAppliedEnv = createMockPremiereVm(bundle, {
+      undoStackIndex: 5,
+      qeAddTransitionNoop: true,
+      qeAddTransitionPushesUndo: false,
+    });
+    const trNotAppliedRaw = JSON.parse(
+      trNotAppliedEnv.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
+          params: {
+            kind: "transition",
+            action: "apply",
+            mediaType: "video",
+            trackIndex: 0,
+            clipIndex: 0,
+            name: "Cross Dissolve",
+          },
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+    expect(trNotAppliedRaw.ok).toBe(true);
+    const trNotApplied = PremiereApplyEffectOrTransitionResultSchema.parse(trNotAppliedRaw.data);
+    expect(trNotApplied.verified).toBe(false);
+    expect(trNotApplied.undoStackBefore).toBe(5);
+    expect(trNotApplied.undoStackAfter).toBe(5);
+    expect(trNotApplied.commitState).toBe("not_applied");
+    expect(trNotApplied.warnings.length).toBeGreaterThanOrEqual(1);
+
+    // 2. Transition silent no-op WITH undo push -> committed_unverified
+    const trUnverifiedEnv = createMockPremiereVm(bundle, {
+      undoStackIndex: 5,
+      qeAddTransitionNoop: true,
+      qeAddTransitionPushesUndo: true,
+    });
+    const trUnverifiedRaw = JSON.parse(
+      trUnverifiedEnv.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
+          params: {
+            kind: "transition",
+            action: "apply",
+            mediaType: "video",
+            trackIndex: 0,
+            clipIndex: 0,
+            name: "Cross Dissolve",
+          },
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+    expect(trUnverifiedRaw.ok).toBe(true);
+    const trUnverified = PremiereApplyEffectOrTransitionResultSchema.parse(trUnverifiedRaw.data);
+    expect(trUnverified.verified).toBe(false);
+    expect(trUnverified.undoStackBefore).toBe(5);
+    expect(trUnverified.undoStackAfter).toBe(6);
+    expect(trUnverified.commitState).toBe("committed_unverified");
+
+    // 3. edit_clips remove silent no-op without undo push -> not_applied
+    const rmNoopEnv = createMockPremiereVm(bundle, {
+      undoStackIndex: 4,
+      domClipRemoveNoop: true,
+      domClipRemovePushesUndo: false,
+    });
+    const rmNoopRaw = JSON.parse(
+      rmNoopEnv.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.EDIT_CLIPS,
+          params: {
+            action: "remove",
+            target: { mediaType: "video", trackIndex: 0, clipIndex: 0 },
+            ripple: true,
+          },
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+    expect(rmNoopRaw.ok).toBe(true);
+    const rmNoop = PremiereEditClipsResultSchema.parse(rmNoopRaw.data);
+    expect(rmNoop.verified).toBe(false);
+    expect(rmNoop.undoStackBefore).toBe(4);
+    expect(rmNoop.undoStackAfter).toBe(4);
+    expect(rmNoop.commitState).toBe("not_applied");
+
+    // 4. edit_clips remove silent no-op WITH undo push -> committed_unverified
+    const rmUnverifiedEnv = createMockPremiereVm(bundle, {
+      undoStackIndex: 4,
+      domClipRemoveNoop: true,
+      domClipRemovePushesUndo: true,
+    });
+    const rmUnverifiedRaw = JSON.parse(
+      rmUnverifiedEnv.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.EDIT_CLIPS,
+          params: {
+            action: "remove",
+            target: { mediaType: "video", trackIndex: 0, clipIndex: 0 },
+            ripple: true,
+          },
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+    expect(rmUnverifiedRaw.ok).toBe(true);
+    const rmUnverified = PremiereEditClipsResultSchema.parse(rmUnverifiedRaw.data);
+    expect(rmUnverified.verified).toBe(false);
+    expect(rmUnverified.undoStackBefore).toBe(4);
+    expect(rmUnverified.undoStackAfter).toBe(5);
+    expect(rmUnverified.commitState).toBe("committed_unverified");
+
+    // 5. Verified edit_clips move, manage_tracks add, place_clips overwrite all emit undoStackBefore/After + commitState: "verified"
+    const okEnv = createMockPremiereVm(bundle, {
+      undoStackIndex: 8,
+      domClipWritePushesUndo: true,
+    });
+    const moveRaw = JSON.parse(
+      okEnv.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.EDIT_CLIPS,
+          params: {
+            action: "move",
+            target: { mediaType: "video", trackIndex: 0, clipIndex: 0 },
+            startSec: 4,
+            endSec: 8,
+          },
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+    const moveRes = PremiereEditClipsResultSchema.parse(moveRaw.data);
+    expect(moveRes.verified).toBe(true);
+    expect(moveRes.undoStackBefore).toBe(8);
+    expect(moveRes.undoStackAfter).toBe(9);
+    expect(moveRes.commitState).toBe("verified");
+
+    const trkRaw = JSON.parse(
+      okEnv.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.MANAGE_TRACKS,
+          params: { sequenceId: "seq-1", action: "add", mediaType: "video", count: 1 },
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+    const trkRes = PremiereManageTracksResultSchema.parse(trkRaw.data);
+    expect(trkRes.undoStackBefore).toBe(9);
+    expect(trkRes.undoStackAfter).toBe(9);
+    expect(trkRes.commitState).toBe("verified");
+
+    const placeRaw = JSON.parse(
+      okEnv.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.PLACE_CLIPS,
+          params: {
+            sequenceId: "seq-1",
+            mode: "overwrite",
+            items: [
+              {
+                projectItemNodeId: "item-1",
+                trackIndex: 0,
+                mediaType: "video",
+                timeSec: 12,
+                linkAudio: true,
+              },
+            ],
+          },
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+    const placeRes = PremierePlaceClipsResultSchema.parse(placeRaw.data);
+    expect(placeRes.undoStackBefore).toBe(9);
+    expect(placeRes.undoStackAfter).toBe(9);
+    expect(placeRes.commitState).toBe("verified");
+
+    // 6. Unavailable undoStackIndex omits undoStackBefore/undoStackAfter cleanly
+    const noUndoEnv = createMockPremiereVm(bundle, {
+      omitQeUndoStackIndex: true,
+      qeAddTransitionNoop: true,
+    });
+    const noUndoRaw = JSON.parse(
+      noUndoEnv.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
+          params: {
+            kind: "transition",
+            action: "apply",
+            mediaType: "video",
+            trackIndex: 0,
+            clipIndex: 0,
+            name: "Cross Dissolve",
+          },
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+    const noUndoRes = PremiereApplyEffectOrTransitionResultSchema.parse(noUndoRaw.data);
+    expect(noUndoRes.undoStackBefore).toBeUndefined();
+    expect(noUndoRes.undoStackAfter).toBeUndefined();
+    expect(noUndoRes.commitState).toBe("not_applied");
   });
 });
 
