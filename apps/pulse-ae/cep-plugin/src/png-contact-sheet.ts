@@ -18,10 +18,16 @@ export interface StitchPngContactSheetOptions {
   maxTileWidth?: number;
 }
 
-interface DecodedRgbaImage {
+export interface DecodedRgbaImage {
   width: number;
   height: number;
   pixels: Buffer;
+}
+
+export interface DownsampledPngResult {
+  png: Buffer;
+  width: number;
+  height: number;
 }
 
 const CRC32_TABLE = (() => {
@@ -36,7 +42,7 @@ const CRC32_TABLE = (() => {
   return table;
 })();
 
-function crc32(buffer: Buffer): number {
+export function crc32(buffer: Buffer): number {
   let c = 0xffffffff;
   for (let i = 0; i < buffer.length; i += 1) {
     c = CRC32_TABLE[(c ^ buffer[i]!) & 0xff]! ^ (c >>> 8);
@@ -64,7 +70,7 @@ function paethPredictor(a: number, b: number, c: number): number {
   return c;
 }
 
-function decodePngToRgba(pngBytes: Buffer): DecodedRgbaImage {
+export function decodePngToRgba(pngBytes: Buffer): DecodedRgbaImage {
   if (!Buffer.isBuffer(pngBytes) || pngBytes.length < 33) {
     throw new PulseError("ERR_INVALID_PARAMS", "Input buffer is too small to be a valid PNG");
   }
@@ -241,7 +247,7 @@ function decodePngToRgba(pngBytes: Buffer): DecodedRgbaImage {
   return { width, height, pixels: rgba };
 }
 
-function resampleRgba(src: DecodedRgbaImage, dstWidth: number, dstHeight: number): Buffer {
+export function resampleRgba(src: DecodedRgbaImage, dstWidth: number, dstHeight: number): Buffer {
   if (src.width === dstWidth && src.height === dstHeight) {
     return src.pixels;
   }
@@ -304,7 +310,7 @@ function resampleRgba(src: DecodedRgbaImage, dstWidth: number, dstHeight: number
   return out;
 }
 
-function encodeRgbaPng(width: number, height: number, pixels: Buffer): Buffer {
+export function encodeRgbaPng(width: number, height: number, pixels: Buffer): Buffer {
   const ihdr = Buffer.allocUnsafe(13);
   ihdr.writeUInt32BE(width, 0);
   ihdr.writeUInt32BE(height, 4);
@@ -328,6 +334,50 @@ function encodeRgbaPng(width: number, height: number, pixels: Buffer): Buffer {
     encodeChunk("IDAT", deflateSync(rawScanlines)),
     encodeChunk("IEND", Buffer.alloc(0)),
   ]);
+}
+
+function readPngHeaderDimensions(png: Buffer): { width: number; height: number } {
+  if (!Buffer.isBuffer(png) || png.length < 24) {
+    throw new PulseError("ERR_INVALID_PARAMS", "Input buffer is too small to be a valid PNG");
+  }
+  if (!png.subarray(0, 8).equals(PNG_SIGNATURE)) {
+    throw new PulseError("ERR_INVALID_PARAMS", "Invalid PNG signature");
+  }
+  if (png.subarray(12, 16).toString("ascii") !== "IHDR") {
+    throw new PulseError("ERR_INVALID_PARAMS", "PNG must start with an IHDR chunk");
+  }
+  const width = png.readUInt32BE(16);
+  const height = png.readUInt32BE(20);
+  if (width === 0 || height === 0) {
+    throw new PulseError("ERR_INVALID_PARAMS", "PNG dimensions must be positive");
+  }
+  return { width, height };
+}
+
+/**
+ * Downsamples an 8-bit RGB/RGBA PNG buffer purely in Node via box filtering.
+ * Returns the original buffer untouched when `scale >= 1`, `<= 0`, non-finite,
+ * or when clamped target dimensions equal the source dimensions.
+ */
+export function downsamplePngBuffer(png: Buffer, scale: number): DownsampledPngResult {
+  if (!Number.isFinite(scale) || scale <= 0 || scale >= 1) {
+    const dims = readPngHeaderDimensions(png);
+    return { png, width: dims.width, height: dims.height };
+  }
+
+  const decoded = decodePngToRgba(png);
+  const targetWidth = Math.max(1, Math.floor(decoded.width * scale));
+  const targetHeight = Math.max(1, Math.floor(decoded.height * scale));
+  if (targetWidth === decoded.width && targetHeight === decoded.height) {
+    return { png, width: decoded.width, height: decoded.height };
+  }
+
+  const resampled = resampleRgba(decoded, targetWidth, targetHeight);
+  return {
+    png: encodeRgbaPng(targetWidth, targetHeight, resampled),
+    width: targetWidth,
+    height: targetHeight,
+  };
 }
 
 /**

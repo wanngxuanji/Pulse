@@ -1,6 +1,6 @@
 # Pulse Release & Security Audit Guide
 
-Complete Windows 10/11 & macOS onboarding guide, live MCP registration instructions, security self-audit summary, and release verification steps across all **11 workspace packages** (**32 Premiere MCP tools** + **22 After Effects MCP tools**).
+Complete Windows 10/11 & macOS onboarding guide, live MCP registration instructions, security self-audit summary, and release verification steps across all **11 workspace packages** (**32 Premiere MCP tools** + **23 After Effects MCP tools**).
 
 ---
 
@@ -48,8 +48,8 @@ node tools/installer/dist/cli.js setup --scope project --client-id claude-code
   - Windows 10/11: `%APPDATA%\Adobe\CEP\extensions\com.pulse.premiere` & `com.pulse.ae`
   - macOS: `~/Library/Application Support/Adobe/CEP/extensions/com.pulse.premiere` & `com.pulse.ae`
 - **CSXS debug mode automatically enabled (unless `--no-debug-mode`):**
-  - Windows 10/11: `HKCU\Software\Adobe\CSXS.11` & `CSXS.12` `PlayerDebugMode = 1`
-  - macOS: `defaults write com.adobe.CSXS.11 PlayerDebugMode 1` & `defaults write com.adobe.CSXS.12 PlayerDebugMode 1`
+  - Windows 10/11: `HKCU\Software\Adobe\CSXS.9`–`CSXS.15` `PlayerDebugMode = "1"` (`REG_SZ`)
+  - macOS: `defaults write com.adobe.CSXS.9`..`CSXS.15 PlayerDebugMode -string 1`
 - **Project-scope MCP config paths (atomic `.bak` backup before merge):**
   - Claude Code: `<projectDir>/.mcp.json`
   - Antigravity: `<projectDir>/.antigravity/mcp.json`
@@ -113,9 +113,9 @@ node tools/installer/dist/cli.js doctor --json
 `pulse doctor` is strictly read-only and reports status for:
 
 - Node.js runtime (`>= 20`)
-- Adobe Premiere Pro 2025 & After Effects 2025 installations
+- Adobe Premiere Pro & After Effects installations (2024–2026+)
 - Deployed CEP bundles (`com.pulse.premiere`, `com.pulse.ae`)
-- Platform CSXS.11 & CSXS.12 `PlayerDebugMode` flags
+- Platform `CSXS.9`–`CSXS.15` `PlayerDebugMode` flags (`REG_SZ` / `-string`, failing on `REG_DWORD` / wrong type) and CEP signature failure logs
 - `ffmpeg` & `ffprobe` availability on `PATH`
 - Optional Python `faster-whisper` availability
 - Live loopback endpoint discovery (`endpoints.json`)
@@ -129,7 +129,7 @@ node tools/installer/dist/cli.js doctor --json
 | Package / Subsystem        | Verified Capabilities                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | :------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **`@pulse/premiere-mcp`**  | **32 tools** = **24 Premiere Pro tools** (23 host RPC bridge methods including `premiere_get_live_context`, `premiere_get_edit_context`, `premiere_list_installed_assets`, `premiere_inspect_clip_effects`, `premiere_place_mogrt`, `premiere_batch_execute`, `premiere_capture_frame`, `premiere_capture_clip`, silent `_Pulse_Backups` checkpoint pruning + `premiere_extract_project_style`) + **8 Media/SFX Engine tools** (`media_probe`, `media_detect_silences`, `media_detect_beats`, `media_detect_scenes`, `media_analyze_loudness`, `media_search_sfx`, `media_transcribe`, `media_extract_reference_breakdown`). |
-| **`@pulse/ae-mcp`**        | **22 After Effects tools** (21 host RPC bridge methods including `ae_get_live_context`, `ae_get_edit_context`, `ae_capture_frame` single & multi-frame contact sheets, `ae_capture_clip` with `aerender` GPU-OOM software fallback & pure-JS PNG filmstrip fallback, `ae_render_overlay` alpha `.mov`/`.mogrt` export, `ae_modify_layer`, `ae_precompose`, `ae_style_text`, `ae_text_animate`, `ae_mask_and_matte`, `ae_batch_execute` with `reviewMotion` + `ae_extract_project_style`).                                                                                                                                    |
+| **`@pulse/ae-mcp`**        | **23 After Effects tools** (22 host RPC bridge methods including `ae_get_live_context`, `ae_get_edit_context`, `ae_capture_frame` single & multi-frame contact sheets, `ae_capture_clip` with `aerender` GPU-OOM software fallback & pure-JS PNG filmstrip fallback, `ae_essential_graphics` controller binding, `ae_render_overlay` alpha `.mov`/`.mogrt` export with poster patching, `ae_modify_layer` including `audioEnabled`, `ae_precompose`, `ae_style_text`, `ae_text_animate`, `ae_mask_and_matte`, `ae_batch_execute` with `reviewMotion` + `ae_extract_project_style`).                                          |
 | **`@pulse/panel-ui`**      | Dark-graphite CEP panel UI (`#0f0f10` / `#141416` / `#1c1c1f`, `#4cc38a` accent) with `LiveContextBar` (active sequence/comp, `tabular-nums` timecode, selection labels, `Refresh` + `Snapshot`/`Undo` quick actions), adaptive live context polling isolated from the Action Log, Pairing Wizard, Effect Catalog, and Confirm Mode controls.                                                                                                                                                                                                                                                                                |
 | **`@pulse/skill-manager`** | Project-scoped skill catalog/installer for `.agents/skills/` (**5** first-party `pulse-*` skills under the Pulse Source-Available License) + deterministic project/video learning extractors (zero external LLM API keys).                                                                                                                                                                                                                                                                                                                                                                                                   |
 

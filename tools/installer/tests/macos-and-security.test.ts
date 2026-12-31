@@ -5,11 +5,16 @@ import path from "node:path";
 import { PulseError } from "@pulse/protocol";
 import { createPairingBundle } from "@pulse/security";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ExecFileFn } from "../src/cep-deploy.js";
+import {
+  CSXS_MACOS_DOMAINS,
+  enableMacOsCsxsDebugMode,
+  stopCepHtmlEngine,
+  type ExecFileFn,
+} from "../src/cep-deploy.js";
 import { runDoctor } from "../src/commands/doctor.js";
 import { runPair } from "../src/commands/pair.js";
 import { runSetup } from "../src/commands/setup.js";
-import { resolveDefaultRepoRoot } from "../src/paths.js";
+import { discoverAdobeInstallPaths, resolveDefaultRepoRoot } from "../src/paths.js";
 
 const tempDirs: string[] = [];
 
@@ -120,22 +125,27 @@ describe("macOS CEP deploy, debug mode, and doctor parity", () => {
       fs.stat(path.join(expectedExtDir, "com.pulse.ae", "host", "pulse-ae-host.jsx")),
     ).resolves.toBeDefined();
 
-    // Must invoke macOS `defaults write` for CSXS.11 and CSXS.12 (never reg.exe)
+    // Must invoke macOS `defaults write` with `-string 1` for CSXS.9-15 (never reg.exe)
     expect(result.debugMode.applied).toBe(true);
-    expect(result.debugMode.keys).toEqual(["com.adobe.CSXS.11", "com.adobe.CSXS.12"]);
-    expect(execFileMock).toHaveBeenCalledTimes(2);
-    expect(execFileMock).toHaveBeenNthCalledWith(
-      1,
-      "defaults",
-      ["write", "com.adobe.CSXS.11", "PlayerDebugMode", "1"],
-      expect.any(Object),
-    );
-    expect(execFileMock).toHaveBeenNthCalledWith(
-      2,
-      "defaults",
-      ["write", "com.adobe.CSXS.12", "PlayerDebugMode", "1"],
-      expect.any(Object),
-    );
+    expect(result.debugMode.keys).toEqual([
+      "com.adobe.CSXS.9",
+      "com.adobe.CSXS.10",
+      "com.adobe.CSXS.11",
+      "com.adobe.CSXS.12",
+      "com.adobe.CSXS.13",
+      "com.adobe.CSXS.14",
+      "com.adobe.CSXS.15",
+    ]);
+    expect(CSXS_MACOS_DOMAINS).toEqual(result.debugMode.keys);
+    expect(execFileMock).toHaveBeenCalledTimes(7);
+    for (let i = 0; i < CSXS_MACOS_DOMAINS.length; i += 1) {
+      expect(execFileMock).toHaveBeenNthCalledWith(
+        i + 1,
+        "defaults",
+        ["write", CSXS_MACOS_DOMAINS[i], "PlayerDebugMode", "-string", "1"],
+        expect.any(Object),
+      );
+    }
   });
 
   it("runDoctor on darwin checks /Applications Adobe bundles, reads defaults for CSXS.11/12, and reads Keychain index without touching secrets", async () => {
@@ -198,19 +208,16 @@ describe("macOS CEP deploy, debug mode, and doctor parity", () => {
       aeCheck?.details?.path ?? (aeCheck?.details?.searchedPaths as string[] | undefined)?.[0],
     ).toBe("/Applications/Adobe After Effects 2025/Adobe After Effects 2025.app");
 
-    // CSXS debug mode must be checked via macOS `defaults read`
+    // CSXS debug mode must be checked via macOS `defaults read` across CSXS.9-15
     const csxsCheck = report.checks.find((c) => c.id === "csxs-debug-mode");
     expect(csxsCheck?.status).toBe("pass");
-    expect(execFileMock).toHaveBeenCalledWith(
-      "defaults",
-      ["read", "com.adobe.CSXS.11", "PlayerDebugMode"],
-      expect.any(Object),
-    );
-    expect(execFileMock).toHaveBeenCalledWith(
-      "defaults",
-      ["read", "com.adobe.CSXS.12", "PlayerDebugMode"],
-      expect.any(Object),
-    );
+    for (const domain of CSXS_MACOS_DOMAINS) {
+      expect(execFileMock).toHaveBeenCalledWith(
+        "defaults",
+        ["read", domain, "PlayerDebugMode"],
+        expect.any(Object),
+      );
+    }
 
     // Paired clients read from Keychain index.json under fakeHomeDir without calling /usr/bin/security
     const pairedCheck = report.checks.find((c) => c.id === "paired-clients");
@@ -255,14 +262,14 @@ describe("macOS CEP deploy, debug mode, and doctor parity", () => {
     const csxsCheck = report.checks.find((c) => c.id === "csxs-debug-mode");
     expect(csxsCheck?.status).toBe("warn");
     expect(csxsCheck?.message).toContain("com.adobe.CSXS.12");
-    expect(csxsCheck?.hint).toContain("defaults write com.adobe.CSXS.12 PlayerDebugMode 1");
+    expect(csxsCheck?.hint).toContain("defaults write com.adobe.CSXS.12 PlayerDebugMode -string 1");
     expect(csxsCheck?.hint).not.toContain("com.adobe.CSXS.11");
 
     const ffmpegCheck = report.checks.find((c) => c.id === "ffmpeg");
     expect(ffmpegCheck?.status).toBe("fail");
     expect(ffmpegCheck?.hint).toContain("brew install ffmpeg");
 
-    // When both CSXS.11 and CSXS.12 are unset, the hint lists defaults write for both domains
+    // When all CSXS.9-15 domains are unset, the hint lists defaults write -string 1 for all domains
     const bothMissingReport = await runDoctor({
       projectDir,
       homeDir: fakeHomeDir,
@@ -277,8 +284,126 @@ describe("macOS CEP deploy, debug mode, and doctor parity", () => {
     });
     const bothCsxsCheck = bothMissingReport.checks.find((c) => c.id === "csxs-debug-mode");
     expect(bothCsxsCheck?.status).toBe("warn");
-    expect(bothCsxsCheck?.hint).toContain("defaults write com.adobe.CSXS.11 PlayerDebugMode 1");
-    expect(bothCsxsCheck?.hint).toContain("defaults write com.adobe.CSXS.12 PlayerDebugMode 1");
+    expect(bothCsxsCheck?.hint).toContain(
+      "defaults write com.adobe.CSXS.11 PlayerDebugMode -string 1",
+    );
+    expect(bothCsxsCheck?.hint).toContain(
+      "defaults write com.adobe.CSXS.12 PlayerDebugMode -string 1",
+    );
+  });
+
+  it("enableMacOsCsxsDebugMode passes -string 1, detects macOS CEP12-PPRO.log signature failures, fails on non-string defaults type, discovers 2024-2026+ apps, and stops CEPHtmlEngine via pkill -x", async () => {
+    const root = await makeTempDir("pulse-mac-hardening-");
+    const projectDir = path.join(root, "project");
+    const fakeHomeDir = path.join(root, "fake-mac-home");
+    const fakeExtDir = path.join(
+      fakeHomeDir,
+      "Library",
+      "Application Support",
+      "Adobe",
+      "CEP",
+      "extensions",
+    );
+    const macLogDir = path.join(fakeHomeDir, "Library", "Logs", "CSXS");
+    const fakeAppsDir = path.join(root, "Applications");
+
+    await fs.mkdir(projectDir, { recursive: true });
+    await fs.mkdir(macLogDir, { recursive: true });
+    await fs.mkdir(
+      path.join(fakeAppsDir, "Adobe Premiere Pro 2026", "Adobe Premiere Pro 2026.app"),
+      {
+        recursive: true,
+      },
+    );
+    await fs.mkdir(
+      path.join(fakeAppsDir, "Adobe Premiere Pro 2024", "Adobe Premiere Pro 2024.app"),
+      {
+        recursive: true,
+      },
+    );
+    await fs.mkdir(
+      path.join(fakeAppsDir, "Adobe After Effects 2026", "Adobe After Effects 2026.app"),
+      {
+        recursive: true,
+      },
+    );
+    await createMockCepBundle(path.join(fakeExtDir, "com.pulse.premiere"), "premiere");
+    await createMockCepBundle(path.join(fakeExtDir, "com.pulse.ae"), "after-effects");
+
+    // 1. enableMacOsCsxsDebugMode passes -string, "1" across CSXS.9-15
+    const defaultsExec = vi.fn<ExecFileFn>().mockResolvedValue({ stdout: "", stderr: "" });
+    const enableRes = await enableMacOsCsxsDebugMode({
+      platform: "darwin",
+      execFileImpl: defaultsExec,
+    });
+    expect(enableRes.applied).toBe(true);
+    expect(defaultsExec).toHaveBeenCalledTimes(7);
+    for (const domain of CSXS_MACOS_DOMAINS) {
+      expect(defaultsExec).toHaveBeenCalledWith(
+        "defaults",
+        ["write", domain, "PlayerDebugMode", "-string", "1"],
+        expect.any(Object),
+      );
+    }
+
+    // 2. macOS ~/Library/Logs/CSXS/CEP12-PPRO.log signature failure + non-string defaults type
+    await fs.writeFile(
+      path.join(macLogDir, "CEP12-PPRO.log"),
+      "2026-01-01 ERROR Signature verification failed for extension com.pulse.premiere\n",
+      "utf8",
+    );
+
+    const report = await runDoctor({
+      projectDir,
+      homeDir: fakeHomeDir,
+      platform: "darwin",
+      nodeVersion: "22.15.0",
+      execFileImpl: async (file, args) => {
+        if (file === "defaults" && args[0] === "read") {
+          return { stdout: "1\n", stderr: "" };
+        }
+        if (file === "defaults" && args[0] === "read-type" && args[1] === "com.adobe.CSXS.12") {
+          return { stdout: "Type is integer\n", stderr: "" };
+        }
+        if (file === "defaults" && args[0] === "read-type") {
+          return { stdout: "Type is string\n", stderr: "" };
+        }
+        if (file === "ffmpeg" || file === "ffprobe") {
+          return { stdout: `${file} version 7.1\n`, stderr: "" };
+        }
+        throw new Error("not installed");
+      },
+    });
+
+    expect(report.ok).toBe(false);
+    const csxsCheck = report.checks.find((c) => c.id === "csxs-debug-mode");
+    expect(csxsCheck?.status).toBe("fail");
+    expect(csxsCheck?.hint).toContain("-string 1");
+
+    const logCheck = report.checks.find((c) => c.id === "cep-signature-logs");
+    expect(logCheck?.status).toBe("fail");
+    expect(logCheck?.message).toContain("com.pulse.premiere");
+
+    // 3. Multi-year macOS Adobe discovery (2024-2026+)
+    const macApps = await discoverAdobeInstallPaths({
+      platform: "darwin",
+      macApplicationsDir: fakeAppsDir,
+    });
+    expect(macApps.premiere[0]).toBe(
+      path.join(fakeAppsDir, "Adobe Premiere Pro 2026", "Adobe Premiere Pro 2026.app"),
+    );
+    expect(macApps.premiere).toContain(
+      path.join(fakeAppsDir, "Adobe Premiere Pro 2024", "Adobe Premiere Pro 2024.app"),
+    );
+    expect(macApps.afterEffects[0]).toBe(
+      path.join(fakeAppsDir, "Adobe After Effects 2026", "Adobe After Effects 2026.app"),
+    );
+
+    // 4. Exact-match pkill -x CEPHtmlEngine on darwin
+    const pkillExec = vi.fn<ExecFileFn>().mockResolvedValue({ stdout: "", stderr: "" });
+    const stopRes = await stopCepHtmlEngine({ platform: "darwin", execFileImpl: pkillExec });
+    expect(stopRes).toEqual({ attempted: true, stopped: true });
+    expect(pkillExec).toHaveBeenCalledWith("pkill", ["-x", "CEPHtmlEngine"], expect.any(Object));
   });
 
   it("runPair on unsupported platform (linux) fails fast with ERR_DEPENDENCY_MISSING without leaking secret material", async () => {

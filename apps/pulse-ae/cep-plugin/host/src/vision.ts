@@ -1,5 +1,49 @@
 /* eslint-disable no-var */
-import { makeHostError, requireProject, resolveComp, type CompSelector } from "./introspect";
+import { handleEssentialGraphics, sanitizeTemplateName } from "./essential-graphics";
+import {
+  enterSuppressDialogs,
+  exitSuppressDialogs,
+  isArray,
+  isCompItem,
+  makeHostError,
+  requireProject,
+  resolveComp,
+  type CompSelector,
+} from "./introspect";
+
+function trimEs3(value: string): string {
+  return value.replace(/^\s+|\s+$/g, "");
+}
+
+function basenameFromPath(fsPath: string): string {
+  var idxSlash = fsPath.lastIndexOf("/");
+  var idxBack = fsPath.lastIndexOf("\\");
+  var idx = idxSlash > idxBack ? idxSlash : idxBack;
+  return idx >= 0 ? fsPath.slice(idx + 1) : fsPath;
+}
+
+function parentDirFromPath(fsPath: string): string {
+  var idxSlash = fsPath.lastIndexOf("/");
+  var idxBack = fsPath.lastIndexOf("\\");
+  var idx = idxSlash > idxBack ? idxSlash : idxBack;
+  return idx >= 0 ? fsPath.slice(0, idx) : "";
+}
+
+function fallbackSafeCompTemplateName(rawName: string): string {
+  var cleaned = "";
+  for (var i = 0; i < rawName.length; i += 1) {
+    var ch = rawName.charAt(i);
+    var code = rawName.charCodeAt(i);
+    if (ch === "\\" || ch === "/" || code === 0) {
+      cleaned += "_";
+    } else {
+      cleaned += ch;
+    }
+  }
+  cleaned = cleaned.replace(/\.\./g, "_");
+  var trimmed = trimEs3(cleaned);
+  return trimmed.length > 0 ? trimmed : "Template";
+}
 
 function readResolutionFactor(comp: AeCompItem): [number, number] {
   var raw = comp.resolutionFactor as unknown as number[] | null | undefined;
@@ -8,6 +52,64 @@ function readResolutionFactor(comp: AeCompItem): [number, number] {
   var rx = typeof rxVal === "number" && isFinite(rxVal) && rxVal > 0 ? rxVal : 1;
   var ry = typeof ryVal === "number" && isFinite(ryVal) && ryVal > 0 ? ryVal : 1;
   return [rx, ry];
+}
+
+function normalizeFsPathForCompare(rawPath: string): string {
+  var s = rawPath.replace(/\\/g, "/");
+  var hasDrive = /^[A-Za-z]:\//.test(s);
+  var hasBackslash = rawPath.indexOf("\\") !== -1;
+  if (s.indexOf("//") === 0) {
+    s = "//" + s.slice(2).replace(/\/+/g, "/");
+  } else {
+    s = s.replace(/\/+/g, "/");
+  }
+  if (hasDrive || hasBackslash) {
+    return s.toLowerCase();
+  }
+  return s;
+}
+
+function readMissingFootagePath(source: AeSourceItem): string {
+  if (source.file && typeof source.file.fsName === "string") {
+    return source.file.fsName;
+  }
+  if (
+    source.mainSource &&
+    source.mainSource.file &&
+    typeof source.mainSource.file.fsName === "string"
+  ) {
+    return source.mainSource.file.fsName;
+  }
+  return "";
+}
+
+function collectMissingFootage(
+  comp: AeCompItem,
+  out: Array<Record<string, unknown>>,
+  depth: number,
+): void {
+  var count = typeof comp.numLayers === "number" && isFinite(comp.numLayers) ? comp.numLayers : 0;
+  for (var i = 1; i <= count; i += 1) {
+    var layer = comp.layer(i);
+    if (!layer || !layer.enabled) {
+      continue;
+    }
+    var source = layer.source;
+    if (!source) {
+      continue;
+    }
+    if (source.footageMissing === true) {
+      out.push({
+        layerName: String(layer.name || ""),
+        itemName: typeof source.name === "string" ? source.name : "",
+        path: readMissingFootagePath(source),
+      });
+      continue;
+    }
+    if (depth === 0 && isCompItem(source as unknown as AeItem)) {
+      collectMissingFootage(source as unknown as AeCompItem, out, depth + 1);
+    }
+  }
 }
 
 export function handleCaptureFrame(params: Record<string, unknown>): Record<string, unknown> {
@@ -43,6 +145,78 @@ export function handleCaptureFrame(params: Record<string, unknown>): Record<stri
 
 export function handleRenderOverlay(params: Record<string, unknown>): Record<string, unknown> {
   var mode = typeof params.mode === "string" ? params.mode : "";
+
+  if (mode === "preflight_render") {
+    var preflightComp = resolveComp(params as CompSelector);
+    var missingFootage: Array<Record<string, unknown>> = [];
+    collectMissingFootage(preflightComp, missingFootage, 0);
+
+    var rqCollisions: Array<Record<string, unknown>> = [];
+    var targetOutputPath = typeof params.outputPath === "string" ? params.outputPath : "";
+    if (targetOutputPath.length > 0) {
+      var rqProject = requireProject();
+      var rq = rqProject.renderQueue;
+      if (rq) {
+        var normTarget = normalizeFsPathForCompare(targetOutputPath);
+        var doneStatus: number | null = null;
+        if (
+          typeof RQItemStatus !== "undefined" &&
+          RQItemStatus &&
+          typeof RQItemStatus.DONE === "number"
+        ) {
+          doneStatus = RQItemStatus.DONE;
+        }
+        var numRqItems = typeof rq.numItems === "number" && isFinite(rq.numItems) ? rq.numItems : 0;
+        for (var r = 1; r <= numRqItems; r += 1) {
+          var rqEntry: AeRenderQueueItem | null | undefined = null;
+          if (typeof rq.item === "function") {
+            rqEntry = rq.item(r);
+          } else if (rq.items) {
+            rqEntry = rq.items[r];
+          }
+          if (!rqEntry) {
+            continue;
+          }
+          if (doneStatus !== null && rqEntry.status === doneStatus) {
+            continue;
+          }
+          var numOms = 1;
+          if (typeof rqEntry.numOutputModules === "number" && isFinite(rqEntry.numOutputModules)) {
+            numOms = rqEntry.numOutputModules;
+          }
+          for (var m = 1; m <= numOms; m += 1) {
+            var outMod: AeOutputModule | null | undefined = null;
+            try {
+              outMod = rqEntry.outputModule(m);
+            } catch (omErr) {
+              void omErr;
+              outMod = null;
+            }
+            if (!outMod || !outMod.file || typeof outMod.file.fsName !== "string") {
+              continue;
+            }
+            if (outMod.file.fsName.length === 0) {
+              continue;
+            }
+            if (normalizeFsPathForCompare(outMod.file.fsName) === normTarget) {
+              rqCollisions.push({
+                rqIndex: r,
+                status: typeof rqEntry.status === "number" ? rqEntry.status : null,
+                outputModuleIndex: m,
+                outputPath: outMod.file.fsName,
+              });
+            }
+          }
+        }
+      }
+    }
+
+    return {
+      compName: preflightComp.name,
+      missingFootage: missingFootage,
+      rqCollisions: rqCollisions,
+    };
+  }
 
   if (mode === "probe_templates") {
     var probeComp = resolveComp(params as CompSelector);
@@ -90,6 +264,7 @@ export function handleRenderOverlay(params: Record<string, unknown>): Record<str
       throw makeHostError("ERR_INVALID_PARAMS", "outputPath is required for MOGRT export");
     }
 
+    var mogrtProject = requireProject();
     var mogrtComp = resolveComp(params as CompSelector);
     if (typeof mogrtComp.exportAsMotionGraphicsTemplate !== "function") {
       throw makeHostError(
@@ -98,28 +273,139 @@ export function handleRenderOverlay(params: Record<string, unknown>): Record<str
       );
     }
 
-    var outFile = new File(outputPath);
-    if (outFile.parent && !outFile.parent.exists) {
-      outFile.parent.create();
-    }
-
-    var overwrite = params.overwrite !== false;
-    var exported = mogrtComp.exportAsMotionGraphicsTemplate(overwrite, outFile.fsName);
-    if (!exported) {
+    // Fail fast before touching AE modal export traps
+    if (!mogrtProject.file) {
       throw makeHostError(
         "ERR_HOST_EXECUTION",
-        "After Effects failed to export Motion Graphics Template: " + outFile.fsName,
+        "After Effects project must be saved before exporting a Motion Graphics Template (.mogrt)",
+      );
+    }
+
+    var mogrtWarnings: string[] = [];
+    if (isArray(params.essentialProperties) && params.essentialProperties.length > 0) {
+      var egParams: Record<string, unknown> = {
+        compId: mogrtComp.id,
+        action: "add_properties",
+        properties: params.essentialProperties,
+      };
+      if (typeof params.templateName === "string") {
+        egParams.templateName = params.templateName;
+      }
+      var egResult = handleEssentialGraphics(egParams);
+      if (isArray(egResult.warnings)) {
+        for (var w = 0; w < egResult.warnings.length; w += 1) {
+          mogrtWarnings.push(String(egResult.warnings[w]));
+        }
+      }
+    }
+
+    var controllerCount = mogrtComp.motionGraphicsTemplateControllerCount;
+    if (typeof controllerCount === "number" && controllerCount === 0) {
+      throw makeHostError(
+        "ERR_HOST_EXECUTION",
+        "Composition has 0 Essential Graphics controllers; add at least one controller via ae_essential_graphics or essentialProperties before exporting a .mogrt",
+      );
+    }
+
+    var outFile = new File(outputPath);
+    var destFolder = outFile.parent;
+    if (destFolder && !destFolder.exists) {
+      destFolder.create();
+    }
+
+    var destDirFsName =
+      destFolder && typeof destFolder.fsName === "string" && destFolder.fsName.length > 0
+        ? destFolder.fsName
+        : parentDirFromPath(outFile.fsName);
+
+    var desiredTemplateName = "";
+    if (typeof params.templateName === "string") {
+      desiredTemplateName = sanitizeTemplateName(params.templateName);
+    } else {
+      var unencodedBase =
+        typeof outFile.fsName === "string" && outFile.fsName.length > 0
+          ? basenameFromPath(outFile.fsName)
+          : "";
+      var rawBase = unencodedBase;
+      if (rawBase.length === 0 && typeof outFile.name === "string") {
+        rawBase = outFile.name;
+      }
+      desiredTemplateName = trimEs3(rawBase.replace(/\.mogrt$/i, ""));
+    }
+
+    if (desiredTemplateName.length === 0 || desiredTemplateName.toLowerCase() === "untitled") {
+      desiredTemplateName = fallbackSafeCompTemplateName(mogrtComp.name);
+    }
+
+    mogrtComp.motionGraphicsTemplateName = desiredTemplateName;
+
+    // Save AFTER mutating motionGraphicsTemplateName because AE marks project dirty on change
+    if (mogrtProject.dirty === true && typeof mogrtProject.save === "function") {
+      mogrtProject.save();
+    }
+
+    var dirEndsWithSep =
+      destDirFsName.length > 0 &&
+      (destDirFsName.charAt(destDirFsName.length - 1) === "/" ||
+        destDirFsName.charAt(destDirFsName.length - 1) === "\\");
+    var expectedOutPath =
+      destDirFsName + (dirEndsWithSep ? "" : "/") + desiredTemplateName + ".mogrt";
+    var expectedOutFile = new File(expectedOutPath);
+
+    // Capture ALL comp metadata BEFORE export because AE can invalidate the CompItem handle
+    var savedCompId = mogrtComp.id;
+    void savedCompId;
+    var savedCompName = mogrtComp.name;
+    var savedWidth = mogrtComp.width;
+    var savedHeight = mogrtComp.height;
+    var savedFps = mogrtComp.frameRate > 0 ? mogrtComp.frameRate : 30;
+    var savedDuration = mogrtComp.duration;
+    var startedAtMs = new Date().getTime();
+
+    var overwrite = params.overwrite !== false;
+    var exported = false;
+    var suppressedHere = enterSuppressDialogs();
+    try {
+      exported = mogrtComp.exportAsMotionGraphicsTemplate(overwrite, destDirFsName);
+    } finally {
+      exitSuppressDialogs(suppressedHere);
+    }
+
+    // Re-stat the expected output path without touching mogrtComp
+    expectedOutFile = new File(expectedOutPath);
+    var isFresh = true;
+    if (expectedOutFile.modified && typeof expectedOutFile.modified.getTime === "function") {
+      isFresh = expectedOutFile.modified.getTime() >= startedAtMs - 2000;
+    }
+    var fileFreshAndNonEmpty =
+      Boolean(expectedOutFile.exists) &&
+      typeof expectedOutFile.length === "number" &&
+      expectedOutFile.length > 0 &&
+      isFresh;
+
+    if (!exported) {
+      if (!fileFreshAndNonEmpty) {
+        throw makeHostError(
+          "ERR_HOST_EXECUTION",
+          "After Effects failed to export Motion Graphics Template: " + expectedOutFile.fsName,
+        );
+      }
+      mogrtWarnings.push(
+        "exportAsMotionGraphicsTemplate returned false, but a fresh non-empty .mogrt file was written at " +
+          expectedOutFile.fsName,
       );
     }
 
     return {
-      compName: mogrtComp.name,
-      outputPath: outFile.fsName,
-      width: mogrtComp.width,
-      height: mogrtComp.height,
-      fps: mogrtComp.frameRate > 0 ? mogrtComp.frameRate : 30,
-      durationSec: mogrtComp.duration,
+      compName: savedCompName,
+      templateName: desiredTemplateName,
+      outputPath: expectedOutFile.fsName,
+      width: savedWidth,
+      height: savedHeight,
+      fps: savedFps,
+      durationSec: savedDuration,
       exported: true,
+      warnings: mogrtWarnings,
     };
   }
 

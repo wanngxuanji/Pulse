@@ -313,6 +313,10 @@ export function resolvePremiereUxpMethodTier(method: string, params?: unknown): 
         : "destructive";
     case PREMIERE_METHODS.CHECKPOINT_SEQUENCE:
       return action === undefined || action === "create" ? "mutate" : "destructive";
+    case PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION:
+      return action === undefined || action === "apply" || action === "set"
+        ? "mutate"
+        : "destructive";
     case PREMIERE_METHODS.PLACE_MOGRT:
       return "mutate";
     case PREMIERE_METHODS.BATCH_EXECUTE: {

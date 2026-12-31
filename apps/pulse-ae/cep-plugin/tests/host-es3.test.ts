@@ -1562,3 +1562,2590 @@ describe("AeCepHostAdapter", () => {
     }
   });
 });
+
+describe("ae.essential_graphics & MOGRT export host hardening", () => {
+  beforeAll(() => {
+    execFileSync(process.execPath, [hostBuildScript], { cwd: pluginRoot, stdio: "pipe" });
+  });
+
+  function createEgMockEnv(options?: {
+    compName?: string;
+    initialControllers?: string[];
+    templateName?: string;
+    projectFile?: { name: string; fsName: string } | null;
+    dirty?: boolean;
+    exportImpl?: (overwrite: boolean, dirPath: string, state: Record<string, unknown>) => boolean;
+    invalidateAfterExport?: boolean;
+    files?: Record<string, { exists: boolean; length: number; modified?: Date }>;
+  }) {
+    function CompItem() {}
+    function TextLayer() {}
+    function ShapeLayer() {}
+    function AVLayer() {}
+    function CameraLayer() {}
+    function LightLayer() {}
+
+    const state: Record<string, unknown> = {
+      controllers: [...(options?.initialControllers ?? [])],
+      templateName: options?.templateName ?? "",
+      undoEvents: [] as string[],
+      suppressEvents: [] as string[],
+      saveCalls: 0,
+      dirty: options?.dirty ?? false,
+      exportCalls: [] as Array<{ overwrite: boolean; dirPath: string }>,
+      exported: false,
+      addLog: [] as string[],
+      renamedLog: [] as Array<{ index: number; name: string }>,
+    };
+
+    const files = options?.files ?? {};
+
+    function makeMockProp(cfg: {
+      name: string;
+      matchName: string;
+      canAdd?: boolean;
+      addReturns?: boolean;
+      hasAddAs?: boolean;
+      hasAdd?: boolean;
+      propertyType?: number;
+      children?: Array<Record<string, unknown>>;
+    }): Record<string, unknown> {
+      const propertyType = cfg.propertyType ?? 6212;
+      const children = cfg.children ?? [];
+      const prop: Record<string, unknown> = {
+        name: cfg.name,
+        matchName: cfg.matchName,
+        propertyIndex: 1,
+        propertyType,
+        numProperties: children.length,
+        property: (key: number | string) => {
+          if (typeof key === "number") {
+            return children[key - 1] ?? null;
+          }
+          return children.find((c) => c.name === key || c.matchName === key) ?? null;
+        },
+      };
+      if (cfg.canAdd !== undefined) {
+        prop.canAddToMotionGraphicsTemplate = () => cfg.canAdd;
+      }
+      if (cfg.hasAddAs !== false && propertyType === 6212) {
+        prop.addToMotionGraphicsTemplateAs = (_c: unknown, label: string) => {
+          (state.addLog as string[]).push(`as:${cfg.name}:${label}`);
+          if (cfg.addReturns === false) {
+            return false;
+          }
+          (state.controllers as string[]).unshift(label);
+          return true;
+        };
+      }
+      if (cfg.hasAdd !== false && propertyType === 6212) {
+        prop.addToMotionGraphicsTemplate = () => {
+          (state.addLog as string[]).push(`plain:${cfg.name}`);
+          if (cfg.addReturns === false) {
+            return false;
+          }
+          (state.controllers as string[]).unshift(cfg.name);
+          return true;
+        };
+      }
+      return prop;
+    }
+
+    const titleProp = makeMockProp({
+      name: "Source Text",
+      matchName: "ADBE Text Document",
+      canAdd: true,
+    });
+    const subtitleProp = makeMockProp({
+      name: "Subtitle Text",
+      matchName: "ADBE Text Document",
+      canAdd: true,
+      hasAddAs: false,
+      hasAdd: true,
+    });
+    const unsupportedProp = makeMockProp({
+      name: "Z Rotation",
+      matchName: "ADBE Rotate Z",
+      canAdd: false,
+    });
+    const sliderLeaf = makeMockProp({
+      name: "Slider",
+      matchName: "ADBE Slider Control-0001",
+      canAdd: true,
+    });
+    const sliderEffectGroup = makeMockProp({
+      name: "Slider Control",
+      matchName: "ADBE Slider Control",
+      propertyType: 6213,
+      children: [sliderLeaf],
+    });
+    const alreadyAddedProp = makeMockProp({
+      name: "Existing Control",
+      matchName: "ADBE Text Document",
+      canAdd: false,
+    });
+    const opacityProp = makeMockProp({
+      name: "Opacity",
+      matchName: "ADBE Opacity",
+      canAdd: true,
+    });
+
+    const layer1: Record<string, unknown> = Object.assign(Object.create(TextLayer.prototype), {
+      index: 1,
+      name: "Title",
+      enabled: true,
+      inPoint: 0,
+      outPoint: 5,
+      startTime: 0,
+      parent: null,
+      numProperties: 3,
+      property: (key: string | number) => {
+        if (key === "ADBE Text Properties" || key === "Text") {
+          return {
+            property: (sub: string) =>
+              sub === "ADBE Text Document" || sub === "Source Text"
+                ? titleProp
+                : sub === "Subtitle Text"
+                  ? subtitleProp
+                  : null,
+          };
+        }
+        if (key === "ADBE Effect Parade" || key === "Effects") {
+          return {
+            property: (sub: string) => (sub === "Slider Control" ? sliderEffectGroup : null),
+          };
+        }
+        if (key === "ADBE Transform Group" || key === "Transform") {
+          return {
+            property: (sub: string) =>
+              sub === "Z Rotation"
+                ? unsupportedProp
+                : sub === "Opacity"
+                  ? opacityProp
+                  : sub === "Existing Control"
+                    ? alreadyAddedProp
+                    : null,
+          };
+        }
+        return null;
+      },
+    });
+
+    const layer2: Record<string, unknown> = Object.assign(Object.create(AVLayer.prototype), {
+      index: 2,
+      name: "Avatar",
+      enabled: true,
+      inPoint: 0,
+      outPoint: 5,
+      startTime: 0,
+      parent: null,
+      numProperties: 0,
+      property: () => null,
+      addToMotionGraphicsTemplateAs: (_c: unknown, label: string) => {
+        (state.addLog as string[]).push(`media:${label}`);
+        (state.controllers as string[]).unshift(label);
+        return true;
+      },
+    });
+
+    const guardInvalid = () => {
+      if (options?.invalidateAfterExport && state.exported) {
+        throw new Error("Object is invalid");
+      }
+    };
+
+    const comp = Object.defineProperties(
+      Object.create(CompItem.prototype) as Record<string, unknown>,
+      Object.getOwnPropertyDescriptors({
+        id: 42,
+        get name() {
+          guardInvalid();
+          return options?.compName ?? "Hero Card";
+        },
+        get width() {
+          guardInvalid();
+          return 1920;
+        },
+        get height() {
+          guardInvalid();
+          return 1080;
+        },
+        get frameRate() {
+          guardInvalid();
+          return 30;
+        },
+        get duration() {
+          guardInvalid();
+          return 6;
+        },
+        pixelAspect: 1,
+        time: 0,
+        get numLayers() {
+          guardInvalid();
+          return 2;
+        },
+        selectedLayers: [],
+        get motionGraphicsTemplateName() {
+          guardInvalid();
+          return state.templateName as string;
+        },
+        set motionGraphicsTemplateName(v: string) {
+          guardInvalid();
+          state.templateName = v;
+        },
+        get motionGraphicsTemplateControllerCount() {
+          guardInvalid();
+          return (state.controllers as string[]).length;
+        },
+        getMotionGraphicsTemplateControllerName: (index: number) => {
+          guardInvalid();
+          return (state.controllers as string[])[index - 1] ?? "";
+        },
+        setMotionGraphicsControllerName: (index: number, newName: string) => {
+          guardInvalid();
+          (state.controllers as string[])[index - 1] = newName;
+          (state.renamedLog as Array<{ index: number; name: string }>).push({
+            index,
+            name: newName,
+          });
+          return newName;
+        },
+        layer: (index: number) => (index === 1 ? layer1 : layer2),
+        exportAsMotionGraphicsTemplate: (overwrite: boolean, dirPath: string) => {
+          (state.exportCalls as Array<{ overwrite: boolean; dirPath: string }>).push({
+            overwrite,
+            dirPath,
+          });
+          const ok = options?.exportImpl ? options.exportImpl(overwrite, dirPath, state) : true;
+          state.exported = true;
+          return ok;
+        },
+      }),
+    );
+
+    function MockFile(this: Record<string, unknown>, rawPath: string) {
+      this.fsName = rawPath;
+      const parts = rawPath.split(/[\\/]/);
+      this.name = parts[parts.length - 1] ?? rawPath;
+      const parentFs = rawPath.replace(/[\\/][^\\/]+$/, "");
+      const info = files[rawPath] ??
+        files[rawPath.replace(/\\/g, "/")] ?? { exists: false, length: 0 };
+      this.exists = info.exists;
+      this.length = info.length;
+      if (info.modified) {
+        this.modified = info.modified;
+      }
+      this.parent = {
+        exists: true,
+        fsName: parentFs,
+        create: () => true,
+      };
+    }
+
+    const project = {
+      file:
+        options?.projectFile === undefined
+          ? { name: "Show.aep", fsName: "D:\\Projects\\Show.aep" }
+          : options.projectFile,
+      get dirty() {
+        return state.dirty;
+      },
+      save: () => {
+        state.saveCalls = (state.saveCalls as number) + 1;
+        state.dirty = false;
+      },
+      numItems: 1,
+      activeItem: comp,
+      item: () => comp,
+      itemByID: (id: number) => (id === 42 ? comp : null),
+    };
+
+    const vmCtx = vm.createContext({
+      $: { global: {} },
+      app: {
+        version: "27.0.0",
+        effects: [],
+        project,
+        beginUndoGroup: (label: string) => (state.undoEvents as string[]).push(`begin:${label}`),
+        endUndoGroup: () => (state.undoEvents as string[]).push("end"),
+        beginSuppressDialogs: () => (state.suppressEvents as string[]).push("begin"),
+        endSuppressDialogs: (alert: boolean) =>
+          (state.suppressEvents as string[]).push(`end:${String(alert)}`),
+      },
+      File: MockFile,
+      CompItem,
+      TextLayer,
+      ShapeLayer,
+      AVLayer,
+      CameraLayer,
+      LightLayer,
+      PropertyType: { PROPERTY: 6212, INDEXED_GROUP: 6213, NAMED_GROUP: 6214 },
+      PropertyValueType: { NO_VALUE: 6412, TEXT_DOCUMENT: 6424, OneD: 6417 },
+    });
+
+    return { vmCtx, state, files, comp };
+  }
+
+  it("lists controllers, sets template name, renames controller, and adds properties in reverse order with auto-drill and mediaReplacement", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const { vmCtx, state } = createEgMockEnv({
+      initialControllers: ["Existing Control"],
+      templateName: "Old Template",
+    });
+    vm.runInContext(bundle, vmCtx);
+    const dispatch = vmCtx.__pulseAeDispatch as (payload: string) => string;
+
+    // 1. list
+    const listRes = JSON.parse(
+      dispatch(
+        JSON.stringify({ method: AE_METHODS.ESSENTIAL_GRAPHICS, params: { action: "list" } }),
+      ),
+    ) as { ok: boolean; data: Record<string, unknown> };
+    expect(listRes.ok).toBe(true);
+    expect(listRes.data).toEqual({
+      compName: "Hero Card",
+      templateName: "Old Template",
+      controllerCount: 1,
+      controllers: [{ index: 1, name: "Existing Control" }],
+      added: [],
+      warnings: [],
+    });
+    expect(state.undoEvents).toEqual([]);
+
+    // 2. set_template_name rejects unsafe path separators
+    const badNameRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.ESSENTIAL_GRAPHICS,
+          params: { action: "set_template_name", templateName: "../escape" },
+        }),
+      ),
+    ) as { ok: boolean; error: { code: string } };
+    expect(badNameRes.ok).toBe(false);
+    expect(badNameRes.error.code).toBe("ERR_INVALID_PARAMS");
+
+    // 3. set_template_name valid
+    const setNameRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.ESSENTIAL_GRAPHICS,
+          params: { action: "set_template_name", templateName: "Hero Card v2" },
+        }),
+      ),
+    ) as { ok: boolean; data: Record<string, unknown> };
+    expect(setNameRes.ok).toBe(true);
+    expect(setNameRes.data.templateName).toBe("Hero Card v2");
+
+    // 4. add_properties in reverse order + auto-drill Effect PropertyGroup + mediaReplacement + fallback rename without As
+    const addRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.ESSENTIAL_GRAPHICS,
+          params: {
+            action: "add_properties",
+            properties: [
+              { layerIndex: 1, propertyPath: ["Text", "Source Text"], controllerName: "Headline" },
+              {
+                layerIndex: 1,
+                propertyPath: ["Effects", "Slider Control"],
+                controllerName: "Amount",
+              },
+              {
+                layerIndex: 1,
+                propertyPath: ["Text", "Subtitle Text"],
+                controllerName: "Subtitle",
+              },
+              { layerIndex: 2, mediaReplacement: true, controllerName: "Avatar Photo" },
+            ],
+          },
+        }),
+      ),
+    ) as {
+      ok: boolean;
+      data: {
+        controllers: Array<{ index: number; name: string }>;
+        added: string[];
+        warnings: string[];
+      };
+    };
+    expect(addRes.ok).toBe(true);
+    // Reverse add order -> first item ends up at index 1!
+    expect(addRes.data.controllers.map((c) => c.name)).toEqual([
+      "Headline",
+      "Amount",
+      "Subtitle",
+      "Avatar Photo",
+      "Existing Control",
+    ]);
+    expect(addRes.data.added).toEqual(
+      expect.arrayContaining(["Headline", "Amount", "Subtitle", "Avatar Photo"]),
+    );
+    expect(addRes.data.added).toHaveLength(4);
+    expect(state.addLog).toEqual([
+      "media:Avatar Photo",
+      "plain:Subtitle Text",
+      "as:Slider:Amount",
+      "as:Source Text:Headline",
+    ]);
+
+    // 5. rename_controller
+    const renameRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.ESSENTIAL_GRAPHICS,
+          params: { action: "rename_controller", controllerIndex: 2, newName: "Slider Value" },
+        }),
+      ),
+    ) as { ok: boolean; data: { controllers: Array<{ index: number; name: string }> } };
+    expect(renameRes.ok).toBe(true);
+    expect(renameRes.data.controllers[1]).toEqual({ index: 2, name: "Slider Value" });
+
+    // 6. canAddToMotionGraphicsTemplate=false when already present warns cleanly, when unsupported throws
+    const dupRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.ESSENTIAL_GRAPHICS,
+          params: {
+            action: "add_properties",
+            properties: [{ layerIndex: 1, propertyPath: ["Transform", "Existing Control"] }],
+          },
+        }),
+      ),
+    ) as { ok: boolean; data: { added: string[]; warnings: string[] } };
+    expect(dupRes.ok).toBe(true);
+    expect(dupRes.data.added).toEqual([]);
+    expect(dupRes.data.warnings.some((w) => /already/i.test(w))).toBe(true);
+
+    const unsupRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.ESSENTIAL_GRAPHICS,
+          params: {
+            action: "add_properties",
+            properties: [{ layerIndex: 1, propertyPath: ["Transform", "Z Rotation"] }],
+          },
+        }),
+      ),
+    ) as { ok: boolean; error: { code: string; message: string } };
+    expect(unsupRes.ok).toBe(false);
+    expect(unsupRes.error.code).toBe("ERR_HOST_EXECUTION");
+
+    // Balanced undo groups (every begin matched by end)
+    const begins = (state.undoEvents as string[]).filter((e) => e.startsWith("begin:")).length;
+    const ends = (state.undoEvents as string[]).filter((e) => e === "end").length;
+    expect(begins).toBeGreaterThan(0);
+    expect(ends).toBe(begins);
+  });
+
+  it("hardens export_mogrt: rejects unsaved project and 0 controllers, saves dirty project, passes directory not file path, suppresses dialogs in finally, survives Object is invalid, and tolerates AE 27 false-negative return", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+
+    // Case A: unsaved project rejected fast
+    const unsavedEnv = createEgMockEnv({ initialControllers: ["Title"], projectFile: null });
+    vm.runInContext(bundle, unsavedEnv.vmCtx);
+    const unsavedRes = JSON.parse(
+      (unsavedEnv.vmCtx.__pulseAeDispatch as (p: string) => string)(
+        JSON.stringify({
+          method: AE_METHODS.RENDER_OVERLAY,
+          params: { mode: "export_mogrt", outputPath: "D:\\Exports\\Card.mogrt" },
+        }),
+      ),
+    ) as { ok: boolean; error: { code: string; message: string } };
+    expect(unsavedRes.ok).toBe(false);
+    expect(unsavedRes.error.code).toBe("ERR_HOST_EXECUTION");
+    expect(unsavedRes.error.message).toMatch(/saved/i);
+
+    // Case B: 0 controllers rejected fast
+    const emptyEgEnv = createEgMockEnv({ initialControllers: [] });
+    vm.runInContext(bundle, emptyEgEnv.vmCtx);
+    const emptyEgRes = JSON.parse(
+      (emptyEgEnv.vmCtx.__pulseAeDispatch as (p: string) => string)(
+        JSON.stringify({
+          method: AE_METHODS.RENDER_OVERLAY,
+          params: { mode: "export_mogrt", outputPath: "D:\\Exports\\Card.mogrt" },
+        }),
+      ),
+    ) as { ok: boolean; error: { code: string; message: string } };
+    expect(emptyEgRes.ok).toBe(false);
+    expect(emptyEgRes.error.code).toBe("ERR_HOST_EXECUTION");
+    expect(emptyEgRes.error.message).toMatch(/0 Essential Graphics controllers/i);
+
+    // Case C: dirty project auto-saved, essentialProperties added before export, directory passed,
+    // comp invalidated after export ("Object is invalid"), AE 27 false-negative tolerated when fresh file exists
+    const filesMap: Record<string, { exists: boolean; length: number; modified?: Date }> = {};
+    const okEnv = createEgMockEnv({
+      initialControllers: [],
+      dirty: true,
+      invalidateAfterExport: true,
+      files: filesMap,
+      exportImpl: (_overwrite, dirPath) => {
+        filesMap[`${dirPath}/HeroBanner.mogrt`] = {
+          exists: true,
+          length: 4096,
+          modified: new Date(),
+        };
+        return false; // simulate AE 27.0 false-negative return
+      },
+    });
+    vm.runInContext(bundle, okEnv.vmCtx);
+    const okRes = JSON.parse(
+      (okEnv.vmCtx.__pulseAeDispatch as (p: string) => string)(
+        JSON.stringify({
+          method: AE_METHODS.RENDER_OVERLAY,
+          params: {
+            mode: "export_mogrt",
+            outputPath: "D:\\Exports\\IgnoredName.mogrt",
+            templateName: "HeroBanner",
+            essentialProperties: [
+              { layerIndex: 1, propertyPath: ["Text", "Source Text"], controllerName: "Title" },
+            ],
+            overwrite: true,
+          },
+        }),
+      ),
+    ) as { ok: boolean; data: Record<string, unknown> };
+    expect(okRes.ok).toBe(true);
+    expect(okEnv.state.saveCalls).toBe(1);
+    expect(okEnv.state.templateName).toBe("HeroBanner");
+    expect(okEnv.state.exportCalls).toEqual([{ overwrite: true, dirPath: "D:\\Exports" }]);
+    expect(okEnv.state.suppressEvents).toEqual(["begin", "end:false"]);
+    // Undo group for add_properties was closed cleanly before export ran
+    expect(okEnv.state.undoEvents).toEqual(["begin:Pulse: ae.essential_graphics", "end"]);
+    expect(okRes.data).toMatchObject({
+      compName: "Hero Card",
+      templateName: "HeroBanner",
+      outputPath: "D:\\Exports/HeroBanner.mogrt",
+      width: 1920,
+      height: 1080,
+      fps: 30,
+      durationSec: 6,
+      exported: true,
+    });
+    expect((okRes.data.warnings as string[]).some((w) => /false/i.test(w))).toBe(true);
+
+    // Case D: throwing inside export still calls endSuppressDialogs(false)
+    const throwEnv = createEgMockEnv({
+      initialControllers: ["Title"],
+      exportImpl: () => {
+        throw new Error("AE export crash");
+      },
+    });
+    vm.runInContext(bundle, throwEnv.vmCtx);
+    const throwRes = JSON.parse(
+      (throwEnv.vmCtx.__pulseAeDispatch as (p: string) => string)(
+        JSON.stringify({
+          method: AE_METHODS.RENDER_OVERLAY,
+          params: { mode: "export_mogrt", outputPath: "D:\\Exports\\Crash.mogrt" },
+        }),
+      ),
+    ) as { ok: boolean; error: { code: string; message: string } };
+    expect(throwRes.ok).toBe(false);
+    expect(throwRes.error.message).toContain("AE export crash");
+    expect(throwEnv.state.suppressEvents).toEqual(["begin", "end:false"]);
+  });
+
+  it("saves project after setting motionGraphicsTemplateName marks it dirty and uses unencoded fsName over percent-encoded File.name", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const callOrder: string[] = [];
+    const filesMap: Record<string, { exists: boolean; length: number; modified?: Date }> = {
+      "D:\\Exports/Lower Third.mogrt": { exists: true, length: 2048, modified: new Date() },
+    };
+
+    const env = createEgMockEnv({
+      initialControllers: ["Title"],
+      dirty: false,
+      files: filesMap,
+      exportImpl: () => {
+        callOrder.push(`export:dirty=${String(env.state.dirty)}`);
+        return true;
+      },
+    });
+
+    // Replace comp motionGraphicsTemplateName setter to simulate real AE marking project dirty on mutation
+    const origSetDesc = Object.getOwnPropertyDescriptor(env.comp, "motionGraphicsTemplateName");
+    Object.defineProperty(env.comp, "motionGraphicsTemplateName", {
+      configurable: true,
+      get: origSetDesc?.get,
+      set(v: string) {
+        callOrder.push(`setTemplateName:${v}`);
+        origSetDesc?.set?.call(this, v);
+        env.state.dirty = true;
+      },
+    });
+
+    const project = (env.vmCtx.app as { project: { save: () => void } }).project;
+    const origSave = project.save;
+    project.save = () => {
+      callOrder.push("save");
+      origSave();
+    };
+
+    // Simulate ExtendScript File.name percent-encoding spaces while fsName stays unencoded
+    function EncodedMockFile(this: Record<string, unknown>, rawPath: string) {
+      this.fsName = rawPath;
+      const parts = rawPath.split(/[\\/]/);
+      const rawBase = parts[parts.length - 1] ?? rawPath;
+      this.name = encodeURIComponent(rawBase);
+      const parentFs = rawPath.replace(/[\\/][^\\/]+$/, "");
+      const info = filesMap[rawPath] ??
+        filesMap[rawPath.replace(/\\/g, "/")] ?? { exists: false, length: 0 };
+      this.exists = info.exists;
+      this.length = info.length;
+      if (info.modified) {
+        this.modified = info.modified;
+      }
+      this.parent = {
+        exists: true,
+        fsName: parentFs,
+        create: () => true,
+      };
+    }
+    env.vmCtx.File = EncodedMockFile;
+
+    vm.runInContext(bundle, env.vmCtx);
+    const res = JSON.parse(
+      (env.vmCtx.__pulseAeDispatch as (p: string) => string)(
+        JSON.stringify({
+          method: AE_METHODS.RENDER_OVERLAY,
+          params: { mode: "export_mogrt", outputPath: "D:\\Exports\\Lower Third.mogrt" },
+        }),
+      ),
+    ) as { ok: boolean; data: Record<string, unknown> };
+
+    expect(res.ok).toBe(true);
+    expect(res.data.templateName).toBe("Lower Third");
+    expect(res.data.outputPath).toBe("D:\\Exports/Lower Third.mogrt");
+    expect(env.state.saveCalls).toBe(1);
+    expect(callOrder).toEqual(["setTemplateName:Lower Third", "save", "export:dirty=false"]);
+
+    // Verify compiled ES3 bundle avoids left-associative chained ternaries around rawBase
+    const rawBaseLines = bundle.split("\n").filter((line) => line.includes("rawBase"));
+    expect(rawBaseLines.length).toBeGreaterThan(0);
+    for (const line of rawBaseLines) {
+      expect(line).not.toMatch(/\?[^;:\n]*:[^;:\n]*\?/);
+    }
+  });
+
+  it("rejects ae.render_overlay inside ae.batch_execute and allows ae.essential_graphics without nested undo groups", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const { vmCtx, state } = createEgMockEnv({ initialControllers: [] });
+    vm.runInContext(bundle, vmCtx);
+    const dispatch = vmCtx.__pulseAeDispatch as (payload: string) => string;
+
+    const bannedRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.BATCH_EXECUTE,
+          params: {
+            steps: [
+              {
+                method: AE_METHODS.RENDER_OVERLAY,
+                params: { mode: "export_mogrt", outputPath: "D:\\Exports\\Bad.mogrt" },
+              },
+            ],
+          },
+        }),
+      ),
+    ) as { ok: boolean; error: { code: string; message: string } };
+    expect(bannedRes.ok).toBe(false);
+    expect(bannedRes.error.code).toBe("ERR_INVALID_PARAMS");
+    expect(bannedRes.error.message).toContain("ae.render_overlay");
+
+    const egBatchRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.BATCH_EXECUTE,
+          params: {
+            undoGroupName: "Pulse: EG Batch",
+            steps: [
+              {
+                method: AE_METHODS.ESSENTIAL_GRAPHICS,
+                params: { action: "set_template_name", templateName: "BatchTpl" },
+              },
+              {
+                method: AE_METHODS.ESSENTIAL_GRAPHICS,
+                params: {
+                  action: "add_properties",
+                  properties: [{ layerIndex: 1, propertyPath: ["Transform", "Opacity"] }],
+                },
+              },
+            ],
+          },
+        }),
+      ),
+    ) as { ok: boolean; data: { ok: boolean; completedSteps: number } };
+    expect(egBatchRes.ok).toBe(true);
+    expect(egBatchRes.data.ok).toBe(true);
+    expect(egBatchRes.data.completedSteps).toBe(2);
+    expect(state.undoEvents).toEqual(["begin:Pulse: EG Batch", "end"]);
+  });
+
+  it("does not rename controller #1 when mediaReplacement fallback returns true without adding a controller", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const env = createEgMockEnv({ initialControllers: ["Existing Control"] });
+    const mediaLayer = (env.comp.layer as (index: number) => Record<string, unknown>)(2);
+    delete mediaLayer.addToMotionGraphicsTemplateAs;
+    mediaLayer.addToMotionGraphicsTemplate = () => {
+      (env.state.addLog as string[]).push("media-fallback:noop");
+      return true;
+    };
+
+    vm.runInContext(bundle, env.vmCtx);
+    const dispatch = env.vmCtx.__pulseAeDispatch as (payload: string) => string;
+
+    const noopRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.ESSENTIAL_GRAPHICS,
+          params: {
+            action: "add_properties",
+            properties: [{ layerIndex: 2, mediaReplacement: true, controllerName: "Avatar Photo" }],
+          },
+        }),
+      ),
+    ) as {
+      ok: boolean;
+      data: {
+        controllerCount: number;
+        controllers: Array<{ index: number; name: string }>;
+        added: string[];
+      };
+    };
+    expect(noopRes.ok).toBe(true);
+    expect(noopRes.data.controllerCount).toBe(1);
+    expect(noopRes.data.controllers).toEqual([{ index: 1, name: "Existing Control" }]);
+    expect(noopRes.data.added).toEqual([]);
+    expect(env.state.renamedLog).toEqual([]);
+
+    // Confirm the fallback still renames controller #1 when a new controller is actually added
+    mediaLayer.addToMotionGraphicsTemplate = () => {
+      (env.state.addLog as string[]).push("media-fallback:added");
+      (env.state.controllers as string[]).unshift("Avatar");
+      return true;
+    };
+    const addedRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.ESSENTIAL_GRAPHICS,
+          params: {
+            action: "add_properties",
+            properties: [{ layerIndex: 2, mediaReplacement: true, controllerName: "Avatar Photo" }],
+          },
+        }),
+      ),
+    ) as {
+      ok: boolean;
+      data: {
+        controllerCount: number;
+        controllers: Array<{ index: number; name: string }>;
+        added: string[];
+      };
+    };
+    expect(addedRes.ok).toBe(true);
+    expect(addedRes.data.controllerCount).toBe(2);
+    expect(addedRes.data.controllers).toEqual([
+      { index: 1, name: "Avatar Photo" },
+      { index: 2, name: "Existing Control" },
+    ]);
+    expect(addedRes.data.added).toEqual(["Avatar Photo"]);
+    expect(env.state.renamedLog).toEqual([{ index: 1, name: "Avatar Photo" }]);
+  });
+
+  it("classifies ae.essential_graphics dynamically in resolveAeMethodTier (list/undefined -> read, else mutate)", () => {
+    expect(resolveAeMethodTier(AE_METHODS.ESSENTIAL_GRAPHICS)).toBe("read");
+    expect(resolveAeMethodTier(AE_METHODS.ESSENTIAL_GRAPHICS, {})).toBe("read");
+    expect(resolveAeMethodTier(AE_METHODS.ESSENTIAL_GRAPHICS, { action: "list" })).toBe("read");
+    expect(resolveAeMethodTier(AE_METHODS.ESSENTIAL_GRAPHICS, { action: "add_properties" })).toBe(
+      "mutate",
+    );
+    expect(
+      resolveAeMethodTier(AE_METHODS.ESSENTIAL_GRAPHICS, { action: "rename_controller" }),
+    ).toBe("mutate");
+    expect(
+      resolveAeMethodTier(AE_METHODS.ESSENTIAL_GRAPHICS, { action: "set_template_name" }),
+    ).toBe("mutate");
+    expect(resolveAeMethodTier(AE_METHODS.ESSENTIAL_GRAPHICS, { action: "$s1.action" })).toBe(
+      "mutate",
+    );
+  });
+});
+
+describe("AE host DOM, audio switch, and introspection hardening", () => {
+  beforeAll(() => {
+    execFileSync(process.execPath, [hostBuildScript], { cwd: pluginRoot, stdio: "pipe" });
+  });
+
+  function createHardeningVm(options: {
+    comp: Record<string, unknown>;
+    project?: Record<string, unknown>;
+    appOverrides?: Record<string, unknown>;
+  }) {
+    function CompItem() {}
+    function AVLayer() {}
+    function TextLayer() {}
+    function ShapeLayer() {}
+    function CameraLayer() {}
+    function LightLayer() {}
+
+    Object.setPrototypeOf(options.comp, CompItem.prototype);
+
+    const project = options.project ?? {
+      file: { name: "Hardening.aep", fsName: "D:\\Projects\\Hardening.aep" },
+      numItems: 1,
+      activeItem: options.comp,
+      item: (idx: number) => (idx === 1 ? options.comp : null),
+      itemByID: (id: number) => (id === (options.comp.id as number) ? options.comp : null),
+    };
+
+    const appObj: Record<string, unknown> = {
+      version: "26.5.0",
+      effects: [],
+      project,
+      beginUndoGroup: () => undefined,
+      endUndoGroup: () => undefined,
+      executeCommand: () => undefined,
+      ...(options.appOverrides ?? {}),
+    };
+
+    const vmCtx = vm.createContext({
+      $: { global: {} },
+      app: appObj,
+      CompItem,
+      AVLayer,
+      TextLayer,
+      ShapeLayer,
+      CameraLayer,
+      LightLayer,
+      PropertyType: { PROPERTY: 6212, INDEXED_GROUP: 6213, NAMED_GROUP: 6214 },
+      PropertyValueType: {
+        NO_VALUE: 6412,
+        ThreeD_SPATIAL: 6413,
+        ThreeD: 6414,
+        TwoD_SPATIAL: 6415,
+        TwoD: 6416,
+        OneD: 6417,
+        COLOR: 6418,
+        CUSTOM_VALUE: 6419,
+        MARKER: 6420,
+        LAYER_INDEX: 6421,
+        MASK_INDEX: 6422,
+        SHAPE: 6423,
+        TEXT_DOCUMENT: 6424,
+      },
+      File: function File(this: { fsName: string }, p: string) {
+        this.fsName = p;
+      },
+      KeyframeEase: function KeyframeEase(
+        this: { speed: number; influence: number },
+        speed: number,
+        influence: number,
+      ) {
+        this.speed = speed;
+        this.influence = influence;
+      },
+    });
+
+    return { vmCtx, appObj, CompItem, AVLayer, ShapeLayer };
+  }
+
+  it("toggles audioEnabled independently of enabled, refuses audioEnabled:true when hasAudio is false, and summarizes audioEnabled/hasAudio/hasVideo", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const avLayer: Record<string, unknown> = {
+      index: 1,
+      name: "Clip With Audio",
+      enabled: true,
+      audioEnabled: true,
+      hasAudio: true,
+      hasVideo: true,
+      inPoint: 0,
+      outPoint: 5,
+      startTime: 0,
+      parent: null,
+      numProperties: 0,
+      property: () => null,
+    };
+    const silentLayer: Record<string, unknown> = {
+      index: 2,
+      name: "Video Only Clip",
+      enabled: true,
+      audioEnabled: false,
+      hasAudio: false,
+      hasVideo: true,
+      inPoint: 0,
+      outPoint: 5,
+      startTime: 0,
+      parent: null,
+      numProperties: 0,
+      property: () => null,
+    };
+    const comp = {
+      id: 1,
+      name: "Audio Comp",
+      width: 1920,
+      height: 1080,
+      frameRate: 30,
+      duration: 5,
+      pixelAspect: 1,
+      time: 0,
+      numLayers: 2,
+      selectedLayers: [],
+      resolutionFactor: [1, 1],
+      layer: (idx: number) => (idx === 1 ? avLayer : silentLayer),
+    };
+
+    const { vmCtx, AVLayer } = createHardeningVm({ comp });
+    Object.setPrototypeOf(avLayer, AVLayer.prototype);
+    Object.setPrototypeOf(silentLayer, AVLayer.prototype);
+    vm.runInContext(bundle, vmCtx);
+    const dispatch = vmCtx.__pulseAeDispatch as (payload: string) => string;
+
+    const muteRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.MODIFY_LAYER,
+          params: { layerIndex: 1, audioEnabled: false },
+        }),
+      ),
+    ) as { ok: boolean; data: { layer: Record<string, unknown>; updatedFields: string[] } };
+    expect(muteRes.ok).toBe(true);
+    expect(avLayer.audioEnabled).toBe(false);
+    expect(avLayer.enabled).toBe(true);
+    expect(muteRes.data.updatedFields).toEqual(["audioEnabled"]);
+    expect(muteRes.data.layer).toMatchObject({
+      audioEnabled: false,
+      hasAudio: true,
+      hasVideo: true,
+    });
+
+    const hideVideoRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.MODIFY_LAYER,
+          params: { layerIndex: 1, enabled: false },
+        }),
+      ),
+    ) as { ok: boolean; data: { layer: Record<string, unknown>; updatedFields: string[] } };
+    expect(hideVideoRes.ok).toBe(true);
+    expect(avLayer.enabled).toBe(false);
+    expect(avLayer.audioEnabled).toBe(false);
+    expect(hideVideoRes.data.updatedFields).toEqual(["enabled"]);
+
+    const detailRes = JSON.parse(
+      dispatch(JSON.stringify({ method: AE_METHODS.GET_COMP_DETAIL, params: { compId: 1 } })),
+    ) as { ok: boolean; data: { layers: Array<Record<string, unknown>> } };
+    expect(detailRes.ok).toBe(true);
+    expect(detailRes.data.layers[0]).toMatchObject({
+      audioEnabled: false,
+      hasAudio: true,
+      hasVideo: true,
+    });
+    expect(detailRes.data.layers[1]).toMatchObject({
+      audioEnabled: false,
+      hasAudio: false,
+      hasVideo: true,
+    });
+
+    const refuseAudioRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.MODIFY_LAYER,
+          params: { layerIndex: 2, audioEnabled: true },
+        }),
+      ),
+    ) as { ok: boolean; error: { code: string; message: string } };
+    expect(refuseAudioRes.ok).toBe(false);
+    expect(refuseAudioRes.error.code).toBe("ERR_HOST_EXECUTION");
+    expect(refuseAudioRes.error.message).toMatch(/hasAudio is false/i);
+    expect(silentLayer.audioEnabled).toBe(false);
+  });
+
+  it("resolves ADBE Audio Levels and ADBE Time Remap shortcuts when layer.property returns null", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const setValues: Record<string, unknown> = {};
+    const makeLeaf = (key: string): Record<string, unknown> => ({
+      name: key,
+      matchName: key,
+      propertyIndex: 1,
+      propertyType: 6212,
+      propertyValueType: 6416,
+      numKeys: 0,
+      expressionEnabled: false,
+      expression: "",
+      setValue: (val: unknown) => {
+        setValues[key] = val;
+      },
+      setValueAtTime: () => undefined,
+      nearestKeyIndex: () => 1,
+    });
+
+    const layerWithDirectProps = {
+      index: 1,
+      name: "Direct Audio",
+      audioLevels: makeLeaf("directAudioLevels"),
+      timeRemap: makeLeaf("directTimeRemap"),
+      property: () => null,
+    };
+    const layerWithAudioGroup = {
+      index: 2,
+      name: "Grouped Audio",
+      property: (name: string) =>
+        name === "ADBE Audio Group"
+          ? {
+              name: "Audio",
+              matchName: "ADBE Audio Group",
+              propertyType: 6214,
+              property: (sub: string) =>
+                sub === "ADBE Audio Levels" ? makeLeaf("groupedAudioLevels") : null,
+            }
+          : null,
+    };
+    const comp = {
+      id: 1,
+      name: "Audio Props",
+      width: 1920,
+      height: 1080,
+      frameRate: 30,
+      duration: 5,
+      pixelAspect: 1,
+      time: 0,
+      numLayers: 2,
+      selectedLayers: [],
+      resolutionFactor: [1, 1],
+      layer: (idx: number) => (idx === 1 ? layerWithDirectProps : layerWithAudioGroup),
+    };
+
+    const { vmCtx } = createHardeningVm({ comp });
+    vm.runInContext(bundle, vmCtx);
+    const dispatch = vmCtx.__pulseAeDispatch as (payload: string) => string;
+
+    const r1 = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.SET_PROPERTY,
+          params: { layerIndex: 1, propertyPath: ["ADBE Audio Levels"], value: [-6, -6] },
+        }),
+      ),
+    ) as { ok: boolean };
+    expect(r1.ok).toBe(true);
+    expect(setValues.directAudioLevels).toEqual([-6, -6]);
+
+    const r2 = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.SET_PROPERTY,
+          params: { layerIndex: 2, propertyPath: ["Audio Levels"], value: [-12, -12] },
+        }),
+      ),
+    ) as { ok: boolean };
+    expect(r2.ok).toBe(true);
+    expect(setValues.groupedAudioLevels).toEqual([-12, -12]);
+
+    const r3 = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.SET_PROPERTY,
+          params: { layerIndex: 1, propertyPath: ["ADBE Time Remap"], value: 1.5 },
+        }),
+      ),
+    ) as { ok: boolean };
+    expect(r3.ok).toBe(true);
+    expect(setValues.directTimeRemap).toBe(1.5);
+  });
+
+  it("elides ADBE Vector Materials Group by default in get_layer_properties and includes it when includeVectorMaterials is true", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const matLeaf = {
+      name: "Specular Intensity",
+      matchName: "ADBE Vector Material Specular",
+      propertyType: 6212,
+      propertyValueType: 6417,
+      value: 50,
+      numKeys: 0,
+      expressionEnabled: false,
+    };
+    const materialsGroup = {
+      name: "Material Options",
+      matchName: "ADBE Vector Materials Group",
+      propertyType: 6214,
+      numProperties: 1,
+      property: (idx: number) => (idx === 1 ? matLeaf : null),
+    };
+    const rectGroup = {
+      name: "Rectangle Path 1",
+      matchName: "ADBE Vector Shape - Rect",
+      propertyType: 6214,
+      numProperties: 0,
+      property: () => null,
+    };
+    const vectorGroup = {
+      name: "Group 1",
+      matchName: "ADBE Vector Group",
+      propertyType: 6214,
+      numProperties: 2,
+      property: (idx: number) => (idx === 1 ? rectGroup : materialsGroup),
+    };
+    const shapeLayer = {
+      index: 1,
+      name: "Card Shape",
+      numProperties: 2,
+      property: (idx: number) => (idx === 1 ? vectorGroup : materialsGroup),
+    };
+    const comp = {
+      id: 1,
+      name: "Shape Comp",
+      width: 1920,
+      height: 1080,
+      frameRate: 30,
+      duration: 5,
+      pixelAspect: 1,
+      time: 0,
+      numLayers: 1,
+      selectedLayers: [],
+      resolutionFactor: [1, 1],
+      layer: () => shapeLayer,
+    };
+
+    const { vmCtx, ShapeLayer } = createHardeningVm({ comp });
+    Object.setPrototypeOf(shapeLayer, ShapeLayer.prototype);
+    vm.runInContext(bundle, vmCtx);
+    const dispatch = vmCtx.__pulseAeDispatch as (payload: string) => string;
+
+    const defaultRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.GET_LAYER_PROPERTIES,
+          params: { layerIndex: 1, maxDepth: 4 },
+        }),
+      ),
+    ) as {
+      ok: boolean;
+      data: { properties: Array<{ matchName: string; children?: Array<{ matchName: string }> }> };
+    };
+    expect(defaultRes.ok).toBe(true);
+    expect(defaultRes.data.properties.map((p) => p.matchName)).toEqual(["ADBE Vector Group"]);
+    expect(defaultRes.data.properties[0]?.children?.map((p) => p.matchName)).toEqual([
+      "ADBE Vector Shape - Rect",
+    ]);
+
+    const includedRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.GET_LAYER_PROPERTIES,
+          params: { layerIndex: 1, maxDepth: 4, includeVectorMaterials: true },
+        }),
+      ),
+    ) as {
+      ok: boolean;
+      data: { properties: Array<{ matchName: string; children?: Array<{ matchName: string }> }> };
+    };
+    expect(includedRes.ok).toBe(true);
+    expect(includedRes.data.properties.map((p) => p.matchName)).toEqual([
+      "ADBE Vector Group",
+      "ADBE Vector Materials Group",
+    ]);
+    expect(includedRes.data.properties[0]?.children?.map((p) => p.matchName)).toEqual([
+      "ADBE Vector Shape - Rect",
+      "ADBE Vector Materials Group",
+    ]);
+  });
+
+  it("handles corrupt project slots, throwing itemByID, null selectedLayers, and throwing layer.parent in get_live_context and summarizeLayer", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const flakyLayer: Record<string, unknown> = {
+      index: 1,
+      name: "Flaky Layer",
+      enabled: true,
+      inPoint: 0,
+      outPoint: 4,
+      startTime: 0,
+      get parent() {
+        throw new Error("Object is invalid");
+      },
+      numProperties: 0,
+      property: () => null,
+    };
+    const comp = {
+      id: 1,
+      name: "Saved Comp",
+      width: 1920,
+      height: 1080,
+      frameRate: 30,
+      duration: 5,
+      pixelAspect: 1,
+      time: 1.5,
+      get workAreaStart() {
+        throw new Error("workAreaStart unavailable");
+      },
+      get workAreaDuration() {
+        throw new Error("workAreaDuration unavailable");
+      },
+      numLayers: 1,
+      selectedLayers: [null, flakyLayer, undefined],
+      resolutionFactor: [1, 1],
+      layer: () => flakyLayer,
+    };
+    const project = {
+      get file() {
+        throw new Error("stale file handle");
+      },
+      numItems: 3,
+      activeItem: null,
+      itemByID: () => {
+        throw new Error("deleted id slot");
+      },
+      item: (idx: number) => {
+        if (idx === 1) {
+          throw new Error("corrupt slot 1");
+        }
+        if (idx === 2) {
+          return null;
+        }
+        return comp;
+      },
+    };
+
+    const { vmCtx, AVLayer } = createHardeningVm({ comp, project });
+    Object.setPrototypeOf(flakyLayer, AVLayer.prototype);
+    vm.runInContext(bundle, vmCtx);
+    const dispatch = vmCtx.__pulseAeDispatch as (payload: string) => string;
+
+    const liveRes = JSON.parse(
+      dispatch(JSON.stringify({ method: AE_METHODS.GET_LIVE_CONTEXT, params: { compId: 1 } })),
+    ) as { ok: boolean; data: Record<string, unknown> };
+    expect(liveRes.ok).toBe(true);
+    expect(liveRes.data).toMatchObject({
+      hasActiveComp: true,
+      projectPath: null,
+      playheadSec: 1.5,
+      workAreaStartSec: null,
+      workAreaDurationSec: null,
+      selectedLayers: [{ index: 1, name: "Flaky Layer", layerType: "av" }],
+    });
+
+    const detailRes = JSON.parse(
+      dispatch(JSON.stringify({ method: AE_METHODS.GET_COMP_DETAIL, params: { compId: 1 } })),
+    ) as { ok: boolean; data: { layers: Array<Record<string, unknown>> } };
+    expect(detailRes.ok).toBe(true);
+    expect(detailRes.data.layers[0]?.parentIndex).toBeNull();
+  });
+
+  it("suppresses dialogs globally with balanced nesting, restores previous app.onError in finally, and captures AE warnings", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const suppressEvents: string[] = [];
+    const origOnError = () => undefined;
+    const comp = {
+      id: 1,
+      name: "Dialog Comp",
+      width: 1920,
+      height: 1080,
+      frameRate: 30,
+      duration: 5,
+      pixelAspect: 1,
+      time: 0,
+      numLayers: 1,
+      selectedLayers: [],
+      resolutionFactor: [1, 1],
+      layer: () => ({
+        index: 1,
+        name: "Layer 1",
+        property: () => {
+          const currentHandler = (appObj.onError as ((err: unknown) => void) | null) ?? null;
+          currentHandler?.("Font substitution warning");
+          throw new Error("Boom during handler");
+        },
+      }),
+    };
+
+    const { vmCtx, appObj } = createHardeningVm({
+      comp,
+      appOverrides: {
+        onError: origOnError,
+        beginSuppressDialogs: () => suppressEvents.push("begin"),
+        endSuppressDialogs: (alert: boolean) => suppressEvents.push(`end:${String(alert)}`),
+      },
+    });
+    vm.runInContext(bundle, vmCtx);
+    const dispatch = vmCtx.__pulseAeDispatch as (payload: string) => string;
+
+    const errRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.APPLY_EFFECT,
+          params: { layerIndex: 1, matchName: "ADBE Glo2" },
+        }),
+      ),
+    ) as { ok: boolean; error: { code: string; message: string }; warnings?: string[] };
+    expect(errRes.ok).toBe(false);
+    expect(errRes.error.message).toBe("Boom during handler");
+    expect(errRes.warnings).toEqual(["Font substitution warning"]);
+    expect(suppressEvents).toEqual(["begin", "end:false"]);
+    expect(appObj.onError).toBe(origOnError);
+  });
+
+  it("restores unset app.onError to null (never undefined) and caps captured warnings at 50", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    let currentOnError: ((err: unknown) => void) | null | undefined = undefined;
+    const assignedValues: Array<string> = [];
+    const comp = {
+      id: 1,
+      name: "Strict onError Comp",
+      width: 1920,
+      height: 1080,
+      frameRate: 30,
+      duration: 5,
+      pixelAspect: 1,
+      time: 0,
+      numLayers: 1,
+      selectedLayers: [],
+      resolutionFactor: [1, 1],
+      layer: () => ({
+        index: 1,
+        name: "Layer 1",
+        enabled: true,
+        inPoint: 0,
+        outPoint: 5,
+        startTime: 0,
+        parent: null,
+        numProperties: 0,
+        property: () => {
+          for (let i = 0; i < 60; i += 1) {
+            currentOnError?.(`Warning ${i}`);
+          }
+          return null;
+        },
+      }),
+    };
+
+    const { vmCtx, appObj } = createHardeningVm({ comp });
+    Object.defineProperty(appObj, "onError", {
+      configurable: true,
+      enumerable: true,
+      get: () => currentOnError,
+      set: (val: unknown) => {
+        if (val !== null && typeof val !== "function") {
+          throw new Error("app.onError rejects non-function/non-null assignment");
+        }
+        assignedValues.push(val === null ? "null" : "function");
+        currentOnError = val as ((err: unknown) => void) | null;
+      },
+    });
+    vm.runInContext(bundle, vmCtx);
+    const dispatch = vmCtx.__pulseAeDispatch as (payload: string) => string;
+
+    const res = JSON.parse(
+      dispatch(JSON.stringify({ method: AE_METHODS.GET_COMP_DETAIL, params: { compId: 1 } })),
+    ) as { ok: boolean; warnings?: string[] };
+    expect(res.ok).toBe(true);
+    expect(res.warnings).toHaveLength(50);
+    expect(res.warnings?.[0]).toBe("Warning 0");
+    expect(res.warnings?.[49]).toBe("Warning 49");
+    expect(currentOnError).toBeNull();
+    expect(assignedValues).toEqual(["function", "null"]);
+  });
+
+  it("contains zero chained ternaries in modified host TS files and compiled pulse-ae-host.jsx", async () => {
+    const filesToCheck = [
+      path.join(pluginRoot, "host", "src", "entry.ts"),
+      path.join(pluginRoot, "host", "src", "introspect.ts"),
+      path.join(pluginRoot, "host", "src", "mutate.ts"),
+      path.join(pluginRoot, "host", "src", "pro-motion.ts"),
+      path.join(pluginRoot, "host", "src", "vision.ts"),
+      hostBundlePath,
+    ];
+    for (const filePath of filesToCheck) {
+      const stripped = stripCommentsAndStrings(await fs.readFile(filePath, "utf8"));
+      expect(stripped, `${path.basename(filePath)} must not contain chained ternaries`).not.toMatch(
+        /\?(?!:)[^;{},]*:[^;{},]*\?(?!:)[^;{},]*:/,
+      );
+    }
+  });
+});
+
+describe("Task 1.5: AE Typography, TextAnimator, Expression, Keyframe & Matte Fixes", () => {
+  beforeAll(() => {
+    execFileSync(process.execPath, [hostBuildScript], { cwd: pluginRoot, stdio: "pipe" });
+  });
+
+  const PropertyType = { PROPERTY: 6212, INDEXED_GROUP: 6213, NAMED_GROUP: 6214 };
+  const PropertyValueType = {
+    NO_VALUE: 6412,
+    ThreeD_SPATIAL: 6413,
+    ThreeD: 6414,
+    TwoD_SPATIAL: 6415,
+    TwoD: 6416,
+    OneD: 6417,
+    COLOR: 6418,
+    CUSTOM_VALUE: 6419,
+    MARKER: 6420,
+    LAYER_INDEX: 6421,
+    MASK_INDEX: 6422,
+    SHAPE: 6423,
+    TEXT_DOCUMENT: 6424,
+  };
+  const TrackMatteType = {
+    NO_TRACK_MATTE: 5012,
+    ALPHA: 5013,
+    ALPHA_INVERTED: 5014,
+    LUMA: 5015,
+    LUMA_INVERTED: 5016,
+  };
+  const ParagraphJustification = {
+    LEFT_JUSTIFY: 7413,
+    RIGHT_JUSTIFY: 7414,
+    CENTER_JUSTIFY: 7415,
+    FULL_JUSTIFY_LASTLINE_LEFT: 7416,
+    FULL_JUSTIFY_LASTLINE_RIGHT: 7417,
+    FULL_JUSTIFY_LASTLINE_CENTER: 7418,
+    FULL_JUSTIFY_LASTLINE_FULL: 7419,
+  };
+
+  function makeVm(options: {
+    comp: Record<string, unknown>;
+    effects?: Array<Record<string, unknown>>;
+    easeLog?: Array<{ speed: number; influence: number }>;
+    trackMatteTypeEnum?: Record<string, number>;
+  }) {
+    function CompItem() {}
+    function AVLayer() {}
+    function TextLayer() {}
+    function ShapeLayer() {}
+    function CameraLayer() {}
+    function LightLayer() {}
+    function Shape(this: Record<string, unknown>) {
+      this.vertices = [];
+      this.inTangents = [];
+      this.outTangents = [];
+      this.closed = true;
+    }
+
+    Object.setPrototypeOf(options.comp, CompItem.prototype);
+
+    const vmCtx = vm.createContext({
+      $: { global: {} },
+      app: {
+        version: "26.3.0",
+        effects: options.effects ?? [],
+        beginUndoGroup: () => undefined,
+        endUndoGroup: () => undefined,
+        executeCommand: () => undefined,
+        project: {
+          file: { name: "Task15.aep", fsName: "D:\\Projects\\Task15.aep" },
+          numItems: 1,
+          activeItem: options.comp,
+          item: (idx: number) => (idx === 1 ? options.comp : null),
+          itemByID: (id: number) => (id === (options.comp.id as number) ? options.comp : null),
+        },
+      },
+      CompItem,
+      AVLayer,
+      TextLayer,
+      ShapeLayer,
+      CameraLayer,
+      LightLayer,
+      Shape,
+      PropertyType,
+      PropertyValueType,
+      TrackMatteType: options.trackMatteTypeEnum ?? TrackMatteType,
+      ParagraphJustification,
+      MaskMode: {
+        NONE: 0,
+        ADD: 1,
+        SUBTRACT: 2,
+        INTERSECT: 3,
+        LIGHTEN: 4,
+        DARKEN: 5,
+        DIFFERENCE: 6,
+      },
+      File: function File(this: { fsName: string }, p: string) {
+        this.fsName = p;
+      },
+      KeyframeEase: function KeyframeEase(
+        this: { speed: number; influence: number },
+        speed: number,
+        influence: number,
+      ) {
+        this.speed = speed;
+        this.influence = influence;
+        options.easeLog?.push({ speed, influence });
+      },
+    });
+
+    return { vmCtx, TextLayer, ShapeLayer, AVLayer };
+  }
+
+  function makeTrackedProp(
+    name: string,
+    matchName: string,
+    initialValue: unknown,
+    valueType: number = PropertyValueType.OneD,
+  ) {
+    const writes: unknown[] = [];
+    const keyframes: Array<{ time: number; value: unknown }> = [];
+    const eases: Array<{
+      keyIndex: number;
+      inEase: Array<{ speed: number; influence: number }>;
+      outEase: Array<{ speed: number; influence: number }>;
+    }> = [];
+    const prop: Record<string, unknown> = {
+      name,
+      matchName,
+      propertyIndex: 1,
+      propertyType: PropertyType.PROPERTY,
+      propertyValueType: valueType,
+      value: initialValue,
+      get numKeys() {
+        return keyframes.length;
+      },
+      expression: "",
+      expressionEnabled: false,
+      expressionError: "",
+      setValue: (val: unknown) => {
+        prop.value = val;
+        writes.push(val);
+      },
+      setValueAtTime: (time: number, val: unknown) => {
+        const existingIdx = keyframes.findIndex((k) => k.time === time);
+        if (existingIdx >= 0) {
+          keyframes[existingIdx] = { time, value: val };
+        } else {
+          keyframes.push({ time, value: val });
+        }
+        prop.value = val;
+      },
+      nearestKeyIndex: (time: number) => {
+        let bestIdx = 1;
+        let bestDist = Infinity;
+        for (let i = 0; i < keyframes.length; i += 1) {
+          const dist = Math.abs(keyframes[i]!.time - time);
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestIdx = i + 1;
+          }
+        }
+        return bestIdx;
+      },
+      setTemporalEaseAtKey: (
+        keyIndex: number,
+        inEase: Array<{ speed: number; influence: number }>,
+        outEase: Array<{ speed: number; influence: number }>,
+      ) => {
+        eases.push({ keyIndex, inEase, outEase });
+      },
+    };
+    return { prop, writes, keyframes, eases };
+  }
+
+  function makeGroupNode(
+    name: string,
+    matchName: string,
+    children: Array<Record<string, unknown>> = [],
+    onAdd?: (mn: string) => Record<string, unknown>,
+  ) {
+    const group: Record<string, unknown> = {
+      name,
+      matchName,
+      propertyIndex: 1,
+      propertyType: PropertyType.NAMED_GROUP,
+      children,
+      get numProperties() {
+        return children.length;
+      },
+      property: (key: string | number) => {
+        if (typeof key === "number") {
+          return children[key - 1] ?? null;
+        }
+        return children.find((c) => c.name === key || c.matchName === key) ?? null;
+      },
+      addProperty: (mn: string) => {
+        if (!onAdd) {
+          throw new Error(`Unexpected addProperty: ${mn}`);
+        }
+        const child = onAdd(mn);
+        children.push(child);
+        child.propertyIndex = children.length;
+        child.remove = () => {
+          const idx = children.indexOf(child);
+          if (idx >= 0) {
+            children.splice(idx, 1);
+          }
+        };
+        return child;
+      },
+    };
+    children.forEach((c, idx) => {
+      c.propertyIndex = idx + 1;
+    });
+    return group;
+  }
+
+  it("ae.text_animate uses Ramp Up + Percent Offset (-100 -> +100) in percentage mode, Index properties only in index mode, selector hierarchy rules, and rolls back on failure", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const easeLog: Array<{ speed: number; influence: number }> = [];
+
+    const createTextLayerHarness = (options?: {
+      text?: string;
+      failOnProp?: string;
+      directSelectorProps?: boolean;
+    }) => {
+      const tracked: Record<string, ReturnType<typeof makeTrackedProp>> = {};
+      const animatorsChildren: Array<Record<string, unknown>> = [];
+      let removedAnimators = 0;
+
+      const animators = makeGroupNode("Animators", "ADBE Text Animators", animatorsChildren, () => {
+        const animProps = makeGroupNode("Properties", "ADBE Text Animator Properties", [], (mn) => {
+          if (options?.failOnProp === mn) {
+            throw new Error(`boom adding ${mn}`);
+          }
+          const t = makeTrackedProp(mn, mn, 0);
+          tracked[`animProp:${mn}`] = t;
+          return t.prop;
+        });
+        const selectors = makeGroupNode("Selectors", "ADBE Text Selectors", [], (selMn) => {
+          if (selMn === "ADBE Text Selector") {
+            const pStart = makeTrackedProp("Start", "ADBE Text Percent Start", 10);
+            const pEnd = makeTrackedProp("End", "ADBE Text Percent End", 50);
+            const pOffset = makeTrackedProp("Offset", "ADBE Text Percent Offset", 0);
+            const iStart = makeTrackedProp("Start", "ADBE Text Index Start", 1);
+            const iEnd = makeTrackedProp("End", "ADBE Text Index End", 2);
+            const iOffset = makeTrackedProp("Offset", "ADBE Text Index Offset", 0);
+            const units = makeTrackedProp("Units", "ADBE Text Range Units", 1);
+            const basedOn = makeTrackedProp("Based On", "ADBE Text Range Type2", 1);
+            const shape = makeTrackedProp("Shape", "ADBE Text Range Shape", 1);
+            const mode = makeTrackedProp("Mode", "ADBE Text Selector Mode", 1);
+            const easeLow = makeTrackedProp("Ease Low", "ADBE Text Levels Min Ease", 0);
+            tracked["range:percentStart"] = pStart;
+            tracked["range:percentEnd"] = pEnd;
+            tracked["range:percentOffset"] = pOffset;
+            tracked["range:indexStart"] = iStart;
+            tracked["range:indexEnd"] = iEnd;
+            tracked["range:indexOffset"] = iOffset;
+            tracked["range:units"] = units;
+            tracked["range:basedOn"] = basedOn;
+            tracked["range:shape"] = shape;
+            tracked["range:mode"] = mode;
+            tracked["range:easeLow"] = easeLow;
+            const adv = makeGroupNode("Advanced", "ADBE Text Range Advanced", [
+              units.prop,
+              basedOn.prop,
+              shape.prop,
+              mode.prop,
+              easeLow.prop,
+            ]);
+            return makeGroupNode("Range Selector 1", selMn, [
+              pStart.prop,
+              pEnd.prop,
+              pOffset.prop,
+              iStart.prop,
+              iEnd.prop,
+              iOffset.prop,
+              adv,
+            ]);
+          }
+          const directBasedOn = makeTrackedProp("Based On", "ADBE Text Range Type2", 1);
+          const directMode = makeTrackedProp("Mode", "ADBE Text Selector Mode", 1);
+          const advBasedOn = makeTrackedProp("Based On", "ADBE Text Range Type2", 1);
+          const advMode = makeTrackedProp("Mode", "ADBE Text Selector Mode", 1);
+          const keyPrefix = selMn === "ADBE Text Wiggly Selector" ? "wiggly" : "expr";
+          tracked[`${keyPrefix}:directBasedOn`] = directBasedOn;
+          tracked[`${keyPrefix}:directMode`] = directMode;
+          tracked[`${keyPrefix}:advBasedOn`] = advBasedOn;
+          tracked[`${keyPrefix}:advMode`] = advMode;
+          const adv = makeGroupNode("Advanced", "ADBE Text Range Advanced", [
+            advBasedOn.prop,
+            advMode.prop,
+          ]);
+          const children: Array<Record<string, unknown>> = [adv];
+          if (options?.directSelectorProps !== false) {
+            children.unshift(directBasedOn.prop, directMode.prop);
+          }
+          if (selMn === "ADBE Text Expressible Selector") {
+            const amt = makeTrackedProp(
+              "Amount",
+              "ADBE Text Expressible Amount",
+              [100, 100, 100],
+              PropertyValueType.ThreeD,
+            );
+            tracked["expr:amount"] = amt;
+            children.push(amt.prop);
+          }
+          return makeGroupNode(selMn, selMn, children);
+        });
+        const anim = makeGroupNode("Animator 1", "ADBE Text Animator", [animProps, selectors]);
+        return anim;
+      });
+
+      const origAdd = animators.addProperty as (mn: string) => Record<string, unknown>;
+      animators.addProperty = (mn: string) => {
+        const anim = origAdd(mn);
+        const origRemove = anim.remove as () => void;
+        anim.remove = () => {
+          removedAnimators += 1;
+          origRemove();
+        };
+        return anim;
+      };
+
+      const docProp = makeTrackedProp(
+        "Source Text",
+        "ADBE Text Document",
+        { text: options?.text ?? "Hello world test" },
+        PropertyValueType.TEXT_DOCUMENT,
+      );
+      const textGroup = makeGroupNode("Text", "ADBE Text Properties", [docProp.prop, animators]);
+      const layer: Record<string, unknown> = {
+        index: 1,
+        name: "Title",
+        enabled: true,
+        inPoint: 0,
+        outPoint: 5,
+        startTime: 0,
+        parent: null,
+        numProperties: 1,
+        property: (id: string | number) => (id === "ADBE Text Properties" ? textGroup : null),
+      };
+      const comp = {
+        id: 1,
+        name: "TextComp",
+        width: 1920,
+        height: 1080,
+        frameRate: 30,
+        duration: 5,
+        pixelAspect: 1,
+        time: 0,
+        numLayers: 1,
+        selectedLayers: [],
+        resolutionFactor: [1, 1],
+        layer: () => layer,
+      };
+      const { vmCtx, TextLayer } = makeVm({ comp, easeLog });
+      Object.setPrototypeOf(layer, TextLayer.prototype);
+      vm.runInContext(bundle, vmCtx);
+      const dispatch = vmCtx.__pulseAeDispatch as (p: string) => string;
+      return { dispatch, tracked, animators, getRemovedCount: () => removedAnimators };
+    };
+
+    // 1. Percentage mode (default)
+    const pct = createTextLayerHarness({ text: "Hello world test" });
+    const pctRes = JSON.parse(
+      pct.dispatch(
+        JSON.stringify({
+          method: AE_METHODS.TEXT_ANIMATE,
+          params: {
+            layerIndex: 1,
+            preset: "fade_up",
+            basedOn: "words",
+            mode: "subtract",
+            startTime: 0.2,
+            duration: 0.6,
+          },
+        }),
+      ),
+    ) as { ok: boolean };
+    expect(pctRes.ok).toBe(true);
+    expect(pct.tracked["range:units"]!.prop.value).toBe(1);
+    expect(pct.tracked["range:percentStart"]!.prop.value).toBe(0);
+    expect(pct.tracked["range:percentStart"]!.keyframes).toEqual([]);
+    expect(pct.tracked["range:percentEnd"]!.prop.value).toBe(100);
+    expect(pct.tracked["range:shape"]!.prop.value).toBe(2);
+    expect(pct.tracked["range:basedOn"]!.prop.value).toBe(3);
+    expect(pct.tracked["range:mode"]!.prop.value).toBe(2);
+    expect(pct.tracked["range:percentOffset"]!.keyframes).toEqual([
+      { time: 0.2, value: -100 },
+      { time: 0.8, value: 100 },
+    ]);
+    expect(pct.tracked["range:percentOffset"]!.eases).toHaveLength(2);
+    expect(pct.tracked["range:indexStart"]!.writes).toEqual([]);
+    expect(pct.tracked["range:indexEnd"]!.writes).toEqual([]);
+    expect(pct.tracked["range:indexOffset"]!.keyframes).toEqual([]);
+
+    // 2. Index mode (units: "index")
+    const idx = createTextLayerHarness({ text: "Hello world test" });
+    const idxRes = JSON.parse(
+      idx.dispatch(
+        JSON.stringify({
+          method: AE_METHODS.TEXT_ANIMATE,
+          params: {
+            layerIndex: 1,
+            preset: "fade_up",
+            basedOn: "words",
+            units: "index",
+            startTime: 0,
+            duration: 0.5,
+          },
+        }),
+      ),
+    ) as { ok: boolean };
+    expect(idxRes.ok).toBe(true);
+    expect(idx.tracked["range:units"]!.prop.value).toBe(2);
+    expect(idx.tracked["range:shape"]!.prop.value).toBe(2);
+    expect(idx.tracked["range:indexStart"]!.prop.value).toBe(0);
+    expect(idx.tracked["range:indexEnd"]!.prop.value).toBe(3);
+    expect(idx.tracked["range:indexOffset"]!.keyframes).toEqual([
+      { time: 0, value: -3 },
+      { time: 0.5, value: 3 },
+    ]);
+    expect(idx.tracked["range:percentStart"]!.writes).toEqual([]);
+    expect(idx.tracked["range:percentEnd"]!.writes).toEqual([]);
+    expect(idx.tracked["range:percentOffset"]!.keyframes).toEqual([]);
+
+    // 2b. Index mode fallback when text is empty
+    const idxEmpty = createTextLayerHarness({ text: "" });
+    const idxEmptyRes = JSON.parse(
+      idxEmpty.dispatch(
+        JSON.stringify({
+          method: AE_METHODS.TEXT_ANIMATE,
+          params: { layerIndex: 1, units: "index", startTime: 0, duration: 0.5 },
+        }),
+      ),
+    ) as { ok: boolean };
+    expect(idxEmptyRes.ok).toBe(true);
+    expect(idxEmpty.tracked["range:indexEnd"]!.prop.value).toBe(100);
+    expect(idxEmpty.tracked["range:indexOffset"]!.keyframes).toEqual([
+      { time: 0, value: -100 },
+      { time: 0.5, value: 100 },
+    ]);
+
+    // 3. Wiggly selector writes Based On and Mode directly on selector group
+    const wig = createTextLayerHarness();
+    const wigRes = JSON.parse(
+      wig.dispatch(
+        JSON.stringify({
+          method: AE_METHODS.TEXT_ANIMATE,
+          params: {
+            layerIndex: 1,
+            selectorMode: "wiggly",
+            basedOn: "characters",
+            mode: "intersect",
+          },
+        }),
+      ),
+    ) as { ok: boolean };
+    expect(wigRes.ok).toBe(true);
+    expect(wig.tracked["wiggly:directBasedOn"]!.writes).toEqual([1]);
+    expect(wig.tracked["wiggly:directMode"]!.writes).toEqual([3]);
+    expect(wig.tracked["wiggly:advBasedOn"]!.writes).toEqual([]);
+    expect(wig.tracked["wiggly:advMode"]!.writes).toEqual([]);
+
+    // 3b. Expression selector writes Based On and Mode directly on selector group
+    const expr = createTextLayerHarness();
+    const exprRes = JSON.parse(
+      expr.dispatch(
+        JSON.stringify({
+          method: AE_METHODS.TEXT_ANIMATE,
+          params: {
+            layerIndex: 1,
+            selectorMode: "expression",
+            basedOn: "lines",
+            mode: 5,
+          },
+        }),
+      ),
+    ) as { ok: boolean };
+    expect(exprRes.ok).toBe(true);
+    expect(expr.tracked["expr:directBasedOn"]!.writes).toEqual([4]);
+    expect(expr.tracked["expr:directMode"]!.writes).toEqual([5]);
+    expect(expr.tracked["expr:advBasedOn"]!.writes).toEqual([]);
+    expect(expr.tracked["expr:advMode"]!.writes).toEqual([]);
+
+    // 3c. Fallback to Advanced when direct selector lookup returns null
+    const wigFallback = createTextLayerHarness({ directSelectorProps: false });
+    const wigFallbackRes = JSON.parse(
+      wigFallback.dispatch(
+        JSON.stringify({
+          method: AE_METHODS.TEXT_ANIMATE,
+          params: { layerIndex: 1, selectorMode: "wiggly", basedOn: "words", mode: "add" },
+        }),
+      ),
+    ) as { ok: boolean };
+    expect(wigFallbackRes.ok).toBe(true);
+    expect(wigFallback.tracked["wiggly:advBasedOn"]!.writes).toEqual([3]);
+    expect(wigFallback.tracked["wiggly:advMode"]!.writes).toEqual([1]);
+
+    // 4. Rollback removes orphaned animator when sub-step throws
+    const rb = createTextLayerHarness({ failOnProp: "ADBE Text Position 3D" });
+    const rbRes = JSON.parse(
+      rb.dispatch(
+        JSON.stringify({
+          method: AE_METHODS.TEXT_ANIMATE,
+          params: { layerIndex: 1, preset: "fade_up" },
+        }),
+      ),
+    ) as { ok: boolean };
+    expect(rbRes.ok).toBe(false);
+    expect(rb.getRemovedCount()).toBe(1);
+    expect(rb.animators.numProperties).toBe(0);
+
+    // Every KeyframeEase constructed during text_animate has clamped influence
+    expect(easeLog.length).toBeGreaterThan(0);
+    for (const e of easeLog) {
+      expect(e.influence).toBeGreaterThanOrEqual(0.1);
+      expect(e.influence).toBeLessThanOrEqual(100);
+    }
+  });
+
+  it("ae.set_property evaluates prop.value before reading expressionError, clamps KeyframeEase influences (including via batch_execute), uses keyInTemporalEase arity, and emits self-healing propertyPath hints", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const easeLog: Array<{ speed: number; influence: number }> = [];
+
+    // Property whose expressionError only populates after .value getter runs
+    let evaluated = false;
+    const exprProp: Record<string, unknown> = {
+      name: "Opacity",
+      matchName: "ADBE Opacity",
+      propertyIndex: 1,
+      propertyType: PropertyType.PROPERTY,
+      propertyValueType: PropertyValueType.OneD,
+      numKeys: 0,
+      expressionEnabled: false,
+      expression: "",
+      get value() {
+        if (this.expressionEnabled && this.expression) {
+          evaluated = true;
+        }
+        return 100;
+      },
+      get expressionError() {
+        return evaluated ? "ReferenceError: boom is not defined" : "";
+      },
+      setValue: () => undefined,
+      setValueAtTime: () => undefined,
+      nearestKeyIndex: () => 1,
+    };
+
+    const recordedEases: Array<{
+      name: string;
+      inEase: Array<{ speed: number; influence: number }>;
+      outEase: Array<{ speed: number; influence: number }>;
+    }> = [];
+    const makeEaseProp = (name: string, valueType: number, keyEaseLen: number) => ({
+      name,
+      matchName: name,
+      propertyIndex: 1,
+      propertyType: PropertyType.PROPERTY,
+      propertyValueType: valueType,
+      numKeys: 0,
+      expression: "",
+      expressionEnabled: false,
+      expressionError: "",
+      value: 0,
+      setValue: () => undefined,
+      setValueAtTime: () => undefined,
+      nearestKeyIndex: () => 1,
+      keyInTemporalEase: (k: number) => {
+        if (k < 1) {
+          throw new Error("Invalid keyIndex");
+        }
+        return Array.from({ length: keyEaseLen }, () => ({ speed: 0, influence: 33.33 }));
+      },
+      keyOutTemporalEase: () =>
+        Array.from({ length: keyEaseLen }, () => ({ speed: 0, influence: 33.33 })),
+      setTemporalEaseAtKey: (
+        _k: number,
+        inEase: Array<{ speed: number; influence: number }>,
+        outEase: Array<{ speed: number; influence: number }>,
+      ) => {
+        recordedEases.push({ name, inEase, outEase });
+      },
+    });
+
+    const scale2DWith3Ease = makeEaseProp("Scale", PropertyValueType.TwoD, 3);
+    const pos3DSpatialWith1Ease = makeEaseProp("Position", PropertyValueType.ThreeD_SPATIAL, 1);
+
+    const manyChildren = Array.from({ length: 35 }, (_, i) => ({
+      name: `Child ${i + 1}`,
+      matchName: `ADBE Child ${i + 1}`,
+      propertyIndex: i + 1,
+      propertyType: PropertyType.PROPERTY,
+    }));
+    const transformGroup = makeGroupNode("Transform", "ADBE Transform Group", [
+      exprProp,
+      scale2DWith3Ease,
+      pos3DSpatialWith1Ease,
+      ...manyChildren,
+    ]);
+
+    const layer = {
+      index: 1,
+      name: "Box",
+      enabled: true,
+      inPoint: 0,
+      outPoint: 5,
+      startTime: 0,
+      parent: null,
+      numProperties: 1,
+      property: (id: string | number) => (id === "Transform" ? transformGroup : null),
+    };
+    const comp = {
+      id: 1,
+      name: "Main",
+      width: 1920,
+      height: 1080,
+      frameRate: 30,
+      duration: 5,
+      pixelAspect: 1,
+      time: 0,
+      numLayers: 1,
+      selectedLayers: [],
+      resolutionFactor: [1, 1],
+      layer: () => layer,
+    };
+    const { vmCtx, AVLayer } = makeVm({ comp, easeLog });
+    Object.setPrototypeOf(layer, AVLayer.prototype);
+    vm.runInContext(bundle, vmCtx);
+    const dispatch = vmCtx.__pulseAeDispatch as (p: string) => string;
+
+    // 1. Expression eval triggered before expressionError readback
+    const exprRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.SET_PROPERTY,
+          params: { layerIndex: 1, propertyPath: ["Transform", "Opacity"], expression: "boom" },
+        }),
+      ),
+    ) as { ok: boolean; data: { expressionError: string | null } };
+    expect(exprRes.ok).toBe(true);
+    expect(exprRes.data.expressionError).toBe("ReferenceError: boom is not defined");
+
+    // 2. Host-layer KeyframeEase clamping via batch_execute (bypasses Zod) + true arity
+    const batchRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.BATCH_EXECUTE,
+          params: {
+            steps: [
+              {
+                method: AE_METHODS.SET_PROPERTY,
+                params: {
+                  layerIndex: 1,
+                  propertyPath: ["Transform", "Scale"],
+                  keyframes: [
+                    {
+                      time: 0,
+                      value: [100, 100],
+                      easeIn: { speed: 0, influence: 0 },
+                      easeOut: { speed: 0, influence: 150 },
+                    },
+                  ],
+                },
+              },
+              {
+                method: AE_METHODS.SET_PROPERTY,
+                params: {
+                  layerIndex: 1,
+                  propertyPath: ["Transform", "Position"],
+                  keyframes: [
+                    {
+                      time: 0,
+                      value: [0, 0, 0],
+                      easeIn: { speed: 0, influence: -10 },
+                      easeOut: { speed: 0, influence: 200 },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        }),
+      ),
+    ) as { ok: boolean };
+    expect(batchRes.ok).toBe(true);
+    expect(recordedEases).toHaveLength(2);
+    expect(recordedEases[0]!.inEase).toHaveLength(3);
+    expect(recordedEases[0]!.outEase).toHaveLength(3);
+    expect(recordedEases[0]!.inEase[0]!.influence).toBe(0.1);
+    expect(recordedEases[0]!.outEase[0]!.influence).toBe(100);
+    expect(recordedEases[1]!.inEase).toHaveLength(1);
+    expect(recordedEases[1]!.outEase).toHaveLength(1);
+    expect(recordedEases[1]!.inEase[0]!.influence).toBe(0.1);
+    expect(recordedEases[1]!.outEase[0]!.influence).toBe(100);
+
+    // 3. Self-healing propertyPath error message capped at 30 children
+    const missingRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.SET_PROPERTY,
+          params: { layerIndex: 1, propertyPath: ["Transform", "Foo"] },
+        }),
+      ),
+    ) as { ok: boolean; error: { code: string; message: string } };
+    expect(missingRes.ok).toBe(false);
+    expect(missingRes.error.code).toBe("ERR_HOST_EXECUTION");
+    expect(missingRes.error.message).toContain("Foo");
+    expect(missingRes.error.message).toContain("Transform");
+    expect(missingRes.error.message).toContain("'Opacity' = ADBE Opacity");
+    expect(missingRes.error.message).toContain("'Child 27' = ADBE Child 27");
+    expect(missingRes.error.message).not.toContain("ADBE Child 28");
+  });
+
+  it("ae.style_text re-asserts justification once on readback mismatch and throws if mismatch persists", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+
+    const createStyleHarness = (flipCount: number) => {
+      let currentJust = ParagraphJustification.LEFT_JUSTIFY;
+      let writes = 0;
+      const srcProp: Record<string, unknown> = {
+        name: "Source Text",
+        matchName: "ADBE Text Document",
+        propertyIndex: 1,
+        propertyType: PropertyType.PROPERTY,
+        propertyValueType: PropertyValueType.TEXT_DOCUMENT,
+        get value() {
+          return { text: "Pulse", justification: currentJust };
+        },
+        setValue: (doc: { justification: number }) => {
+          writes += 1;
+          currentJust =
+            writes <= flipCount ? ParagraphJustification.LEFT_JUSTIFY : doc.justification;
+        },
+      };
+      const textGroup = makeGroupNode("Text", "ADBE Text Properties", [srcProp]);
+      const layer = {
+        index: 1,
+        name: "Title",
+        enabled: true,
+        inPoint: 0,
+        outPoint: 5,
+        startTime: 0,
+        parent: null,
+        numProperties: 1,
+        property: (id: string | number) => (id === "ADBE Text Properties" ? textGroup : null),
+      };
+      const comp = {
+        id: 1,
+        name: "Main",
+        width: 1920,
+        height: 1080,
+        frameRate: 30,
+        duration: 5,
+        pixelAspect: 1,
+        time: 0,
+        numLayers: 1,
+        selectedLayers: [],
+        resolutionFactor: [1, 1],
+        layer: () => layer,
+      };
+      const { vmCtx, TextLayer } = makeVm({ comp });
+      Object.setPrototypeOf(layer, TextLayer.prototype);
+      vm.runInContext(bundle, vmCtx);
+      return {
+        dispatch: vmCtx.__pulseAeDispatch as (p: string) => string,
+        getWrites: () => writes,
+        getJust: () => currentJust,
+      };
+    };
+
+    // Flips once on first setValue, persists on retry
+    const retryOk = createStyleHarness(1);
+    const okRes = JSON.parse(
+      retryOk.dispatch(
+        JSON.stringify({
+          method: AE_METHODS.STYLE_TEXT,
+          params: { layerIndex: 1, justification: "center" },
+        }),
+      ),
+    ) as { ok: boolean };
+    expect(okRes.ok).toBe(true);
+    expect(retryOk.getWrites()).toBe(2);
+    expect(retryOk.getJust()).toBe(ParagraphJustification.CENTER_JUSTIFY);
+
+    // Always flips -> throws ERR_HOST_EXECUTION
+    const retryFail = createStyleHarness(5);
+    const failRes = JSON.parse(
+      retryFail.dispatch(
+        JSON.stringify({
+          method: AE_METHODS.STYLE_TEXT,
+          params: { layerIndex: 1, justification: "center" },
+        }),
+      ),
+    ) as { ok: boolean; error: { code: string; message: string } };
+    expect(failRes.ok).toBe(false);
+    expect(failRes.error.code).toBe("ERR_HOST_EXECUTION");
+    expect(failRes.error.message).toMatch(/justification/i);
+    expect(retryFail.getWrites()).toBe(2);
+  });
+
+  it("ae.mask_and_matte explicitly resets trackMatteType to NO_TRACK_MATTE after removeTrackMatte()", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    let removeCalled = false;
+    const layer: Record<string, unknown> = {
+      index: 1,
+      name: "Target",
+      enabled: true,
+      inPoint: 0,
+      outPoint: 5,
+      startTime: 0,
+      parent: null,
+      trackMatteType: TrackMatteType.ALPHA,
+      numProperties: 0,
+      property: () => null,
+      removeTrackMatte: () => {
+        // Simulate AE clearing layer link while leaving trackMatteType stale
+        removeCalled = true;
+      },
+    };
+    const comp = {
+      id: 1,
+      name: "Main",
+      width: 1920,
+      height: 1080,
+      frameRate: 30,
+      duration: 5,
+      pixelAspect: 1,
+      time: 0,
+      numLayers: 1,
+      selectedLayers: [],
+      resolutionFactor: [1, 1],
+      layer: () => layer,
+    };
+    const { vmCtx, AVLayer } = makeVm({ comp });
+    Object.setPrototypeOf(layer, AVLayer.prototype);
+    vm.runInContext(bundle, vmCtx);
+    const dispatch = vmCtx.__pulseAeDispatch as (p: string) => string;
+
+    const res = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.MASK_AND_MATTE,
+          params: { layerIndex: 1, trackMatte: { type: "none" } },
+        }),
+      ),
+    ) as { ok: boolean; data: { trackMatteType: string; matteLayerIndex: null } };
+    expect(res.ok).toBe(true);
+    expect(removeCalled).toBe(true);
+    expect(layer.trackMatteType).toBe(TrackMatteType.NO_TRACK_MATTE);
+    expect(res.data.trackMatteType).toBe("none");
+    expect(res.data.matteLayerIndex).toBeNull();
+  });
+
+  it("ae.apply_effect defaults Repeat Edge Pixels to 0 for Gaussian Blur on text and shape layers unless overridden, leaving solid/av layers untouched", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+
+    const createBlurHarness = (
+      layerKind: "text" | "shape" | "av",
+      useDisplayNameOnlyProp = false,
+    ) => {
+      const repeatProp = makeTrackedProp(
+        "Repeat Edge Pixels",
+        useDisplayNameOnlyProp ? "ADBE Other-0003" : "ADBE Gaussian Blur 2-0003",
+        1,
+      );
+      const blurProp = makeTrackedProp("Blurriness", "ADBE Gaussian Blur 2-0001", 0);
+      const effGroup = makeGroupNode("Gaussian Blur", "ADBE Gaussian Blur 2", [
+        blurProp.prop,
+        repeatProp.prop,
+      ]);
+      const effectsParade = makeGroupNode("Effects", "ADBE Effect Parade", [], () => effGroup);
+      const layer: Record<string, unknown> = {
+        index: 1,
+        name: "Layer",
+        enabled: true,
+        inPoint: 0,
+        outPoint: 5,
+        startTime: 0,
+        parent: null,
+        numProperties: 1,
+        property: (id: string | number) => (id === "ADBE Effect Parade" ? effectsParade : null),
+      };
+      const comp = {
+        id: 1,
+        name: "Main",
+        width: 1920,
+        height: 1080,
+        frameRate: 30,
+        duration: 5,
+        pixelAspect: 1,
+        time: 0,
+        numLayers: 1,
+        selectedLayers: [],
+        resolutionFactor: [1, 1],
+        layer: () => layer,
+      };
+      const { vmCtx, TextLayer, ShapeLayer, AVLayer } = makeVm({
+        comp,
+        effects: [
+          {
+            displayName: "Gaussian Blur",
+            matchName: "ADBE Gaussian Blur 2",
+            category: "Blur & Sharpen",
+            version: "2.0",
+          },
+        ],
+      });
+      if (layerKind === "text") {
+        Object.setPrototypeOf(layer, TextLayer.prototype);
+      } else if (layerKind === "shape") {
+        Object.setPrototypeOf(layer, ShapeLayer.prototype);
+      } else {
+        Object.setPrototypeOf(layer, AVLayer.prototype);
+      }
+      vm.runInContext(bundle, vmCtx);
+      return { dispatch: vmCtx.__pulseAeDispatch as (p: string) => string, repeatProp };
+    };
+
+    // Text layer default -> 0
+    const textDefault = createBlurHarness("text");
+    const r1 = JSON.parse(
+      textDefault.dispatch(
+        JSON.stringify({
+          method: AE_METHODS.APPLY_EFFECT,
+          params: { layerIndex: 1, action: "add", matchName: "ADBE Gaussian Blur 2" },
+        }),
+      ),
+    ) as { ok: boolean };
+    expect(r1.ok).toBe(true);
+    expect(textDefault.repeatProp.prop.value).toBe(0);
+
+    // Shape layer by displayName with fallback "Repeat Edge Pixels" lookup -> 0
+    const shapeDefault = createBlurHarness("shape", true);
+    const r2 = JSON.parse(
+      shapeDefault.dispatch(
+        JSON.stringify({
+          method: AE_METHODS.APPLY_EFFECT,
+          params: { layerIndex: 1, action: "add", displayName: "Gaussian Blur" },
+        }),
+      ),
+    ) as { ok: boolean };
+    expect(r2.ok).toBe(true);
+    expect(shapeDefault.repeatProp.prop.value).toBe(0);
+
+    // Text layer explicit override by display name -> stays 1
+    const textOverrideName = createBlurHarness("text");
+    const r3 = JSON.parse(
+      textOverrideName.dispatch(
+        JSON.stringify({
+          method: AE_METHODS.APPLY_EFFECT,
+          params: {
+            layerIndex: 1,
+            action: "add",
+            matchName: "ADBE Gaussian Blur 2",
+            params: { "Repeat Edge Pixels": 1 },
+          },
+        }),
+      ),
+    ) as { ok: boolean };
+    expect(r3.ok).toBe(true);
+    expect(textOverrideName.repeatProp.prop.value).toBe(1);
+
+    // Text layer explicit override by matchName -> stays 1
+    const textOverrideMatch = createBlurHarness("text");
+    const r4 = JSON.parse(
+      textOverrideMatch.dispatch(
+        JSON.stringify({
+          method: AE_METHODS.APPLY_EFFECT,
+          params: {
+            layerIndex: 1,
+            action: "add",
+            matchName: "ADBE Gaussian Blur 2",
+            params: { "ADBE Gaussian Blur 2-0003": 1 },
+          },
+        }),
+      ),
+    ) as { ok: boolean };
+    expect(r4.ok).toBe(true);
+    expect(textOverrideMatch.repeatProp.prop.value).toBe(1);
+
+    // AV layer default -> stays 1 (untouched)
+    const avDefault = createBlurHarness("av");
+    const r5 = JSON.parse(
+      avDefault.dispatch(
+        JSON.stringify({
+          method: AE_METHODS.APPLY_EFFECT,
+          params: { layerIndex: 1, action: "add", matchName: "ADBE Gaussian Blur 2" },
+        }),
+      ),
+    ) as { ok: boolean };
+    expect(r5.ok).toBe(true);
+    expect(avDefault.repeatProp.prop.value).toBe(1);
+  });
+
+  it("preflight_render detects missing active footage (incl. 1-level nested comp, ignoring disabled layers) and non-DONE RQ output path collisions (ignoring DONE)", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    function CompItem() {}
+
+    const nestedComp = Object.assign(Object.create(CompItem.prototype), {
+      id: 202,
+      name: "Nested Precomp",
+      width: 1920,
+      height: 1080,
+      frameRate: 30,
+      duration: 5,
+      numLayers: 2,
+      layer: (idx: number) => {
+        if (idx === 1) {
+          return {
+            index: 1,
+            name: "Nested Missing Clip",
+            enabled: true,
+            source: {
+              name: "gone.mov",
+              footageMissing: true,
+              mainSource: { file: { name: "gone.mov", fsName: "D:\\Media\\gone.mov" } },
+            },
+          };
+        }
+        return {
+          index: 2,
+          name: "Nested Disabled Missing",
+          enabled: false,
+          source: {
+            name: "ignored.mov",
+            footageMissing: true,
+            file: { name: "ignored.mov", fsName: "D:\\Media\\ignored.mov" },
+          },
+        };
+      },
+    });
+
+    const mainComp = Object.assign(Object.create(CompItem.prototype), {
+      id: 201,
+      name: "Main Preflight",
+      width: 1920,
+      height: 1080,
+      frameRate: 30,
+      duration: 5,
+      numLayers: 3,
+      layer: (idx: number) => {
+        if (idx === 1) {
+          return {
+            index: 1,
+            name: "Active Missing Logo",
+            enabled: true,
+            source: {
+              name: "logo.png",
+              footageMissing: true,
+              file: { name: "logo.png", fsName: "D:\\Assets\\logo.png" },
+            },
+          };
+        }
+        if (idx === 2) {
+          return {
+            index: 2,
+            name: "Disabled Missing B-Roll",
+            enabled: false,
+            source: {
+              name: "disabled.mp4",
+              footageMissing: true,
+              file: { name: "disabled.mp4", fsName: "D:\\Assets\\disabled.mp4" },
+            },
+          };
+        }
+        return {
+          index: 3,
+          name: "Precomp Layer",
+          enabled: true,
+          source: nestedComp,
+        };
+      },
+    });
+
+    const rqItems = [
+      {
+        status: 3019, // DONE
+        numOutputModules: 1,
+        outputModule: () => ({ file: { fsName: "D:\\Renders\\Hero.mov" } }),
+      },
+      {
+        status: 3015, // QUEUED
+        numOutputModules: 1,
+        outputModule: () => ({ file: { fsName: "d:/renders/hero.mov" } }),
+      },
+      {
+        status: 3014, // UNQUEUED
+        numOutputModules: 1,
+        outputModule: () => ({ file: { fsName: "D:\\Renders\\Other.mov" } }),
+      },
+    ];
+
+    const vmCtx = vm.createContext({
+      $: { global: {} },
+      RQItemStatus: {
+        WILL_CONTINUE: 3012,
+        NEEDS_OUTPUT: 3013,
+        UNQUEUED: 3014,
+        QUEUED: 3015,
+        RENDERING: 3016,
+        USER_STOPPED: 3017,
+        ERR_STOPPED: 3018,
+        DONE: 3019,
+      },
+      app: {
+        version: "25.1.0",
+        effects: [],
+        project: {
+          file: { name: "Demo.aep", fsName: "D:\\Projects\\Demo.aep" },
+          numItems: 2,
+          activeItem: mainComp,
+          item: (idx: number) => (idx === 1 ? mainComp : nestedComp),
+          renderQueue: {
+            numItems: rqItems.length,
+            item: (idx: number) => rqItems[idx - 1] ?? null,
+            items: {
+              add: () => {
+                throw new Error("preflight must not add RQ items");
+              },
+            },
+          },
+        },
+      },
+      CompItem,
+      TextLayer: function TextLayer() {},
+      ShapeLayer: function ShapeLayer() {},
+      AVLayer: function AVLayer() {},
+      CameraLayer: function CameraLayer() {},
+      LightLayer: function LightLayer() {},
+      PropertyType: { PROPERTY: 6212, INDEXED_GROUP: 6213, NAMED_GROUP: 6214 },
+      PropertyValueType: { NO_VALUE: 6412 },
+    });
+    vm.runInContext(bundle, vmCtx);
+    const dispatch = vmCtx.__pulseAeDispatch as (payload: string) => string;
+
+    const res = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.RENDER_OVERLAY,
+          params: {
+            mode: "preflight_render",
+            outputPath: "D:\\Renders\\Hero.mov",
+          },
+        }),
+      ),
+    ) as {
+      ok: boolean;
+      data: {
+        compName: string;
+        missingFootage: Array<{ layerName: string; itemName: string; path: string }>;
+        rqCollisions: Array<{
+          rqIndex: number;
+          status: number;
+          outputModuleIndex: number;
+          outputPath: string;
+        }>;
+      };
+    };
+
+    expect(res.ok).toBe(true);
+    expect(res.data).toEqual({
+      compName: "Main Preflight",
+      missingFootage: [
+        {
+          layerName: "Active Missing Logo",
+          itemName: "logo.png",
+          path: "D:\\Assets\\logo.png",
+        },
+        {
+          layerName: "Nested Missing Clip",
+          itemName: "gone.mov",
+          path: "D:\\Media\\gone.mov",
+        },
+      ],
+      rqCollisions: [
+        {
+          rqIndex: 2,
+          status: 3015,
+          outputModuleIndex: 1,
+          outputPath: "d:/renders/hero.mov",
+        },
+      ],
+    });
+  });
+});

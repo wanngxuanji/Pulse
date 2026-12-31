@@ -147,10 +147,10 @@ function findMatchingSequenceForItem(
       continue;
     }
     if (seq.projectItem) {
-      if (
-        seq.projectItem === item ||
-        (itemNodeId.length > 0 && String(seq.projectItem.nodeId || "") === itemNodeId)
-      ) {
+      var sameItemRef = seq.projectItem === item;
+      var sameItemNode =
+        itemNodeId.length > 0 && String(seq.projectItem.nodeId || "") === itemNodeId;
+      if (sameItemRef || sameItemNode) {
         return seq;
       }
     }
@@ -236,10 +236,13 @@ function pruneBackupBin(
     if (childName.slice(0, CHECKPOINT_PREFIX.length) !== CHECKPOINT_PREFIX) {
       continue;
     }
-    var isCurrent =
-      currentItem !== null &&
-      (child === currentItem ||
-        (currentNodeId.length > 0 && String(child.nodeId || "") === currentNodeId));
+    var isCurrent = false;
+    if (currentItem !== null) {
+      var sameCurrentRef = child === currentItem;
+      var sameCurrentNode =
+        currentNodeId.length > 0 && String(child.nodeId || "") === currentNodeId;
+      isCurrent = sameCurrentRef || sameCurrentNode;
+    }
     entries.push({
       item: child,
       stamp: extractCheckpointStamp(childName),

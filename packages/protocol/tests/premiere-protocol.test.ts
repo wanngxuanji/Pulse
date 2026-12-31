@@ -7,6 +7,8 @@ import {
   PremiereCaptureFrameResultSchema,
   PremiereCheckpointSequenceParamsSchema,
   PremiereCheckpointSequenceResultSchema,
+  PremiereClipEffectParamSchema,
+  PremiereCommitStateSchema,
   PremiereCreateCaptionTrackParamsSchema,
   PremiereCreateCaptionTrackResultSchema,
   PremiereCreateSequenceParamsSchema,
@@ -33,6 +35,7 @@ import {
   PremiereRazorTimelineResultSchema,
   PremiereSetClipMotionParamsSchema,
   PremiereSetClipMotionResultSchema,
+  type PremiereCommitState,
 } from "../src/index.js";
 
 const SAMPLE_SEQUENCE = {
@@ -651,6 +654,223 @@ describe("@pulse/protocol Premiere Pro domain schemas", () => {
           batchStarted: true,
         }).queued,
       ).toBe(true);
+    });
+  });
+
+  describe("v1.3 Premiere Pro contract extensions (transition/Lumetri/valueScale/commit telemetry)", () => {
+    it("extends PremiereApplyEffectOrTransitionParamsSchema & ResultSchema with set action, edge, durationSec, lumetriSection, and delta", () => {
+      const transitionParams = PremiereApplyEffectOrTransitionParamsSchema.parse({
+        kind: "transition",
+        action: "apply",
+        mediaType: "video",
+        trackIndex: 0,
+        clipIndex: 1,
+        name: "Cross Dissolve",
+        edge: "end",
+        durationSec: 0.75,
+      });
+      expect(transitionParams.edge).toBe("end");
+      expect(transitionParams.durationSec).toBe(0.75);
+
+      const lumetriSetParams = PremiereApplyEffectOrTransitionParamsSchema.parse({
+        kind: "effect",
+        action: "set",
+        mediaType: "video",
+        trackIndex: 0,
+        clipIndex: 0,
+        name: "Lumetri Color",
+        lumetriSection: "basic",
+        delta: true,
+        params: { Exposure: 0.35 },
+      });
+      expect(lumetriSetParams.action).toBe("set");
+      expect(lumetriSetParams.lumetriSection).toBe("basic");
+      expect(lumetriSetParams.delta).toBe(true);
+
+      for (const section of [
+        "basic",
+        "creative",
+        "curves",
+        "color_wheels",
+        "hsl_secondary",
+        "vignette",
+      ] as const) {
+        expect(
+          PremiereApplyEffectOrTransitionParamsSchema.parse({
+            kind: "effect",
+            action: "set",
+            mediaType: "video",
+            trackIndex: 0,
+            name: "Lumetri Color",
+            lumetriSection: section,
+          }).lumetriSection,
+        ).toBe(section);
+      }
+
+      // Reject invalid edge, non-positive/non-finite durationSec, invalid lumetriSection, and extra keys
+      expect(() =>
+        PremiereApplyEffectOrTransitionParamsSchema.parse({
+          kind: "transition",
+          mediaType: "video",
+          trackIndex: 0,
+          name: "Cross Dissolve",
+          edge: "middle",
+        }),
+      ).toThrow();
+      expect(() =>
+        PremiereApplyEffectOrTransitionParamsSchema.parse({
+          kind: "transition",
+          mediaType: "video",
+          trackIndex: 0,
+          name: "Cross Dissolve",
+          durationSec: 0,
+        }),
+      ).toThrow();
+      expect(() =>
+        PremiereApplyEffectOrTransitionParamsSchema.parse({
+          kind: "transition",
+          mediaType: "video",
+          trackIndex: 0,
+          name: "Cross Dissolve",
+          durationSec: Number.POSITIVE_INFINITY,
+        }),
+      ).toThrow();
+      expect(() =>
+        PremiereApplyEffectOrTransitionParamsSchema.parse({
+          kind: "effect",
+          mediaType: "video",
+          trackIndex: 0,
+          name: "Lumetri Color",
+          lumetriSection: "unknown_section",
+        }),
+      ).toThrow();
+      expect(() =>
+        PremiereApplyEffectOrTransitionParamsSchema.parse({
+          kind: "effect",
+          mediaType: "video",
+          trackIndex: 0,
+          name: "Lumetri Color",
+          extra: true,
+        }),
+      ).toThrow();
+
+      const setResult = PremiereApplyEffectOrTransitionResultSchema.parse({
+        sequenceId: "seq-001",
+        kind: "effect",
+        action: "set",
+        name: "Lumetri Color",
+        verified: true,
+        undoStackBefore: 10,
+        undoStackAfter: 11,
+        commitState: "verified",
+      });
+      expect(setResult.action).toBe("set");
+      expect(setResult.commitState).toBe("verified");
+      expect(setResult.undoStackBefore).toBe(10);
+      expect(setResult.undoStackAfter).toBe(11);
+    });
+
+    it("extends PremiereClipEffectParamSchema with optional valueScale", () => {
+      for (const scale of ["native", "normalized_0_1", "linear_db_unity_0_1778"] as const) {
+        const param = PremiereClipEffectParamSchema.parse({
+          displayName: "Level",
+          value: 0.1778,
+          valueScale: scale,
+        });
+        expect(param.valueScale).toBe(scale);
+      }
+
+      // Backward compatibility when valueScale omitted
+      const legacy = PremiereClipEffectParamSchema.parse({
+        displayName: "Opacity",
+        value: 100,
+      });
+      expect(legacy.valueScale).toBeUndefined();
+
+      expect(() =>
+        PremiereClipEffectParamSchema.parse({
+          displayName: "Level",
+          value: 0,
+          valueScale: "db_raw",
+        }),
+      ).toThrow();
+      expect(() =>
+        PremiereClipEffectParamSchema.parse({
+          displayName: "Level",
+          value: 0,
+          extra: true,
+        }),
+      ).toThrow();
+    });
+
+    it("validates PremiereCommitStateSchema and undo telemetry fields on mutating result schemas", () => {
+      const states: PremiereCommitState[] = ["verified", "not_applied", "committed_unverified"];
+      for (const st of states) {
+        expect(PremiereCommitStateSchema.parse(st)).toBe(st);
+      }
+      expect(() => PremiereCommitStateSchema.parse("unknown")).toThrow();
+
+      const telemetry = {
+        undoStackBefore: 3,
+        undoStackAfter: 4,
+        commitState: "committed_unverified" as const,
+      };
+
+      const editRes = PremiereEditClipsResultSchema.parse({
+        sequenceId: "seq-001",
+        action: "trim",
+        verified: true,
+        ...telemetry,
+      });
+      expect(editRes.commitState).toBe("committed_unverified");
+      expect(editRes.undoStackBefore).toBe(3);
+      expect(editRes.undoStackAfter).toBe(4);
+
+      const tracksRes = PremiereManageTracksResultSchema.parse({
+        sequenceId: "seq-001",
+        action: "add",
+        mediaType: "video",
+        previousTrackCount: 2,
+        currentTrackCount: 3,
+        ...telemetry,
+      });
+      expect(tracksRes.commitState).toBe("committed_unverified");
+
+      const placeRes = PremierePlaceClipsResultSchema.parse({
+        sequenceId: "seq-001",
+        mode: "overwrite",
+        placed: [],
+        ...telemetry,
+      });
+      expect(placeRes.commitState).toBe("committed_unverified");
+
+      // Reject negative / non-integer undo stack counters and invalid commitState
+      expect(() =>
+        PremiereEditClipsResultSchema.parse({
+          sequenceId: "seq-001",
+          action: "trim",
+          verified: true,
+          undoStackBefore: -1,
+        }),
+      ).toThrow();
+      expect(() =>
+        PremierePlaceClipsResultSchema.parse({
+          sequenceId: "seq-001",
+          mode: "overwrite",
+          placed: [],
+          undoStackAfter: 1.5,
+        }),
+      ).toThrow();
+      expect(() =>
+        PremiereManageTracksResultSchema.parse({
+          sequenceId: "seq-001",
+          action: "add",
+          mediaType: "video",
+          previousTrackCount: 2,
+          currentTrackCount: 3,
+          commitState: "pending",
+        }),
+      ).toThrow();
     });
   });
 });

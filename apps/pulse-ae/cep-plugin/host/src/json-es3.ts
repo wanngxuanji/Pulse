@@ -140,7 +140,13 @@ function expectLiteral(state: ParserState, literal: string): void {
 }
 
 function isHexDigit(code: number): boolean {
-  return (code >= 48 && code <= 57) || (code >= 65 && code <= 70) || (code >= 97 && code <= 102);
+  if (code >= 48 && code <= 57) {
+    return true;
+  }
+  if (code >= 65 && code <= 70) {
+    return true;
+  }
+  return code >= 97 && code <= 102;
 }
 
 function parseHex4(state: ParserState): number {
@@ -371,7 +377,8 @@ function parseValue(state: ParserState, depth: number): unknown {
     expectLiteral(state, "null");
     return null;
   }
-  if (ch === "-" || (ch >= "0" && ch <= "9")) {
+  var isDigitChar = ch >= "0" && ch <= "9";
+  if (ch === "-" || isDigitChar) {
     return parseNumber(state);
   }
   throw new Error("Unexpected character at position " + String(state.pos));

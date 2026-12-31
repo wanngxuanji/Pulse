@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -24,6 +24,8 @@ import {
   AeCompDetailResultSchema,
   AeCreateCompParamsSchema,
   AeCreateCompResultSchema,
+  AeEssentialGraphicsParamsSchema,
+  AeEssentialGraphicsResultSchema,
   AeGetCompDetailParamsSchema,
   AeGetEditContextParamsSchema,
   AeGetEditContextResultSchema,
@@ -64,7 +66,8 @@ import {
 import { getDefaultVisionHandoffDir, writeVisionHandoffFile } from "@pulse/security";
 import { z } from "zod";
 import { findAerenderBinary, runAerenderClip } from "./aerender-runner.js";
-import { stitchPngContactSheet } from "./png-contact-sheet.js";
+import { patchMogrtPosterPng } from "./mogrt-thumbnail.js";
+import { downsamplePngBuffer, stitchPngContactSheet } from "./png-contact-sheet.js";
 
 export type EvalScriptFn = (script: string) => Promise<string>;
 
@@ -83,6 +86,47 @@ export interface AeCepHostAdapterOptions {
   findAerenderImpl?: typeof findAerenderBinary;
   qaAnalyzer?: (filePath: string) => Promise<CaptureClipQaSummary | undefined>;
   overlayProber?: (filePath: string) => Promise<AeOverlayProbeResult | undefined>;
+  onWarning?: (message: string) => void;
+}
+
+export interface DuplicateFrameHashSummary {
+  duplicateCount: number;
+  distinctTimestamps: number;
+  allIdentical: boolean;
+}
+
+const STALE_FRAMEBUFFER_WARNING =
+  "AE returned identical frame bytes across distinct timestamps (possible static comp or stale framebuffer)";
+
+/**
+ * Checks whether distinct sample timestamps in a multi-frame capture batch
+ * produced identical PNG bytes (SHA-256).
+ */
+export function detectDuplicateFrameHashes(
+  frames: ReadonlyArray<{ timeSec: number; png: Buffer }>,
+): DuplicateFrameHashSummary {
+  const hashByTimestamp = new Map<number, string>();
+  for (const frame of frames) {
+    if (!hashByTimestamp.has(frame.timeSec)) {
+      const digest = createHash("sha256").update(frame.png).digest("hex");
+      hashByTimestamp.set(frame.timeSec, digest);
+    }
+  }
+  const distinctTimestamps = hashByTimestamp.size;
+  if (distinctTimestamps < 2) {
+    return {
+      duplicateCount: 0,
+      distinctTimestamps,
+      allIdentical: false,
+    };
+  }
+  const uniqueHashes = new Set<string>(hashByTimestamp.values());
+  const duplicateCount = distinctTimestamps - uniqueHashes.size;
+  return {
+    duplicateCount,
+    distinctTimestamps,
+    allIdentical: uniqueHashes.size === 1,
+  };
 }
 
 const DEFAULT_EVAL_TIMEOUT_MS = 15_000;
@@ -209,6 +253,25 @@ const RawProbeTemplatesHostResultSchema = z.object({
   outputModuleTemplates: z.array(z.string()),
 });
 
+const RawPreflightRenderHostResultSchema = z.object({
+  compName: z.string(),
+  missingFootage: z.array(
+    z.object({
+      layerName: z.string(),
+      itemName: z.string().optional(),
+      path: z.string().optional(),
+    }),
+  ),
+  rqCollisions: z.array(
+    z.object({
+      rqIndex: z.number().int().positive().optional(),
+      status: z.number().nullable().optional(),
+      outputModuleIndex: z.number().int().positive().optional(),
+      outputPath: z.string(),
+    }),
+  ),
+});
+
 const RawExportMogrtHostResultSchema = z.object({
   compName: z.string().min(1),
   outputPath: z.string().min(1),
@@ -217,6 +280,8 @@ const RawExportMogrtHostResultSchema = z.object({
   fps: z.number().finite().positive(),
   durationSec: z.number().finite().nonnegative(),
   exported: z.literal(true),
+  templateName: z.string().optional(),
+  warnings: z.array(z.string()).optional(),
 });
 
 const HostEnvelopeSchema = z.union([
@@ -298,6 +363,12 @@ const METHOD_CONTRACTS: Record<string, MethodContract> = {
   [AE_METHODS.RENDER_OVERLAY]: {
     paramsSchema: AeRenderOverlayParamsSchema,
     resultSchema: AeRenderOverlayResultSchema,
+    tier: "mutate",
+    allowUndefinedParams: true,
+  },
+  [AE_METHODS.ESSENTIAL_GRAPHICS]: {
+    paramsSchema: AeEssentialGraphicsParamsSchema,
+    resultSchema: AeEssentialGraphicsResultSchema,
     tier: "mutate",
     allowUndefinedParams: true,
   },
@@ -387,6 +458,14 @@ const SAFE_APPLY_EFFECT_ACTIONS = new Set<unknown>(["add", "set", "enable", "dis
  * Unknown methods default conservatively to `"mutate"`.
  */
 export function resolveAeMethodTier(method: string, params?: unknown): PermissionTier {
+  if (method === AE_METHODS.ESSENTIAL_GRAPHICS) {
+    const rawAction = readOwnField(params, "action");
+    if (rawAction === undefined || rawAction === "list") {
+      return "read";
+    }
+    return "mutate";
+  }
+
   if (method === AE_METHODS.MODIFY_LAYER) {
     const rawAction = readOwnField(params, "action");
     const rawDelete = readOwnField(params, "delete");
@@ -795,6 +874,14 @@ function sanitizeOverlayFileStem(name: string): string {
   return (cleaned.length > 0 ? cleaned : "overlay").slice(0, 64);
 }
 
+function fallbackSafeCompTemplateName(rawName: string): string {
+  const cleaned = rawName
+    .replace(/[\\/\0]/g, "_")
+    .replace(/\.\./g, "_")
+    .trim();
+  return cleaned.length > 0 ? cleaned : "Template";
+}
+
 function normalizeForPathContainment(targetPath: string): string {
   const resolved = path.resolve(targetPath);
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
@@ -948,6 +1035,7 @@ export class AeCepHostAdapter implements HostAdapter {
     ((filePath: string) => Promise<CaptureClipQaSummary | undefined>) | undefined;
   private readonly overlayProber:
     ((filePath: string) => Promise<AeOverlayProbeResult | undefined>) | undefined;
+  private readonly onWarning: ((message: string) => void) | undefined;
 
   constructor(options: AeCepHostAdapterOptions) {
     this.evalScript = options.evalScript;
@@ -966,6 +1054,7 @@ export class AeCepHostAdapter implements HostAdapter {
     this.findAerenderImpl = options.findAerenderImpl ?? findAerenderBinary;
     this.qaAnalyzer = options.qaAnalyzer;
     this.overlayProber = options.overlayProber;
+    this.onWarning = options.onWarning;
   }
 
   async getCapabilities(): Promise<HostCapabilities> {
@@ -1093,14 +1182,25 @@ export class AeCepHostAdapter implements HostAdapter {
       }
 
       const rawBytes = await waitForCapturedPng(tempPath, deadlineMs, signal);
-      const bytes = hasPngSignature(rawBytes)
+      const compositedBytes = hasPngSignature(rawBytes)
         ? compositePngOverBackground(rawBytes, [0, 0, 0])
         : rawBytes;
+      let finalBytes = compositedBytes;
+      let finalWidth = parsedHost.data.width;
+      let finalHeight = parsedHost.data.height;
+      if (hasPngSignature(compositedBytes) && scale > 0 && scale < 1) {
+        const downsampled = downsamplePngBuffer(compositedBytes, scale);
+        if (downsampled.png !== compositedBytes) {
+          finalBytes = downsampled.png;
+          finalWidth = downsampled.width;
+          finalHeight = downsampled.height;
+        }
+      }
 
       return {
-        bytes,
-        width: parsedHost.data.width,
-        height: parsedHost.data.height,
+        bytes: finalBytes,
+        width: finalWidth,
+        height: finalHeight,
         time: parsedHost.data.time,
         compName: parsedHost.data.compName,
       };
@@ -1143,6 +1243,11 @@ export class AeCepHostAdapter implements HostAdapter {
         capturedFrames.push({ png: frame.bytes, timeSec: frame.time });
         capturedTimes.push(frame.time);
         compName = frame.compName;
+      }
+
+      const dupSummary = detectDuplicateFrameHashes(capturedFrames);
+      if (dupSummary.distinctTimestamps >= 2 && dupSummary.duplicateCount > 0) {
+        this.onWarning?.(STALE_FRAMEBUFFER_WARNING);
       }
 
       const sheetPng = stitchPngContactSheet(capturedFrames, {
@@ -1248,6 +1353,7 @@ export class AeCepHostAdapter implements HostAdapter {
     endSec: number,
     filmstripCount: number,
     ctx: ExecutionContext,
+    warningsOut?: string[],
   ): Promise<CaptureClipFilmstrip> {
     const sampleTimes = computeFilmstripTimes(startSec, endSec, filmstripCount);
     const deadlineMs = Date.now() + this.captureTimeoutMs;
@@ -1269,6 +1375,12 @@ export class AeCepHostAdapter implements HostAdapter {
       capturedTimes.push(frame.time);
     }
 
+    const dupSummary = detectDuplicateFrameHashes(capturedFrames);
+    if (dupSummary.distinctTimestamps >= 2 && dupSummary.duplicateCount > 0) {
+      warningsOut?.push(STALE_FRAMEBUFFER_WARNING);
+      this.onWarning?.(STALE_FRAMEBUFFER_WARNING);
+    }
+
     const sheetPng = stitchPngContactSheet(capturedFrames);
     const sheetWidth = sheetPng.readUInt32BE(16);
     const sheetHeight = sheetPng.readUInt32BE(20);
@@ -1281,6 +1393,65 @@ export class AeCepHostAdapter implements HostAdapter {
       times: capturedTimes,
       byteLength: sheetPng.byteLength,
     };
+  }
+
+  private async runRenderPreflight(
+    compId: number | undefined,
+    compName: string | undefined,
+    outputPath: string,
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    let rawPreflight: unknown;
+    try {
+      rawPreflight = await this.invokeHost(
+        AE_METHODS.RENDER_OVERLAY,
+        {
+          mode: "preflight_render",
+          ...(compId !== undefined ? { compId } : {}),
+          ...(compName !== undefined ? { compName } : {}),
+          outputPath,
+        },
+        timeoutMs,
+        signal,
+      );
+    } catch (err) {
+      if (signal?.aborted) {
+        throw err;
+      }
+      if (
+        err instanceof PulseError &&
+        err.code === "ERR_INVALID_PARAMS" &&
+        /Unsupported ae\.render_overlay host mode/i.test(err.message)
+      ) {
+        return;
+      }
+      throw err;
+    }
+
+    const parsed = RawPreflightRenderHostResultSchema.safeParse(rawPreflight);
+    if (!parsed.success) {
+      return;
+    }
+
+    if (parsed.data.rqCollisions.length > 0) {
+      throw new PulseError(
+        "ERR_HOST_EXECUTION",
+        `Render Queue already contains a non-DONE item targeting outputPath "${outputPath}"; clear or rename the colliding Render Queue item before rendering`,
+        { rqCollisions: parsed.data.rqCollisions },
+      );
+    }
+
+    if (parsed.data.missingFootage.length > 0) {
+      const names = parsed.data.missingFootage
+        .map((item) => item.layerName || item.itemName || item.path || "unknown")
+        .join(", ");
+      throw new PulseError(
+        "ERR_HOST_EXECUTION",
+        `Composition references missing footage (${names}); relink or disable missing footage layers before rendering`,
+        { missingFootage: parsed.data.missingFootage },
+      );
+    }
   }
 
   private async executeCaptureClip(
@@ -1376,7 +1547,23 @@ export class AeCepHostAdapter implements HostAdapter {
         renderFailureMessage = "After Effects aerender binary not found on disk";
         warnings.push(renderFailureMessage);
       } else {
+        await this.runRenderPreflight(
+          params.compId ?? comp.id,
+          params.compName,
+          targetOutputPath,
+          this.evalTimeoutMs,
+          ctx.signal,
+        );
         await fs.mkdir(path.dirname(targetOutputPath), { recursive: true });
+        let preExisting: ExistingFileFingerprint | null = null;
+        try {
+          const existingStat = await fs.stat(targetOutputPath);
+          if (existingStat.isFile()) {
+            preExisting = { size: existingStat.size, mtimeMs: existingStat.mtimeMs };
+          }
+        } catch {
+          preExisting = null;
+        }
         try {
           const runResult = await this.aerenderRunner({
             aerenderPath: aerenderBinary,
@@ -1465,15 +1652,10 @@ export class AeCepHostAdapter implements HostAdapter {
           }
           return validated.data;
         } catch (err) {
-          // Review Focus #2: Always delete any partial temp file cleanly on failure,
-          // but preserve a pre-existing caller-supplied outputPath when aerenderRunner
-          // rejected before spawning (e.g., ENOENT / ERR_DEPENDENCY_MISSING or invalid params).
-          const isPreInvocationRejection =
-            err instanceof PulseError &&
-            (err.code === "ERR_DEPENDENCY_MISSING" || err.code === "ERR_INVALID_PARAMS");
-          if (!isPreInvocationRejection) {
-            await fs.unlink(targetOutputPath).catch(() => undefined);
-          }
+          // Review Focus #2: Always delete any partial/newly written temp file on failure,
+          // while preserving an unmodified pre-existing caller-supplied outputPath
+          // (including pre-spawn failures such as temp .aep copy errors or ENOENT).
+          await cleanupPartialOutput(targetOutputPath, preExisting, err);
           if (ctx.signal?.aborted) {
             throw err;
           }
@@ -1497,6 +1679,7 @@ export class AeCepHostAdapter implements HostAdapter {
       endSec,
       params.filmstripCount,
       ctx,
+      warnings,
     );
 
     const validatedFallback = AeCaptureClipResultSchema.safeParse({
@@ -1591,6 +1774,12 @@ export class AeCepHostAdapter implements HostAdapter {
 
     const comp = live.comp;
     const projectPath = live.projectPath ?? null;
+    if (params.format === "mogrt" && !projectPath) {
+      throw new PulseError(
+        "ERR_HOST_EXECUTION",
+        "After Effects project is unsaved (projectPath is null); save the .aep project first before exporting a Motion Graphics Template (.mogrt)",
+      );
+    }
     const fps = comp.frameRate > 0 ? comp.frameRate : 30;
     const warnings: string[] = [];
 
@@ -1653,25 +1842,52 @@ export class AeCepHostAdapter implements HostAdapter {
         );
       }
       const stem = sanitizeOverlayFileStem(comp.name);
-      targetOutputPath = path.join(
-        durableDir,
-        `${stem}_${Date.now()}_${randomUUID().slice(0, 8)}${expectedExt}`,
+      targetOutputPath =
+        params.format === "mogrt" && params.templateName !== undefined
+          ? path.join(durableDir, `${params.templateName}.mogrt`)
+          : path.join(
+              durableDir,
+              `${stem}_${Date.now()}_${randomUUID().slice(0, 8)}${expectedExt}`,
+            );
+    }
+
+    let effectiveCheckPath = targetOutputPath;
+    if (params.format === "mogrt") {
+      let effectiveTemplateName: string;
+      if (params.templateName !== undefined) {
+        effectiveTemplateName = params.templateName;
+      } else {
+        const rawBase = path
+          .basename(targetOutputPath)
+          .replace(/\.mogrt$/i, "")
+          .trim();
+        effectiveTemplateName =
+          rawBase.length === 0 || rawBase.toLowerCase() === "untitled"
+            ? fallbackSafeCompTemplateName(comp.name)
+            : rawBase;
+      }
+      effectiveCheckPath = path.join(
+        path.dirname(targetOutputPath),
+        `${effectiveTemplateName}.mogrt`,
       );
+    }
+    if (params.outputDir !== undefined && effectiveCheckPath !== targetOutputPath) {
+      await assertPathStrictlyInsideDir(params.outputDir, effectiveCheckPath);
     }
 
     let preExisting: ExistingFileFingerprint | null = null;
     try {
-      const existingLstat = await fs.lstat(targetOutputPath);
+      const existingLstat = await fs.lstat(effectiveCheckPath);
       if (existingLstat.isSymbolicLink()) {
         throw new PulseError(
           "ERR_PERMISSION_DENIED",
-          `outputPath must not be a symbolic link: ${targetOutputPath}`,
+          `outputPath must not be a symbolic link: ${effectiveCheckPath}`,
         );
       }
       if (existingLstat.isDirectory()) {
         throw new PulseError(
           "ERR_INVALID_PARAMS",
-          `outputPath points to an existing directory: ${targetOutputPath}`,
+          `outputPath points to an existing directory: ${effectiveCheckPath}`,
         );
       }
       preExisting = { size: existingLstat.size, mtimeMs: existingLstat.mtimeMs };
@@ -1686,7 +1902,7 @@ export class AeCepHostAdapter implements HostAdapter {
       if (code !== "ENOENT") {
         throw new PulseError(
           "ERR_HOST_EXECUTION",
-          `Failed to inspect outputPath: ${targetOutputPath}`,
+          `Failed to inspect outputPath: ${effectiveCheckPath}`,
           undefined,
           { cause: err },
         );
@@ -1696,7 +1912,7 @@ export class AeCepHostAdapter implements HostAdapter {
     if (preExisting !== null && !params.overwrite) {
       throw new PulseError(
         "ERR_INVALID_PARAMS",
-        `Output file already exists and overwrite is false: ${targetOutputPath}`,
+        `Output file already exists and overwrite is false: ${effectiveCheckPath}`,
       );
     }
 
@@ -1707,7 +1923,48 @@ export class AeCepHostAdapter implements HostAdapter {
         );
       }
       await fs.mkdir(path.dirname(targetOutputPath), { recursive: true });
+      let posterPngBuffer: Buffer | null = null;
+      let posterPatched: boolean | undefined;
+      if (params.posterTimeSec !== undefined) {
+        let posterCaptureTime = params.posterTimeSec;
+        if (comp.duration > 0 && posterCaptureTime > comp.duration) {
+          posterCaptureTime = Math.max(0, comp.duration - 1 / Math.max(fps, 1));
+          warnings.push(
+            `posterTimeSec (${params.posterTimeSec}s) exceeds composition duration (${comp.duration}s); clamped to ${posterCaptureTime.toFixed(4)}s`,
+          );
+        } else if (comp.duration === 0 && posterCaptureTime > 0) {
+          posterCaptureTime = 0;
+          warnings.push(
+            `posterTimeSec (${params.posterTimeSec}s) exceeds zero composition duration; clamped to 0s`,
+          );
+        }
+        try {
+          await fs.mkdir(this.tempDir, { recursive: true });
+          const captured = await this.captureSingleFrameBytes(
+            params.compId ?? comp.id,
+            params.compName,
+            posterCaptureTime,
+            1,
+            Date.now() + getRemainingBudgetMs(this.captureTimeoutMs),
+            ctx.signal,
+          );
+          posterPngBuffer = captured.bytes;
+        } catch (captureErr) {
+          if (ctx.signal?.aborted) {
+            throw captureErr;
+          }
+          posterPatched = false;
+          const msg = captureErr instanceof Error ? captureErr.message : String(captureErr);
+          warnings.push(
+            `Poster frame capture at ${posterCaptureTime}s failed; .mogrt exported with default thumbnail (${msg})`,
+          );
+        }
+      }
+
+      let shouldCleanup = true;
+      const cleanupPath = effectiveCheckPath;
       try {
+        const mogrtStartedAtMs = Date.now();
         const rawExport = await this.invokeHost(
           AE_METHODS.RENDER_OVERLAY,
           {
@@ -1716,6 +1973,10 @@ export class AeCepHostAdapter implements HostAdapter {
             ...(params.compName !== undefined ? { compName: params.compName } : {}),
             outputPath: targetOutputPath,
             overwrite: params.overwrite,
+            ...(params.templateName !== undefined ? { templateName: params.templateName } : {}),
+            ...(params.essentialProperties !== undefined
+              ? { essentialProperties: params.essentialProperties }
+              : {}),
           },
           getRemainingBudgetMs(this.renderOverlayTimeoutMs),
           ctx.signal,
@@ -1729,25 +1990,66 @@ export class AeCepHostAdapter implements HostAdapter {
           );
         }
 
+        const actualOutputPath = path.resolve(parsedExport.data.outputPath);
+        if (
+          normalizeForPathContainment(actualOutputPath) !==
+          normalizeForPathContainment(effectiveCheckPath)
+        ) {
+          shouldCleanup = false;
+        }
+        if (params.outputDir !== undefined) {
+          await assertPathStrictlyInsideDir(params.outputDir, actualOutputPath);
+        }
+
         let statSize = 0;
+        let statMtimeMs = 0;
         try {
-          const stat = await fs.stat(targetOutputPath);
+          const stat = await fs.stat(actualOutputPath);
           statSize = stat.size;
+          statMtimeMs = stat.mtimeMs;
         } catch {
           statSize = 0;
         }
         if (statSize <= 0) {
           throw new PulseError(
             "ERR_HOST_EXECUTION",
-            `Exported MOGRT file is missing or empty at ${targetOutputPath}`,
+            `Exported MOGRT file is missing or empty at ${actualOutputPath}`,
           );
+        }
+        if (preExisting !== null && statMtimeMs < mogrtStartedAtMs - 2000) {
+          throw new PulseError(
+            "ERR_HOST_EXECUTION",
+            `Exported MOGRT file was not updated (stale mtime) at ${actualOutputPath}`,
+          );
+        }
+
+        if (parsedExport.data.warnings && parsedExport.data.warnings.length > 0) {
+          warnings.push(...parsedExport.data.warnings);
+        }
+
+        if (params.posterTimeSec !== undefined && posterPngBuffer !== null) {
+          try {
+            const patchResult = await patchMogrtPosterPng(actualOutputPath, posterPngBuffer);
+            posterPatched = patchResult.patched;
+            if (patchResult.warning) {
+              warnings.push(patchResult.warning);
+            }
+            if (patchResult.patched) {
+              const patchedStat = await fs.stat(actualOutputPath);
+              statSize = patchedStat.size;
+            }
+          } catch (patchErr) {
+            posterPatched = false;
+            const msg = patchErr instanceof Error ? patchErr.message : String(patchErr);
+            warnings.push(`Poster thumbnail patching failed; keeping original .mogrt (${msg})`);
+          }
         }
 
         const mogrtDuration = Math.max(0, Number(parsedExport.data.durationSec.toFixed(4)));
         const validatedMogrt = AeRenderOverlayResultSchema.safeParse({
           compName: parsedExport.data.compName,
           format: "mogrt",
-          outputPath: targetOutputPath,
+          outputPath: actualOutputPath,
           mimeType: "application/octet-stream",
           byteLength: statSize,
           width: parsedExport.data.width,
@@ -1760,6 +2062,10 @@ export class AeCepHostAdapter implements HostAdapter {
           usedFallbackFormat: false,
           usedSoftwareFallback: false,
           alphaVerified: null,
+          ...(parsedExport.data.templateName !== undefined
+            ? { templateName: parsedExport.data.templateName }
+            : {}),
+          ...(posterPatched !== undefined ? { posterPatched } : {}),
           warnings,
         });
         if (!validatedMogrt.success) {
@@ -1769,7 +2075,9 @@ export class AeCepHostAdapter implements HostAdapter {
         }
         return validatedMogrt.data;
       } catch (err) {
-        await cleanupPartialOutput(targetOutputPath, preExisting, err);
+        if (shouldCleanup) {
+          await cleanupPartialOutput(cleanupPath, preExisting, err);
+        }
         throw err;
       }
     }
@@ -1789,6 +2097,14 @@ export class AeCepHostAdapter implements HostAdapter {
         "After Effects aerender binary not found on disk",
       );
     }
+
+    await this.runRenderPreflight(
+      params.compId ?? comp.id,
+      params.compName,
+      targetOutputPath,
+      getRemainingBudgetMs(this.evalTimeoutMs),
+      ctx.signal,
+    );
 
     let availableTemplates: string[] = [];
     if (!params.outputModuleTemplate) {

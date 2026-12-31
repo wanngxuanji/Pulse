@@ -1,14 +1,19 @@
 export {
+  ADOBE_DISCOVERY_YEARS,
   CEP_BUNDLE_IDS,
   CEP_HOST_JSX_FILES,
   MACOS_ADOBE_APP_BUNDLES,
   MACOS_ADOBE_APP_DIRS,
   UXP_BUNDLE_ID,
+  discoverAdobeInstallPaths,
   resolveCepExtensionsDir,
   resolveDefaultRepoRoot,
   resolveMcpConfigPath,
   resolvePulseDataDir,
   resolvePulsePaths,
+  type AdobeDiscoveryExecFn,
+  type DiscoverAdobeInstallPathsOptions,
+  type DiscoveredAdobeInstallPaths,
   type PulsePaths,
   type ResolvePulsePathsOptions,
 } from "./paths.js";
@@ -27,11 +32,14 @@ export {
 export {
   CSXS_MACOS_DOMAINS,
   CSXS_REGISTRY_KEYS,
+  CSXS_VERSIONS,
   defaultExecFile,
   deployCepExtension,
+  enableCsxsDebugMode,
   enableMacOsCsxsDebugMode,
   enableWindowsCsxsDebugMode,
   inspectCepBundle,
+  stopCepHtmlEngine,
   type CepBundleValidationResult,
   type DeployCepExtensionOptions,
   type DeployCepExtensionResult,
@@ -39,6 +47,8 @@ export {
   type EnableCsxsDebugModeResult,
   type ExecFileFn,
   type ExecFileOptions,
+  type StopCepHtmlEngineOptions,
+  type StopCepHtmlEngineResult,
 } from "./cep-deploy.js";
 
 export {
@@ -85,10 +95,14 @@ export {
 export {
   formatDoctorReport,
   runDoctor,
+  scanCepSignatureFailureLogs,
+  type CepSignatureFailureHit,
   type DoctorCheck,
   type DoctorCheckStatus,
   type DoctorOptions,
   type DoctorReport,
+  type ScanCepSignatureFailureLogsOptions,
+  type ScanCepSignatureFailureLogsResult,
 } from "./commands/doctor.js";
 
 export {

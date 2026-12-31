@@ -8,23 +8,31 @@ interface AeFile {
   name: string;
   fsName: string;
   exists: boolean;
+  length?: number;
+  modified?: Date;
   parent?: AeFolder | null;
 }
 
 interface AeOutputModule {
   templates?: string[];
+  file?: AeFile | null;
 }
 
 interface AeRenderQueueItem {
+  status?: number;
+  numOutputModules?: number;
   outputModule(index: number): AeOutputModule;
   remove(): void;
 }
 
 interface AeRenderQueueItemCollection {
   add(comp: AeCompItem): AeRenderQueueItem;
+  [index: number]: AeRenderQueueItem | undefined;
 }
 
 interface AeRenderQueue {
+  numItems?: number;
+  item?(index: number): AeRenderQueueItem | null;
   items: AeRenderQueueItemCollection;
 }
 
@@ -83,6 +91,9 @@ interface AePropertyBase {
   enabled?: boolean;
   remove?(): void;
   property(indexOrName: number | string): AePropertyBase | null;
+  canAddToMotionGraphicsTemplate?(comp: AeCompItem): boolean;
+  addToMotionGraphicsTemplate?(comp: AeCompItem): boolean;
+  addToMotionGraphicsTemplateAs?(comp: AeCompItem, name: string): boolean;
 }
 
 interface AePropertyGroup extends AePropertyBase {
@@ -120,14 +131,19 @@ interface AeProperty extends AePropertyBase {
     inTemporalEase: AeKeyframeEaseInstance[],
     outTemporalEase: AeKeyframeEaseInstance[],
   ): void;
+  setAlternateSource?(item: AeItem): void;
 }
 
 interface AeSourceItem {
   id?: number;
   name?: string;
   file?: AeFile | null;
+  footageMissing?: boolean;
+  numLayers?: number;
+  layer?(index: number): AeLayer;
   mainSource?: {
     color?: number[];
+    file?: AeFile | null;
   };
 }
 
@@ -142,6 +158,9 @@ interface AeLayer {
   index: number;
   name: string;
   enabled: boolean;
+  audioEnabled?: boolean;
+  hasAudio?: boolean;
+  hasVideo?: boolean;
   solo?: boolean;
   shy?: boolean;
   locked?: boolean;
@@ -158,6 +177,8 @@ interface AeLayer {
   lightType?: number;
   trackMatteType?: number;
   source?: AeSourceItem | null;
+  audioLevels?: AeProperty;
+  timeRemap?: AeProperty;
   numProperties: number;
   property(indexOrName: number | string): AePropertyBase | null;
   sourceRectAtTime?(time: number, extents: boolean): AeRectBounds;
@@ -170,6 +191,8 @@ interface AeLayer {
   moveToEnd?(): void;
   duplicate?(): AeLayer;
   remove?(): void;
+  addToMotionGraphicsTemplateAs?(comp: AeCompItem, name: string): boolean;
+  addToMotionGraphicsTemplate?(comp: AeCompItem): boolean;
 }
 
 type AeAVLayer = AeLayer;
@@ -223,6 +246,10 @@ interface AeCompItem extends AeItem {
   openInViewer?(): unknown;
   saveFrameToPng(time: number, file: AeFile): void;
   exportAsMotionGraphicsTemplate?(doOverWriteFileIfExisting: boolean, filePath: string): boolean;
+  motionGraphicsTemplateName?: string;
+  motionGraphicsTemplateControllerCount?: number;
+  getMotionGraphicsTemplateControllerName?(index: number): string;
+  setMotionGraphicsControllerName?(index: number, name: string): string;
 }
 
 interface AeImportOptionsInstance {
@@ -242,12 +269,15 @@ interface AeItemCollection {
 
 interface AeProject {
   file: AeFile | null;
+  dirty?: boolean;
   numItems: number;
   activeItem: AeItem | null;
   items: AeItemCollection;
   renderQueue?: AeRenderQueue;
   item(index: number): AeItem | null;
+  itemByID?(id: number): AeItem | null;
   importFile?(importOptions: AeImportOptionsInstance): AeItem;
+  save?(): void;
 }
 
 interface AeApplication {
@@ -257,6 +287,9 @@ interface AeApplication {
   project: AeProject | null;
   beginUndoGroup(undoString: string): void;
   endUndoGroup(): void;
+  beginSuppressDialogs?(): void;
+  endSuppressDialogs?(alert: boolean): void;
+  onError?: ((err: unknown) => void) | null;
   executeCommand(id: number): void;
 }
 
@@ -364,6 +397,16 @@ declare const FontCapsOption: {
   FONT_ALL_CAPS: number;
   FONT_ALL_SMALL_CAPS: number;
   FONT_SMALL_CAPS: number;
+};
+declare const RQItemStatus: {
+  WILL_CONTINUE?: number;
+  NEEDS_OUTPUT?: number;
+  UNQUEUED?: number;
+  QUEUED?: number;
+  RENDERING?: number;
+  USER_STOPPED?: number;
+  ERR_STOPPED?: number;
+  DONE?: number;
 };
 
 declare let __pulseAeDispatchImpl: ((jsonPayload: string) => string) | undefined;

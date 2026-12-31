@@ -37,7 +37,11 @@ Call `ae_create_comp` on `pulse-ae` using the exact Premiere sequence spec:
   - If the ProRes 4444 + Alpha output module template is unavailable on the host, Pulse automatically falls back to `png_alpha` (`usedFallbackFormat: true`), and falls back to software rendering (`-mfr OFF`, `usedSoftwareFallback: true`) on GPU OOM when `preferSoftwareFallback: true`.
   - Unless `outputPath` or `outputDir` is specified, Pulse writes to a durable path under `<projectDir>/Pulse_Renders/` (never `os.tmpdir()`) so Premiere project links stay valid across reboots.
   - Inspect the returned metadata before importing: verify `alphaVerified === true` (if `null`, read `warnings[]`, e.g. missing `ffprobe`, before assuming alpha is intact) and confirm returned `width`, `height`, and `fps` match the Premiere sequence.
-- **Editable MOGRT alternative:** when Premiere editors need to adjust copy, colors, or sliders directly in Premiere's Essential Graphics panel, bind Essential Graphics properties in AE and call `ae_render_overlay` with `format: "mogrt"`.
+- **Editable MOGRT alternative:** when Premiere editors need to adjust copy, colors, or sliders directly in Premiere's Essential Graphics panel:
+  - Bind controllers first via `ae_essential_graphics` (`add_properties`, `set_template_name`, `rename_controller`, or `list` to verify `controllerCount > 0`) — or pass `essentialProperties` and `templateName` directly to `ae_render_overlay({ format: "mogrt", posterTimeSec })`.
+  - Pass `posterTimeSec` pointing to a visible hero frame (e.g. peak title hold) so Pulse patches `thumb.png` atomically inside the `.mogrt` ZIP and avoids a black Premiere browser thumbnail.
+  - Mute any reference/background AV layers with `ae_modify_layer({ audioEnabled: false })` before exporting so stray audio is not baked into the `.mogrt`.
+  - Never call `ae_render_overlay` inside `ae_batch_execute` (`exportAsMotionGraphicsTemplate` must run outside undo groups).
 
 ## 5. Safe Premiere Placement & Final Composite QA
 

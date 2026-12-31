@@ -9,12 +9,13 @@ import vm from "node:vm";
 import { deflateSync } from "node:zlib";
 import { AE_METHODS, PulseError, type ExecutionContext } from "@pulse/protocol";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { AeCepHostAdapter } from "../src/ae-host-adapter.js";
+import { AeCepHostAdapter, detectDuplicateFrameHashes } from "../src/ae-host-adapter.js";
 import {
   findAerenderBinary,
   resolveDefaultAerenderPath,
   runAerenderClip,
 } from "../src/aerender-runner.js";
+import { downsamplePngBuffer } from "../src/png-contact-sheet.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -332,15 +333,22 @@ describe("ae.get_live_context ExtendScript host handler", () => {
 });
 
 describe("aerender-runner", () => {
-  it("resolves default Windows and macOS aerender paths and discovers existing binary", async () => {
+  it("resolves default Windows and macOS aerender paths (2026 -> 2025 -> 2024) and discovers existing binary", async () => {
     const winPaths = resolveDefaultAerenderPath("win32", {});
     expect(winPaths).toEqual([
+      "C:\\Program Files\\Adobe\\Adobe After Effects 2026\\Support Files\\aerender.exe",
       "C:\\Program Files\\Adobe\\Adobe After Effects 2025\\Support Files\\aerender.exe",
       "C:\\Program Files\\Adobe\\Adobe After Effects 2024\\Support Files\\aerender.exe",
     ]);
 
+    const envPaths = resolveDefaultAerenderPath("win32", {
+      PULSE_AERENDER_PATH: "D:\\Custom\\aerender.exe",
+    });
+    expect(envPaths[0]).toBe("D:\\Custom\\aerender.exe");
+
     const macPaths = resolveDefaultAerenderPath("darwin", {});
     expect(macPaths).toEqual([
+      "/Applications/Adobe After Effects 2026/aerender",
       "/Applications/Adobe After Effects 2025/aerender",
       "/Applications/Adobe After Effects 2024/aerender",
     ]);
@@ -570,6 +578,116 @@ describe("aerender-runner", () => {
 
     expect(noRetrySpawn).toHaveBeenCalledTimes(1);
   });
+
+  it("copies a real .aep file to a private OS temp dir, passes the temp path to -project, and deletes it on success and failure", async () => {
+    const dir = await makeTempDir();
+    const realProjectPath = path.join(dir, "LiveSession.aep");
+    const realProjectBytes = Buffer.from("fake-aep-project-binary-contents");
+    await fs.writeFile(realProjectPath, realProjectBytes);
+    const outFile = path.join(dir, "temp-copy-out.mp4");
+
+    // Success path
+    let seenTempProjectPath = "";
+    let seenBytesDuringSpawn: Buffer | null = null;
+    const okSpawn = vi.fn((_cmd: string, args: readonly string[]) => {
+      const idx = args.indexOf("-project");
+      seenTempProjectPath = idx >= 0 ? (args[idx + 1] ?? "") : "";
+      return createFakeChildProcess({
+        exitCode: 0,
+        onSpawn: async () => {
+          seenBytesDuringSpawn = await fs.readFile(seenTempProjectPath);
+        },
+      });
+    });
+
+    const okResult = await runAerenderClip({
+      aerenderPath: "/usr/bin/aerender",
+      projectPath: realProjectPath,
+      compName: "Main",
+      startFrame: 0,
+      endFrame: 5,
+      outputPath: outFile,
+      spawnImpl: okSpawn,
+    });
+    expect(okResult.exitCode).toBe(0);
+    expect(seenTempProjectPath).not.toBe(realProjectPath);
+    expect(path.extname(seenTempProjectPath)).toBe(".aep");
+    expect(path.resolve(seenTempProjectPath).startsWith(path.resolve(os.tmpdir()))).toBe(true);
+    expect(seenBytesDuringSpawn).toEqual(realProjectBytes);
+    await expect(fs.access(seenTempProjectPath)).rejects.toThrow();
+    await expect(fs.access(path.dirname(seenTempProjectPath))).rejects.toThrow();
+    expect(await fs.readFile(realProjectPath)).toEqual(realProjectBytes);
+
+    // Failure path (preserves .aepx extension and still cleans up temp dir)
+    const realAepxPath = path.join(dir, "LiveSession.aepx");
+    await fs.writeFile(realAepxPath, realProjectBytes);
+    let failedTempProjectPath = "";
+    const failSpawn = vi.fn((_cmd: string, args: readonly string[]) => {
+      const idx = args.indexOf("-project");
+      failedTempProjectPath = idx >= 0 ? (args[idx + 1] ?? "") : "";
+      return createFakeChildProcess({
+        exitCode: 2,
+        stderr: "render failed",
+      });
+    });
+
+    await expect(
+      runAerenderClip({
+        aerenderPath: "/usr/bin/aerender",
+        projectPath: realAepxPath,
+        compName: "Main",
+        startFrame: 0,
+        endFrame: 5,
+        outputPath: outFile,
+        spawnImpl: failSpawn,
+      }),
+    ).rejects.toMatchObject({ code: "ERR_HOST_EXECUTION" });
+    expect(path.extname(failedTempProjectPath)).toBe(".aepx");
+    await expect(fs.access(failedTempProjectPath)).rejects.toThrow();
+    await expect(fs.access(path.dirname(failedTempProjectPath))).rejects.toThrow();
+    expect(await fs.readFile(realAepxPath)).toEqual(realProjectBytes);
+  });
+
+  it("supports copyProjectImpl injection and fails cleanly when useTempProjectCopy:true targets a missing file", async () => {
+    const dir = await makeTempDir();
+    const outFile = path.join(dir, "injected.mp4");
+    const copyProjectImpl = vi.fn(async (_src: string, dst: string) => {
+      await fs.writeFile(dst, Buffer.from("copied"));
+    });
+    let capturedProjectArg = "";
+    const spawnImpl = vi.fn((_cmd: string, args: readonly string[]) => {
+      const idx = args.indexOf("-project");
+      capturedProjectArg = idx >= 0 ? (args[idx + 1] ?? "") : "";
+      return createFakeChildProcess({ exitCode: 0 });
+    });
+
+    await runAerenderClip({
+      aerenderPath: "/usr/bin/aerender",
+      projectPath: path.join(dir, "Virtual.aep"),
+      compName: "Main",
+      startFrame: 0,
+      endFrame: 1,
+      outputPath: outFile,
+      copyProjectImpl,
+      spawnImpl,
+    });
+    expect(copyProjectImpl).toHaveBeenCalledTimes(1);
+    expect(capturedProjectArg).not.toBe(path.join(dir, "Virtual.aep"));
+    await expect(fs.access(path.dirname(capturedProjectArg))).rejects.toThrow();
+
+    await expect(
+      runAerenderClip({
+        aerenderPath: "/usr/bin/aerender",
+        projectPath: path.join(dir, "DefinitelyMissing.aep"),
+        compName: "Main",
+        startFrame: 0,
+        endFrame: 1,
+        outputPath: outFile,
+        useTempProjectCopy: true,
+        spawnImpl: vi.fn(),
+      }),
+    ).rejects.toMatchObject({ code: "ERR_HOST_EXECUTION" });
+  });
 });
 
 describe("AeCepHostAdapter ae.get_live_context & ae.capture_clip", () => {
@@ -600,6 +718,12 @@ describe("AeCepHostAdapter ae.get_live_context & ae.capture_clip", () => {
             workAreaDurationSec: 10,
             selectedLayers: [{ index: 1, name: "Title", layerType: "text" }],
           },
+        });
+      }
+      if (method === AE_METHODS.RENDER_OVERLAY && params.mode === "preflight_render") {
+        return JSON.stringify({
+          ok: true,
+          data: { compName: "Hero Motion", missingFootage: [], rqCollisions: [] },
         });
       }
       if (method === AE_METHODS.CAPTURE_FRAME) {
@@ -807,6 +931,12 @@ describe("AeCepHostAdapter ae.get_live_context & ae.capture_clip", () => {
           },
         });
       }
+      if (method === AE_METHODS.RENDER_OVERLAY && params.mode === "preflight_render") {
+        return JSON.stringify({
+          ok: true,
+          data: { compName: "Crash Comp", missingFootage: [], rqCollisions: [] },
+        });
+      }
       if (method === AE_METHODS.CAPTURE_FRAME) {
         await fs.writeFile(String(params.outputPath), SAMPLE_PNG);
         return JSON.stringify({
@@ -897,7 +1027,13 @@ describe("AeCepHostAdapter ae.get_live_context & ae.capture_clip", () => {
     }
 
     const evalScript = vi.fn(async (script: string) => {
-      const { method } = parseAeDispatchScript(script);
+      const { method, params } = parseAeDispatchScript(script);
+      if (method === AE_METHODS.RENDER_OVERLAY && params.mode === "preflight_render") {
+        return JSON.stringify({
+          ok: true,
+          data: { compName: "Prune Comp", missingFootage: [], rqCollisions: [] },
+        });
+      }
       if (method === AE_METHODS.GET_LIVE_CONTEXT) {
         return JSON.stringify({
           ok: true,
@@ -1082,6 +1218,12 @@ describe("AeCepHostAdapter ae.get_live_context & ae.capture_clip", () => {
           },
         });
       }
+      if (method === AE_METHODS.RENDER_OVERLAY && params.mode === "preflight_render") {
+        return JSON.stringify({
+          ok: true,
+          data: { compName: "PreInvoke Guard Comp", missingFootage: [], rqCollisions: [] },
+        });
+      }
       if (method === AE_METHODS.CAPTURE_FRAME) {
         await fs.writeFile(String(params.outputPath), SAMPLE_PNG);
         return JSON.stringify({
@@ -1122,5 +1264,307 @@ describe("AeCepHostAdapter ae.get_live_context & ae.capture_clip", () => {
     expect(fallbackRes.clipPath).toBeNull();
     expect((fallbackRes.warnings as string[]).some((w) => /ENOENT/i.test(w))).toBe(true);
     expect(await fs.readFile(existingPath)).toEqual(originalBytes);
+  });
+
+  it("downsamples an 8x4 PNG to 4x2 purely in Node on ae.capture_frame({ scale: 0.5 }) without mutating comp.resolutionFactor", async () => {
+    const png8x4 = createSolidPng(8, 4, [20, 140, 220, 255]);
+    const sameRes = downsamplePngBuffer(png8x4, 1);
+    expect(sameRes.png).toBe(png8x4);
+    expect(sameRes.width).toBe(8);
+    expect(sameRes.height).toBe(4);
+    expect(downsamplePngBuffer(png8x4, 0).png).toBe(png8x4);
+    expect(downsamplePngBuffer(png8x4, Number.NaN).png).toBe(png8x4);
+    const png1x1 = createSolidPng(1, 1, [20, 140, 220, 255]);
+    const clamped1x1 = downsamplePngBuffer(png1x1, 0.5);
+    expect(clamped1x1.png).toBe(png1x1);
+    expect(clamped1x1.width).toBe(1);
+    expect(clamped1x1.height).toBe(1);
+
+    const dir = await makeTempDir();
+    const evalScript = vi.fn(async (script: string) => {
+      const { method, params } = parseAeDispatchScript(script);
+      if (method === AE_METHODS.CAPTURE_FRAME) {
+        await fs.writeFile(String(params.outputPath), png8x4);
+        return JSON.stringify({
+          ok: true,
+          data: { width: 8, height: 4, time: 0.5, compName: "Downsample Comp" },
+        });
+      }
+      throw new Error(`Unexpected method ${method}`);
+    });
+
+    const adapter = new AeCepHostAdapter({ evalScript, tempDir: dir });
+    const result = await adapter.execute<
+      Record<string, unknown>,
+      { base64: string; width: number; height: number; byteLength: number }
+    >(AE_METHODS.CAPTURE_FRAME, { scale: 0.5 }, readCtx);
+
+    const outBuf = Buffer.from(result.base64, "base64");
+    expect(result.width).toBe(4);
+    expect(result.height).toBe(2);
+    expect(outBuf.readUInt32BE(16)).toBe(4);
+    expect(outBuf.readUInt32BE(20)).toBe(2);
+    expect(result.byteLength).toBe(outBuf.byteLength);
+  });
+
+  it("flags duplicate PNG hashes across distinct timestamps via detectDuplicateFrameHashes, onWarning, and filmstrip_fallback warnings", async () => {
+    const pngA = createSolidPng(4, 4, [10, 20, 30, 255]);
+    const pngB = createSolidPng(4, 4, [200, 100, 50, 255]);
+
+    expect(
+      detectDuplicateFrameHashes([
+        { timeSec: 0, png: pngA },
+        { timeSec: 1, png: pngA },
+        { timeSec: 2, png: pngA },
+      ]),
+    ).toEqual({
+      duplicateCount: 2,
+      distinctTimestamps: 3,
+      allIdentical: true,
+    });
+
+    expect(
+      detectDuplicateFrameHashes([
+        { timeSec: 0, png: pngA },
+        { timeSec: 1, png: pngB },
+        { timeSec: 2, png: pngA },
+      ]),
+    ).toEqual({
+      duplicateCount: 1,
+      distinctTimestamps: 3,
+      allIdentical: false,
+    });
+
+    expect(
+      detectDuplicateFrameHashes([
+        { timeSec: 0, png: pngA },
+        { timeSec: 0, png: pngA },
+        { timeSec: 1, png: pngB },
+      ]),
+    ).toEqual({
+      duplicateCount: 0,
+      distinctTimestamps: 2,
+      allIdentical: false,
+    });
+
+    const dir = await makeTempDir();
+    const warningsSeen: string[] = [];
+    const evalScript = vi.fn(async (script: string) => {
+      const { method, params } = parseAeDispatchScript(script);
+      if (method === AE_METHODS.GET_LIVE_CONTEXT) {
+        return JSON.stringify({
+          ok: true,
+          data: {
+            hasActiveComp: true,
+            comp: {
+              id: 21,
+              name: "Static Or Stale Comp",
+              width: 1920,
+              height: 1080,
+              frameRate: 30,
+              duration: 5,
+              numLayers: 1,
+            },
+            projectPath: null,
+            playheadSec: 0,
+            timecode: "00:00:00:00",
+            workAreaStartSec: 0,
+            workAreaDurationSec: 5,
+            selectedLayers: [],
+          },
+        });
+      }
+      if (method === AE_METHODS.CAPTURE_FRAME) {
+        await fs.writeFile(String(params.outputPath), pngA);
+        return JSON.stringify({
+          ok: true,
+          data: {
+            width: 4,
+            height: 4,
+            time: typeof params.time === "number" ? params.time : 0,
+            compName: "Static Or Stale Comp",
+          },
+        });
+      }
+      throw new Error(`Unexpected method ${method}`);
+    });
+
+    const adapter = new AeCepHostAdapter({
+      evalScript,
+      tempDir: dir,
+      onWarning: (msg) => warningsSeen.push(msg),
+    });
+
+    const sheetRes = await adapter.execute<Record<string, unknown>, Record<string, unknown>>(
+      AE_METHODS.CAPTURE_FRAME,
+      { times: [0, 1, 2], scale: 1 },
+      readCtx,
+    );
+    expect("warnings" in sheetRes).toBe(false);
+    expect(warningsSeen.some((w) => /identical frame bytes/i.test(w))).toBe(true);
+
+    const clipRes = await adapter.execute<Record<string, unknown>, { warnings: string[] }>(
+      AE_METHODS.CAPTURE_CLIP,
+      { startSec: 0, endSec: 2, filmstripCount: 3, allowFilmstripFallback: true },
+      readCtx,
+    );
+    expect(
+      clipRes.warnings.some((w) => /identical frame bytes across distinct timestamps/i.test(w)),
+    ).toBe(true);
+  });
+
+  it("aborts executeCaptureClip before spawning aerender on preflight missing footage or RQ collision", async () => {
+    const dir = await makeTempDir();
+    let preflightData: Record<string, unknown> = {
+      compName: "Preflight Comp",
+      missingFootage: [
+        { layerName: "Broken B-Roll", itemName: "missing.mov", path: "D:\\missing.mov" },
+      ],
+      rqCollisions: [],
+    };
+    const aerenderRunner = vi.fn();
+    const evalScript = vi.fn(async (script: string) => {
+      const { method, params } = parseAeDispatchScript(script);
+      if (method === AE_METHODS.GET_LIVE_CONTEXT) {
+        return JSON.stringify({
+          ok: true,
+          data: {
+            hasActiveComp: true,
+            comp: {
+              id: 30,
+              name: "Preflight Comp",
+              width: 1920,
+              height: 1080,
+              frameRate: 30,
+              duration: 5,
+              numLayers: 1,
+            },
+            projectPath: "D:\\Projects\\Preflight.aep",
+            playheadSec: 0,
+            timecode: "00:00:00:00",
+            workAreaStartSec: 0,
+            workAreaDurationSec: 5,
+            selectedLayers: [],
+          },
+        });
+      }
+      if (method === AE_METHODS.RENDER_OVERLAY && params.mode === "preflight_render") {
+        return JSON.stringify({ ok: true, data: preflightData });
+      }
+      throw new Error(`Unexpected method ${method}`);
+    });
+
+    const adapter = new AeCepHostAdapter({
+      evalScript,
+      tempDir: dir,
+      findAerenderImpl: async () => "C:\\Program Files\\Adobe\\AE\\aerender.exe",
+      aerenderRunner,
+    });
+
+    await expect(
+      adapter.execute(
+        AE_METHODS.CAPTURE_CLIP,
+        { startSec: 0, endSec: 2, allowFilmstripFallback: false },
+        readCtx,
+      ),
+    ).rejects.toMatchObject({
+      code: "ERR_HOST_EXECUTION",
+      message: expect.stringMatching(/missing footage/i),
+    });
+    expect(aerenderRunner).not.toHaveBeenCalled();
+
+    preflightData = {
+      compName: "Preflight Comp",
+      missingFootage: [],
+      rqCollisions: [{ rqIndex: 1, status: 3015, outputModuleIndex: 1, outputPath: "D:\\out.mp4" }],
+    };
+    await expect(
+      adapter.execute(
+        AE_METHODS.CAPTURE_CLIP,
+        { startSec: 0, endSec: 2, allowFilmstripFallback: false },
+        readCtx,
+      ),
+    ).rejects.toMatchObject({
+      code: "ERR_HOST_EXECUTION",
+      message: expect.stringMatching(/Render Queue/i),
+    });
+    expect(aerenderRunner).not.toHaveBeenCalled();
+  });
+
+  it("preserves a pre-existing caller-supplied outputPath when temp .aep copy fails before aerender spawns", async () => {
+    const dir = await makeTempDir();
+    const existingOutput = path.join(dir, "keep-existing-clip.mp4");
+    const originalBytes = Buffer.from("existing-user-clip-must-survive");
+    await fs.writeFile(existingOutput, originalBytes);
+
+    const missingProjectPath = path.join(dir, "MissingLiveProject.aep");
+    const evalScript = vi.fn(async (script: string) => {
+      const { method, params } = parseAeDispatchScript(script);
+      if (method === AE_METHODS.GET_LIVE_CONTEXT) {
+        return JSON.stringify({
+          ok: true,
+          data: {
+            hasActiveComp: true,
+            comp: {
+              id: 31,
+              name: "Copy Fail Comp",
+              width: 1920,
+              height: 1080,
+              frameRate: 30,
+              duration: 5,
+              numLayers: 1,
+            },
+            projectPath: missingProjectPath,
+            playheadSec: 0,
+            timecode: "00:00:00:00",
+            workAreaStartSec: 0,
+            workAreaDurationSec: 5,
+            selectedLayers: [],
+          },
+        });
+      }
+      if (method === AE_METHODS.RENDER_OVERLAY && params.mode === "preflight_render") {
+        return JSON.stringify({
+          ok: true,
+          data: { compName: "Copy Fail Comp", missingFootage: [], rqCollisions: [] },
+        });
+      }
+      throw new Error(`Unexpected method ${method}`);
+    });
+
+    const spawnImpl = vi.fn();
+    const adapter = new AeCepHostAdapter({
+      evalScript,
+      tempDir: dir,
+      findAerenderImpl: async () => "/usr/bin/aerender",
+      aerenderRunner: (opts) =>
+        runAerenderClip({
+          ...opts,
+          useTempProjectCopy: true,
+          copyProjectImpl: async () => {
+            throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+          },
+          spawnImpl,
+        }),
+    });
+
+    await expect(
+      adapter.execute(
+        AE_METHODS.CAPTURE_CLIP,
+        {
+          startSec: 0,
+          endSec: 2,
+          outputPath: existingOutput,
+          allowFilmstripFallback: false,
+        },
+        readCtx,
+      ),
+    ).rejects.toMatchObject({
+      code: "ERR_HOST_EXECUTION",
+      message: expect.stringMatching(/copy After Effects project to private temp path/i),
+    });
+
+    expect(spawnImpl).not.toHaveBeenCalled();
+    expect(await fs.readFile(existingOutput)).toEqual(originalBytes);
   });
 });

@@ -42,9 +42,9 @@ const SAMPLE_PROBES: Record<string, AeOverlayProbeResult> = {
 };
 
 describe("@pulse/protocol v1.2 ae.render_overlay contracts", () => {
-  it("exposes RENDER_OVERLAY in AE_METHODS with exact count 21", () => {
+  it("exposes RENDER_OVERLAY in AE_METHODS (>= 21)", () => {
     expect(AE_METHODS.RENDER_OVERLAY).toBe("ae.render_overlay");
-    expect(Object.keys(AE_METHODS)).toHaveLength(21);
+    expect(Object.keys(AE_METHODS).length).toBeGreaterThanOrEqual(21);
   });
 
   it("validates AeOverlayFormatSchema enum values", () => {

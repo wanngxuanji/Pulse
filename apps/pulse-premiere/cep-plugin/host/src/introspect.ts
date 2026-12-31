@@ -5,14 +5,140 @@ import {
   parseTimebaseTicks,
   readTimeSeconds,
   readTimeTicks,
+  readUndoStackIndex,
   secondsToTimecode,
   ticksToSeconds,
   timebaseToFrameRate,
   tryEnableQe,
 } from "./ticks";
 
+export { readUndoStackIndex };
+
 export function isArray(value: unknown): value is unknown[] {
   return Object.prototype.toString.call(value) === "[object Array]";
+}
+
+export function trimHostString(value: string): string {
+  return String(value || "").replace(/^\s+|\s+$/g, "");
+}
+
+export function foldHostString(value: string): string {
+  var lower = trimHostString(value).toLowerCase();
+  var out = "";
+  for (var i = 0; i < lower.length; i += 1) {
+    var ch = lower.charAt(i);
+    if (ch === "á" || ch === "à" || ch === "â" || ch === "ä" || ch === "ã" || ch === "å") {
+      out += "a";
+    } else if (ch === "é" || ch === "è" || ch === "ê" || ch === "ë") {
+      out += "e";
+    } else if (ch === "í" || ch === "ì" || ch === "î" || ch === "ï") {
+      out += "i";
+    } else if (ch === "ó" || ch === "ò" || ch === "ô" || ch === "ö" || ch === "õ") {
+      out += "o";
+    } else if (ch === "ú" || ch === "ù" || ch === "û" || ch === "ü") {
+      out += "u";
+    } else if (ch === "ç") {
+      out += "c";
+    } else if (ch === "ñ") {
+      out += "n";
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+function startsWithString(value: string, prefix: string): boolean {
+  return value.length >= prefix.length && value.slice(0, prefix.length) === prefix;
+}
+
+function isSingleIntrinsicLabel(rawLabel: string): boolean {
+  var folded = foldHostString(rawLabel);
+  if (folded.length === 0) {
+    return false;
+  }
+  if (
+    folded === "motion" ||
+    folded === "opacity" ||
+    folded === "time remapping" ||
+    folded === "volume" ||
+    folded === "channel volume" ||
+    folded === "panner" ||
+    folded === "audio panner" ||
+    folded === "audio balance" ||
+    folded === "internal audio balance" ||
+    folded === "internal audio panner" ||
+    folded === "ae.adbe motion" ||
+    folded === "ae.adbe opacity" ||
+    folded === "ae.adbe time remapping" ||
+    folded === "ae.adbe volume" ||
+    folded === "adbe audio volume" ||
+    folded === "adbe audio panner" ||
+    folded === "adbe audio channel volume"
+  ) {
+    return true;
+  }
+  if (
+    startsWithString(folded, "internal volume") ||
+    startsWithString(folded, "internal channel volume")
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Returns true only for true Premiere Pro intrinsic video/audio components.
+ * Deliberately allows real removable "Internal " audio effects such as
+ * "Internal Highpass", "Internal Parametric EQ", and "Internal Parameteric EQ".
+ */
+export function isIntrinsicComponentName(displayName: string, matchName?: string): boolean {
+  if (isSingleIntrinsicLabel(displayName)) {
+    return true;
+  }
+  if (typeof matchName === "string" && isSingleIntrinsicLabel(matchName)) {
+    return true;
+  }
+  return false;
+}
+
+function isVolumeComponentLabel(rawLabel: string): boolean {
+  var folded = foldHostString(rawLabel);
+  if (
+    folded === "volume" ||
+    folded === "ae.adbe volume" ||
+    folded === "adbe audio volume" ||
+    startsWithString(folded, "internal volume")
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Tags inspected Premiere clip effect parameters with their value scale.
+ * - Volume > Level -> "linear_db_unity_0_1778"
+ * - Non-intrinsic audio effect params -> "normalized_0_1"
+ * - Other intrinsic audio params -> "native"
+ */
+export function classifyClipEffectParamValueScale(
+  mediaType: string,
+  compDisplayName: string,
+  compMatchName: string,
+  propDisplayName: string,
+): string | undefined {
+  var propFolded = foldHostString(propDisplayName);
+  var isVolume = isVolumeComponentLabel(compDisplayName) || isVolumeComponentLabel(compMatchName);
+  if (isVolume && propFolded === "level") {
+    return "linear_db_unity_0_1778";
+  }
+  if (mediaType === "audio") {
+    if (!isIntrinsicComponentName(compDisplayName, compMatchName)) {
+      return "normalized_0_1";
+    }
+    return "native";
+  }
+  return undefined;
 }
 
 export function requireProject(): PremiereProject {
@@ -38,21 +164,6 @@ export function resolveSequence(sequenceId?: unknown): PremiereSequence {
     return project.activeSequence;
   }
   throw makeHostError("ERR_HOST_EXECUTION", "No active Premiere Pro sequence");
-}
-
-export function readUndoStackIndex(): number | null {
-  var q = tryEnableQe();
-  if (q && q.project && typeof q.project.undoStackIndex === "function") {
-    try {
-      var idx = q.project.undoStackIndex();
-      if (typeof idx === "number" && isFinite(idx) && idx >= 0) {
-        return Math.floor(idx);
-      }
-    } catch (err) {
-      void err;
-    }
-  }
-  return null;
 }
 
 export function summarizeSequence(seq: PremiereSequence): Record<string, unknown> {

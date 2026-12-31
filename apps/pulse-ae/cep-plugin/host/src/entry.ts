@@ -1,6 +1,9 @@
 /* eslint-disable no-var */
 import { handleBatchExecute } from "./batch";
+import { handleEssentialGraphics } from "./essential-graphics";
 import {
+  enterSuppressDialogs,
+  exitSuppressDialogs,
   handleGetCompDetail,
   handleGetEditContext,
   handleGetLayerProperties,
@@ -38,6 +41,7 @@ function isKnownErrorCode(code: string): boolean {
 }
 
 function dispatch(jsonPayload: string): string {
+  var aeWarnings: string[] = [];
   try {
     var parsed: unknown;
     try {
@@ -66,75 +70,126 @@ function dispatch(jsonPayload: string): string {
         : {};
 
     var data: unknown;
-    switch (method) {
-      case "ae.health_check":
-        data = handleHealthCheck();
-        break;
-      case "ae.get_project_state":
-        data = handleGetProjectState();
-        break;
-      case "ae.list_effects":
-        data = handleListEffects(params);
-        break;
-      case "ae.get_comp_detail":
-        data = handleGetCompDetail(params);
-        break;
-      case "ae.get_layer_properties":
-        data = handleGetLayerProperties(params);
-        break;
-      case "ae.get_live_context":
-        data = handleGetLiveContext(params);
-        break;
-      case "ae.get_edit_context":
-        data = handleGetEditContext(params);
-        break;
-      case "ae.create_comp":
-        data = handleCreateComp(params);
-        break;
-      case "ae.add_layer":
-        data = handleAddLayer(params);
-        break;
-      case "ae.apply_effect":
-        data = handleApplyEffect(params);
-        break;
-      case "ae.set_property":
-        data = handleSetProperty(params);
-        break;
-      case "ae.undo_last":
-        data = handleUndoLast();
-        break;
-      case "ae.capture_frame":
-        data = handleCaptureFrame(params);
-        break;
-      case "ae.render_overlay":
-        data = handleRenderOverlay(params);
-        break;
-      case "ae.modify_layer":
-        data = handleModifyLayer(params);
-        break;
-      case "ae.precompose":
-        data = handlePrecompose(params);
-        break;
-      case "ae.style_text":
-        data = handleStyleText(params);
-        break;
-      case "ae.text_animate":
-        data = handleTextAnimate(params);
-        break;
-      case "ae.mask_and_matte":
-        data = handleMaskAndMatte(params);
-        break;
-      case "ae.batch_execute":
-        data = handleBatchExecute(params);
-        break;
-      default:
-        throw makeHostError("ERR_INVALID_PARAMS", "Unknown After Effects method: " + method);
+    var hadPrevOnError = false;
+    var prevOnError: unknown = null;
+    var installedOnError = false;
+    var suppressedDialogs = false;
+
+    if (typeof app !== "undefined" && app) {
+      try {
+        prevOnError = app.onError;
+        hadPrevOnError = true;
+        app.onError = function (aeErr: unknown) {
+          try {
+            if (aeWarnings.length < 50) {
+              if (aeErr && typeof aeErr === "object" && "message" in aeErr) {
+                aeWarnings.push(String((aeErr as Error).message));
+              } else {
+                aeWarnings.push(String(aeErr));
+              }
+            }
+          } catch (collectErr) {
+            void collectErr;
+          }
+        };
+        installedOnError = true;
+      } catch (hookErr) {
+        void hookErr;
+      }
+      suppressedDialogs = enterSuppressDialogs();
     }
 
-    return jsonStringify({
+    try {
+      switch (method) {
+        case "ae.health_check":
+          data = handleHealthCheck();
+          break;
+        case "ae.get_project_state":
+          data = handleGetProjectState();
+          break;
+        case "ae.list_effects":
+          data = handleListEffects(params);
+          break;
+        case "ae.get_comp_detail":
+          data = handleGetCompDetail(params);
+          break;
+        case "ae.get_layer_properties":
+          data = handleGetLayerProperties(params);
+          break;
+        case "ae.get_live_context":
+          data = handleGetLiveContext(params);
+          break;
+        case "ae.get_edit_context":
+          data = handleGetEditContext(params);
+          break;
+        case "ae.create_comp":
+          data = handleCreateComp(params);
+          break;
+        case "ae.add_layer":
+          data = handleAddLayer(params);
+          break;
+        case "ae.apply_effect":
+          data = handleApplyEffect(params);
+          break;
+        case "ae.set_property":
+          data = handleSetProperty(params);
+          break;
+        case "ae.undo_last":
+          data = handleUndoLast();
+          break;
+        case "ae.capture_frame":
+          data = handleCaptureFrame(params);
+          break;
+        case "ae.render_overlay":
+          data = handleRenderOverlay(params);
+          break;
+        case "ae.essential_graphics":
+          data = handleEssentialGraphics(params);
+          break;
+        case "ae.modify_layer":
+          data = handleModifyLayer(params);
+          break;
+        case "ae.precompose":
+          data = handlePrecompose(params);
+          break;
+        case "ae.style_text":
+          data = handleStyleText(params);
+          break;
+        case "ae.text_animate":
+          data = handleTextAnimate(params);
+          break;
+        case "ae.mask_and_matte":
+          data = handleMaskAndMatte(params);
+          break;
+        case "ae.batch_execute":
+          data = handleBatchExecute(params);
+          break;
+        default:
+          throw makeHostError("ERR_INVALID_PARAMS", "Unknown After Effects method: " + method);
+      }
+    } finally {
+      exitSuppressDialogs(suppressedDialogs);
+      if (installedOnError && hadPrevOnError && typeof app !== "undefined" && app) {
+        try {
+          if (typeof prevOnError === "function") {
+            app.onError = prevOnError as (err: unknown) => void;
+          } else {
+            app.onError = null;
+          }
+        } catch (restoreErr) {
+          void restoreErr;
+        }
+      }
+    }
+
+    var okEnvelope: Record<string, unknown> = {
       ok: true,
       data: data,
-    });
+    };
+    if (aeWarnings.length > 0) {
+      okEnvelope.warnings = aeWarnings;
+    }
+    return jsonStringify(okEnvelope);
   } catch (err) {
     var rawCode =
       err && typeof err === "object" && "pulseCode" in err
@@ -145,13 +200,17 @@ function dispatch(jsonPayload: string): string {
       err && typeof err === "object" && "message" in err
         ? String((err as Error).message)
         : String(err);
-    return jsonStringify({
+    var errEnvelope: Record<string, unknown> = {
       ok: false,
       error: {
         code: code,
         message: message.length > 0 ? message : code,
       },
-    });
+    };
+    if (aeWarnings.length > 0) {
+      errEnvelope.warnings = aeWarnings;
+    }
+    return jsonStringify(errEnvelope);
   }
 }
 

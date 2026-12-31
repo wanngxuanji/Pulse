@@ -145,6 +145,58 @@ export function secondsToTimecode(
   return pad2(hours) + ":" + pad2(mins) + ":" + pad2(secs) + ":" + pad2(frames);
 }
 
+export function alignDurationToFrameGrid(
+  seconds: number,
+  timebaseTicks: string | number | undefined,
+): { frames: number; durationSec: number; timecode: string } {
+  var frameTicks = parseTimebaseTicks(timebaseTicks);
+  var rawFrames = Math.round((seconds * TICKS_PER_SECOND) / frameTicks);
+  var frames = rawFrames >= 1 ? rawFrames : 1;
+  var alignedSec = (frames * frameTicks) / TICKS_PER_SECOND;
+  return {
+    frames: frames,
+    durationSec: alignedSec,
+    timecode: secondsToTimecode(alignedSec, frameTicks),
+  };
+}
+
+export function readUndoStackIndex(): number | null {
+  var q = tryEnableQe();
+  if (q && q.project && typeof q.project.undoStackIndex === "function") {
+    try {
+      var idx = q.project.undoStackIndex();
+      if (typeof idx === "number" && isFinite(idx) && idx >= 0) {
+        return Math.floor(idx);
+      }
+    } catch (err) {
+      void err;
+    }
+  }
+  return null;
+}
+
+export function attachCommitReceipt(
+  result: Record<string, unknown>,
+  verified: boolean,
+  undoBefore: number | null,
+  undoAfter: number | null,
+): Record<string, unknown> {
+  if (undoBefore !== null) {
+    result.undoStackBefore = undoBefore;
+  }
+  if (undoAfter !== null) {
+    result.undoStackAfter = undoAfter;
+  }
+  var commitState = "not_applied";
+  if (verified) {
+    commitState = "verified";
+  } else if (undoBefore !== null && undoAfter !== null && undoAfter > undoBefore) {
+    commitState = "committed_unverified";
+  }
+  result.commitState = commitState;
+  return result;
+}
+
 export function writeClipSpan(
   clip: PremiereTrackItem,
   wantedStartSec: number,
@@ -224,9 +276,29 @@ export function findQeSequence(domSeq: PremiereSequence): PremiereQeSequence {
     }
   }
   if (typeof qeProj.getActiveSequence === "function") {
-    var active = qeProj.getActiveSequence();
-    if (active) {
-      return active;
+    var active: PremiereQeSequence | null | undefined = null;
+    try {
+      active = qeProj.getActiveSequence();
+    } catch (activeErr) {
+      void activeErr;
+      active = null;
+    }
+    if (active && targetId.length > 0) {
+      var activeGuid = "";
+      try {
+        activeGuid = String(active.guid || "");
+      } catch (guidErr) {
+        void guidErr;
+        activeGuid = "";
+      }
+      if (activeGuid === targetId) {
+        return active;
+      }
+      var reportedGuid = activeGuid.length > 0 ? activeGuid : "<missing>";
+      throw makeHostError(
+        "ERR_HOST_EXECUTION",
+        "QE active sequence GUID mismatch: expected " + targetId + ", got " + reportedGuid,
+      );
     }
   }
   throw makeHostError("ERR_HOST_EXECUTION", "Unable to resolve QE sequence for " + targetId);

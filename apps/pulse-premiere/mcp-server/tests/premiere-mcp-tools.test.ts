@@ -366,6 +366,7 @@ describe("@pulse/premiere-mcp tools", () => {
       "premiere_checkpoint_sequence",
       "premiere_manage_tracks",
       "premiere_edit_clips",
+      "premiere_apply_effect_or_transition",
       "premiere_batch_execute",
     ]) {
       expect(byName.get(name)?.annotations?.readOnlyHint, `${name} readOnlyHint`).toBe(false);
@@ -379,7 +380,6 @@ describe("@pulse/premiere-mcp tools", () => {
       "premiere_place_clips",
       "premiere_razor_timeline",
       "premiere_set_clip_motion",
-      "premiere_apply_effect_or_transition",
       "premiere_manage_markers",
       "premiere_create_caption_track",
       "premiere_export_sequence",
@@ -750,6 +750,7 @@ describe("@pulse/premiere-mcp tools", () => {
       PREMIERE_METHODS.EDIT_CLIPS,
       PREMIERE_METHODS.MANAGE_TRACKS,
       PREMIERE_METHODS.CHECKPOINT_SEQUENCE,
+      PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
     ]) {
       expect(resolvePremiereToolTier(method, { action: "$m.marker.name" })).toBe("destructive");
       expect(
@@ -761,6 +762,33 @@ describe("@pulse/premiere-mcp tools", () => {
     expect(resolvePremiereToolTier(PREMIERE_METHODS.EDIT_CLIPS)).toBe("mutate");
     expect(resolvePremiereToolTier(PREMIERE_METHODS.MANAGE_TRACKS)).toBe("mutate");
     expect(resolvePremiereToolTier(PREMIERE_METHODS.CHECKPOINT_SEQUENCE)).toBe("mutate");
+    expect(resolvePremiereToolTier(PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION)).toBe("mutate");
+    expect(
+      resolvePremiereToolTier(PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION, { action: "apply" }),
+    ).toBe("mutate");
+    expect(
+      resolvePremiereToolTier(PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION, { action: "set" }),
+    ).toBe("mutate");
+    expect(
+      resolvePremiereToolTier(PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION, { action: "remove" }),
+    ).toBe("destructive");
+    expect(
+      resolvePremiereToolTier(PREMIERE_METHODS.BATCH_EXECUTE, {
+        steps: [
+          {
+            method: PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
+            params: {
+              kind: "effect",
+              action: "remove",
+              mediaType: "video",
+              trackIndex: 0,
+              clipIndex: 0,
+              name: "Gaussian Blur",
+            },
+          },
+        ],
+      }),
+    ).toBe("destructive");
   });
 
   it("emits native MCP image block and concise JSON metadata for premiere_capture_frame (inline fallback)", async () => {

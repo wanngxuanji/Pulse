@@ -24,8 +24,8 @@ import {
 } from "../cep-deploy.js";
 import {
   CEP_BUNDLE_IDS,
-  MACOS_ADOBE_APP_BUNDLES,
   UXP_BUNDLE_ID,
+  discoverAdobeInstallPaths,
   resolveMcpConfigPath,
   resolvePulsePaths,
 } from "../paths.js";
@@ -59,6 +59,36 @@ export interface DoctorReport {
   checks: DoctorCheck[];
 }
 
+const DEFAULT_MAX_CEP_LOG_FILES = 20;
+const DEFAULT_MAX_CEP_LOG_BYTES = 256 * 1024;
+const CEP_LOG_FILE_PATTERN = /^(?:CEP|CSXS).*\.log$/i;
+const CEP_HOST_LOG_PATTERN = /^(?:CEP|CSXS)\d+-.*\.log$/i;
+const SIGNATURE_FAILURE_PATTERN =
+  /(?:signature verification failed|is not properly signed|invalid signature)/i;
+const PULSE_EXTENSION_ID_PATTERN = /\b(com\.pulse\.(?:premiere|ae)(?:\.uxp)?)\b/i;
+
+export interface CepSignatureFailureHit {
+  logFile: string;
+  lineNumber: number;
+  extensionId: string | null;
+  line: string;
+}
+
+export interface ScanCepSignatureFailureLogsOptions {
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  homeDir?: string;
+  logDirs?: string[];
+  maxFiles?: number;
+  maxBytesPerFile?: number;
+}
+
+export interface ScanCepSignatureFailureLogsResult {
+  scannedDirs: string[];
+  scannedFiles: string[];
+  failures: CepSignatureFailureHit[];
+}
+
 export interface DoctorOptions {
   projectDir?: string;
   homeDir?: string;
@@ -79,6 +109,8 @@ export interface DoctorOptions {
     premiere?: string[];
     afterEffects?: string[];
   };
+  cepLogDirs?: string[];
+  macApplicationsDir?: string;
   execFileImpl?: ExecFileFn;
 }
 
@@ -91,43 +123,150 @@ async function pathExists(targetPath: string): Promise<boolean> {
   }
 }
 
-function getDefaultAdobePaths(
+function resolveDefaultCepLogDirs(
   platform: NodeJS.Platform,
   env: NodeJS.ProcessEnv,
-): { premiere: string[]; afterEffects: string[] } {
+  homeDir: string,
+): string[] {
+  const dirs: string[] = [];
+  const seen = new Set<string>();
+  const add = (raw: string | undefined) => {
+    const trimmed = raw?.trim();
+    if (!trimmed) {
+      return;
+    }
+    const resolved = path.resolve(trimmed);
+    const key = platform === "win32" || platform === "darwin" ? resolved.toLowerCase() : resolved;
+    if (!seen.has(key)) {
+      seen.add(key);
+      dirs.push(resolved);
+    }
+  };
+
   if (platform === "win32") {
-    const programFiles = env.ProgramFiles?.trim() || "C:\\Program Files";
-    const programFilesX86 = env["ProgramFiles(x86)"]?.trim() || "C:\\Program Files (x86)";
-    return {
-      premiere: [
-        path.join(programFiles, "Adobe", "Adobe Premiere Pro 2025", "Adobe Premiere Pro.exe"),
-        path.join(programFilesX86, "Adobe", "Adobe Premiere Pro 2025", "Adobe Premiere Pro.exe"),
-      ],
-      afterEffects: [
-        path.join(
-          programFiles,
-          "Adobe",
-          "Adobe After Effects 2025",
-          "Support Files",
-          "AfterFX.exe",
-        ),
-        path.join(
-          programFilesX86,
-          "Adobe",
-          "Adobe After Effects 2025",
-          "Support Files",
-          "AfterFX.exe",
-        ),
-      ],
-    };
+    add(env.TEMP);
+    add(env.TMP);
+    const appData = env.APPDATA?.trim() || path.join(homeDir, "AppData", "Roaming");
+    add(path.join(appData, "Adobe", "CEP", "logs"));
+  } else if (platform === "darwin") {
+    add(path.join(homeDir, "Library", "Logs", "CSXS"));
   }
-  if (platform === "darwin") {
-    return {
-      premiere: [MACOS_ADOBE_APP_BUNDLES.premiere],
-      afterEffects: [MACOS_ADOBE_APP_BUNDLES["after-effects"]],
-    };
+
+  return dirs;
+}
+
+async function readLogTailUtf8(filePath: string, maxBytes: number): Promise<string> {
+  let handle: fs.FileHandle | null = null;
+  try {
+    handle = await fs.open(filePath, "r");
+    const info = await handle.stat();
+    if (!info.isFile() || info.size === 0) {
+      return "";
+    }
+    const readSize = Math.min(info.size, maxBytes);
+    const offset = info.size - readSize;
+    const buffer = Buffer.allocUnsafe(readSize);
+    const { bytesRead } = await handle.read(buffer, 0, readSize, offset);
+    let text = buffer.subarray(0, bytesRead).toString("utf8");
+    if (offset > 0) {
+      const firstNewline = text.indexOf("\n");
+      if (firstNewline >= 0) {
+        text = text.slice(firstNewline + 1);
+      }
+    }
+    return text;
+  } finally {
+    if (handle !== null) {
+      await handle.close();
+    }
   }
-  return { premiere: [], afterEffects: [] };
+}
+
+/**
+ * Scans Adobe CEP log directories on Windows (`%TEMP%`, `%TMP%`, `%APPDATA%\Adobe\CEP\logs`)
+ * and macOS (`~/Library/Logs/CSXS/`) for Pulse extension signature verification failures.
+ */
+export async function scanCepSignatureFailureLogs(
+  options: ScanCepSignatureFailureLogsOptions = {},
+): Promise<ScanCepSignatureFailureLogsResult> {
+  const platform = options.platform ?? process.platform;
+  const env = options.env ?? process.env;
+  const homeDir = options.homeDir
+    ? path.resolve(options.homeDir)
+    : resolvePulsePaths({ platform, env }).homeDir;
+  const scannedDirs = options.logDirs
+    ? options.logDirs.map((dir) => path.resolve(dir))
+    : resolveDefaultCepLogDirs(platform, env, homeDir);
+  const maxFiles = Math.max(0, options.maxFiles ?? DEFAULT_MAX_CEP_LOG_FILES);
+  const maxBytesPerFile = Math.max(1024, options.maxBytesPerFile ?? DEFAULT_MAX_CEP_LOG_BYTES);
+
+  const candidates: Array<{ filePath: string; mtimeMs: number; isHostLog: boolean }> = [];
+  for (const dir of scannedDirs) {
+    let entries: string[];
+    try {
+      entries = await fs.readdir(dir);
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (!CEP_LOG_FILE_PATTERN.test(entry)) {
+        continue;
+      }
+      const filePath = path.join(dir, entry);
+      try {
+        const info = await fs.stat(filePath);
+        if (info.isFile()) {
+          candidates.push({
+            filePath,
+            mtimeMs: info.mtimeMs,
+            isHostLog: CEP_HOST_LOG_PATTERN.test(entry),
+          });
+        }
+      } catch {
+        // Ignore unreadable or vanishing log files.
+      }
+    }
+  }
+
+  candidates.sort((a, b) => {
+    if (a.isHostLog !== b.isHostLog) {
+      return a.isHostLog ? -1 : 1;
+    }
+    return b.mtimeMs - a.mtimeMs;
+  });
+  const selectedFiles = candidates.slice(0, maxFiles);
+  const scannedFiles: string[] = [];
+  const failures: CepSignatureFailureHit[] = [];
+
+  for (const item of selectedFiles) {
+    let content: string;
+    try {
+      content = await readLogTailUtf8(item.filePath, maxBytesPerFile);
+    } catch {
+      continue;
+    }
+    scannedFiles.push(item.filePath);
+
+    const lines = content.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i] ?? "";
+      if (!SIGNATURE_FAILURE_PATTERN.test(line)) {
+        continue;
+      }
+      const pulseMatch = PULSE_EXTENSION_ID_PATTERN.exec(line);
+      if (!pulseMatch?.[1]) {
+        continue;
+      }
+      failures.push({
+        logFile: item.filePath,
+        lineNumber: i + 1,
+        extensionId: pulseMatch[1],
+        line: line.trim().slice(0, 300),
+      });
+    }
+  }
+
+  return { scannedDirs, scannedFiles, failures };
 }
 
 function parseNodeMajor(version: string): number | null {
@@ -198,8 +337,9 @@ async function checkCsxsDebugMode(
   execImpl: ExecFileFn,
 ): Promise<DoctorCheck> {
   if (platform === "darwin") {
-    const domainResults: Record<string, boolean> = {};
+    const domainResults: Record<string, { enabled: boolean; type?: string }> = {};
     const missingDomains: string[] = [];
+    const wrongTypeDomains: Array<{ domain: string; type: string }> = [];
 
     for (const domain of CSXS_MACOS_DOMAINS) {
       try {
@@ -207,15 +347,52 @@ async function checkCsxsDebugMode(
           windowsHide: true,
           timeout: 10_000,
         });
-        const enabled = stdout.trim() === "1";
-        domainResults[domain] = enabled;
-        if (!enabled) {
+        const value = stdout.trim();
+        let reportedType: string | undefined;
+        try {
+          const typeResult = await execImpl("defaults", ["read-type", domain, "PlayerDebugMode"], {
+            windowsHide: true,
+            timeout: 10_000,
+          });
+          const rawType = typeResult.stdout.trim();
+          const typeMatch = /^Type is\s+(.+)$/i.exec(rawType);
+          if (typeMatch?.[1]) {
+            reportedType = rawType;
+            if (!/^string$/i.test(typeMatch[1].trim())) {
+              wrongTypeDomains.push({ domain, type: rawType });
+            }
+          }
+        } catch {
+          // Older mocks or environments may not expose `read-type`; do not treat as fatal.
+        }
+
+        const isWrongType = wrongTypeDomains.some((item) => item.domain === domain);
+        const enabled = !isWrongType && value === "1";
+        domainResults[domain] = {
+          enabled,
+          ...(reportedType !== undefined ? { type: reportedType } : {}),
+        };
+        if (!enabled && !isWrongType) {
           missingDomains.push(domain);
         }
       } catch {
-        domainResults[domain] = false;
+        domainResults[domain] = { enabled: false };
         missingDomains.push(domain);
       }
+    }
+
+    if (wrongTypeDomains.length > 0) {
+      const fixCommands = wrongTypeDomains
+        .map((item) => `defaults write ${item.domain} PlayerDebugMode -string 1`)
+        .join(" && ");
+      return {
+        id: "csxs-debug-mode",
+        name: "macOS CSXS PlayerDebugMode",
+        status: "fail",
+        message: `PlayerDebugMode has wrong plist type (must be string "1") for: ${wrongTypeDomains.map((d) => `${d.domain} (${d.type})`).join(", ")}`,
+        hint: `Run 'pulse setup' or '${fixCommands}' so PlayerDebugMode is stored as a string "1".`,
+        details: { domains: domainResults, wrongTypeDomains },
+      };
     }
 
     if (missingDomains.length === 0) {
@@ -223,13 +400,13 @@ async function checkCsxsDebugMode(
         id: "csxs-debug-mode",
         name: "macOS CSXS PlayerDebugMode",
         status: "pass",
-        message: "PlayerDebugMode=1 enabled for com.adobe.CSXS.11 and com.adobe.CSXS.12",
-        details: { domains: domainResults },
+        message: "PlayerDebugMode=1 (string) enabled for com.adobe.CSXS.9-15",
+        details: { domains: domainResults, wrongTypeDomains: [] },
       };
     }
 
     const fixCommands = missingDomains
-      .map((domain) => `defaults write ${domain} PlayerDebugMode 1`)
+      .map((domain) => `defaults write ${domain} PlayerDebugMode -string 1`)
       .join(" && ");
 
     return {
@@ -238,7 +415,7 @@ async function checkCsxsDebugMode(
       status: "warn",
       message: `PlayerDebugMode is not enabled for: ${missingDomains.join(", ")}`,
       hint: `Run 'pulse setup' or '${fixCommands}' to enable macOS CEP debug mode.`,
-      details: { domains: domainResults },
+      details: { domains: domainResults, wrongTypeDomains: [] },
     };
   }
 
@@ -251,8 +428,9 @@ async function checkCsxsDebugMode(
     };
   }
 
-  const keyResults: Record<string, boolean> = {};
+  const keyResults: Record<string, { enabled: boolean; type?: string; value?: string }> = {};
   const missingKeys: string[] = [];
+  const wrongTypeKeys: Array<{ key: string; type: string; value: string }> = [];
 
   for (const key of CSXS_REGISTRY_KEYS) {
     try {
@@ -260,15 +438,44 @@ async function checkCsxsDebugMode(
         windowsHide: true,
         timeout: 10_000,
       });
-      const enabled = /PlayerDebugMode\s+REG_(?:SZ|DWORD)\s+(?:1|0x1)\b/i.test(stdout);
-      keyResults[key] = enabled;
+      const match = /PlayerDebugMode\s+(REG_\w+)\s+(\S+)/i.exec(stdout);
+      if (!match?.[1] || !match[2]) {
+        keyResults[key] = { enabled: false };
+        missingKeys.push(key);
+        continue;
+      }
+
+      const regType = match[1].toUpperCase();
+      const regValue = match[2];
+      if (regType !== "REG_SZ") {
+        keyResults[key] = { enabled: false, type: regType, value: regValue };
+        wrongTypeKeys.push({ key, type: regType, value: regValue });
+        continue;
+      }
+
+      const enabled = regValue === "1";
+      keyResults[key] = { enabled, type: regType, value: regValue };
       if (!enabled) {
         missingKeys.push(key);
       }
     } catch {
-      keyResults[key] = false;
+      keyResults[key] = { enabled: false };
       missingKeys.push(key);
     }
+  }
+
+  if (wrongTypeKeys.length > 0) {
+    const fixCommands = wrongTypeKeys
+      .map((item) => `reg add "${item.key}" /v PlayerDebugMode /t REG_SZ /d 1 /f`)
+      .join(" && ");
+    return {
+      id: "csxs-debug-mode",
+      name: "Windows CSXS PlayerDebugMode",
+      status: "fail",
+      message: `PlayerDebugMode has wrong registry type (Adobe CEP requires REG_SZ "1") for: ${wrongTypeKeys.map((item) => `${item.key} (${item.type} ${item.value})`).join(", ")}`,
+      hint: `Run 'pulse setup' or '${fixCommands}' to replace wrong-type entries with REG_SZ "1".`,
+      details: { keys: keyResults, wrongTypeKeys },
+    };
   }
 
   if (missingKeys.length === 0) {
@@ -276,8 +483,8 @@ async function checkCsxsDebugMode(
       id: "csxs-debug-mode",
       name: "Windows CSXS PlayerDebugMode",
       status: "pass",
-      message: "PlayerDebugMode=1 enabled for CSXS.11 and CSXS.12",
-      details: { keys: keyResults },
+      message: "PlayerDebugMode=1 (REG_SZ) enabled for CSXS.9-15",
+      details: { keys: keyResults, wrongTypeKeys: [] },
     };
   }
 
@@ -286,8 +493,57 @@ async function checkCsxsDebugMode(
     name: "Windows CSXS PlayerDebugMode",
     status: "warn",
     message: `PlayerDebugMode is not enabled for: ${missingKeys.join(", ")}`,
-    hint: "Run 'pulse setup' to enable HKCU\\Software\\Adobe\\CSXS.11 and CSXS.12 PlayerDebugMode.",
-    details: { keys: keyResults },
+    hint: "Run 'pulse setup' to enable HKCU\\Software\\Adobe\\CSXS.9-15 PlayerDebugMode as REG_SZ \"1\" (not needed for signed CEP bundles).",
+    details: { keys: keyResults, wrongTypeKeys: [] },
+  };
+}
+
+async function checkCepSignatureLogs(
+  platform: NodeJS.Platform,
+  env: NodeJS.ProcessEnv,
+  homeDir: string,
+  logDirs?: string[],
+): Promise<DoctorCheck> {
+  const scan = await scanCepSignatureFailureLogs({
+    platform,
+    env,
+    homeDir,
+    logDirs,
+  });
+
+  if (scan.failures.length > 0) {
+    const extensionIds = [...new Set(scan.failures.map((hit) => hit.extensionId ?? "unknown"))];
+    const firstHit = scan.failures[0]!;
+    const hint =
+      platform === "darwin"
+        ? "Verify PlayerDebugMode is set as string \"1\" (`defaults write com.adobe.CSXS.12 PlayerDebugMode -string 1`), re-run 'pulse setup', and restart Adobe."
+        : "Verify PlayerDebugMode is set as REG_SZ \"1\" (not REG_DWORD), re-run 'pulse setup', and restart Adobe.";
+
+    return {
+      id: "cep-signature-logs",
+      name: "CEP Signature Verification Logs",
+      status: "fail",
+      message: `Detected ${scan.failures.length} signature verification failure(s) for ${extensionIds.join(", ")} in ${firstHit.logFile}`,
+      hint,
+      details: {
+        scannedDirs: scan.scannedDirs,
+        scannedFilesCount: scan.scannedFiles.length,
+        failureCount: scan.failures.length,
+        failures: scan.failures.slice(0, 10),
+      },
+    };
+  }
+
+  return {
+    id: "cep-signature-logs",
+    name: "CEP Signature Verification Logs",
+    status: "pass",
+    message: `No Pulse CEP signature failures found (${scan.scannedFiles.length} log(s) scanned)`,
+    details: {
+      scannedDirs: scan.scannedDirs,
+      scannedFilesCount: scan.scannedFiles.length,
+      failureCount: 0,
+    },
   };
 }
 
@@ -753,9 +1009,19 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
           hint: "Install Node.js 20 LTS or newer.",
         };
 
-  const defaultAdobe = getDefaultAdobePaths(platform, env);
-  const premiereCandidates = options.adobeSearchDirs?.premiere ?? defaultAdobe.premiere;
-  const aeCandidates = options.adobeSearchDirs?.afterEffects ?? defaultAdobe.afterEffects;
+  const needsDiscovery =
+    options.adobeSearchDirs?.premiere === undefined ||
+    options.adobeSearchDirs?.afterEffects === undefined;
+  const discoveredAdobe = needsDiscovery
+    ? await discoverAdobeInstallPaths({
+        platform,
+        env,
+        macApplicationsDir: options.macApplicationsDir,
+        execFileImpl: execImpl,
+      })
+    : { premiere: [], afterEffects: [] };
+  const premiereCandidates = options.adobeSearchDirs?.premiere ?? discoveredAdobe.premiere;
+  const aeCandidates = options.adobeSearchDirs?.afterEffects ?? discoveredAdobe.afterEffects;
 
   const ffmpegHint =
     platform === "win32"
@@ -772,7 +1038,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
 
   const premiereInstallCheck = await checkAdobeInstall(
     "adobe-premiere",
-    "Adobe Premiere Pro 2025",
+    "Adobe Premiere Pro",
     premiereCandidates,
   );
   const premiereInstallPath =
@@ -783,10 +1049,11 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
   const checks: DoctorCheck[] = [
     nodeCheck,
     premiereInstallCheck,
-    await checkAdobeInstall("adobe-ae", "Adobe After Effects 2025", aeCandidates),
+    await checkAdobeInstall("adobe-ae", "Adobe After Effects", aeCandidates),
     await checkDeployedCep("premiere", extensionsDir),
     await checkDeployedCep("after-effects", extensionsDir),
     await checkCsxsDebugMode(platform, execImpl),
+    await checkCepSignatureLogs(platform, env, paths.homeDir, options.cepLogDirs),
     await checkPremiereUxpVersion(
       premiereInstallPath,
       options.premiereVersionOverride,

@@ -42,31 +42,192 @@ export interface LayerSelector extends CompSelector {
   layerName?: string;
 }
 
+var suppressDialogsDepth = 0;
+
+export function enterSuppressDialogs(): boolean {
+  if (typeof app === "undefined" || !app || typeof app.beginSuppressDialogs !== "function") {
+    return false;
+  }
+  if (suppressDialogsDepth === 0) {
+    try {
+      app.beginSuppressDialogs();
+    } catch (err) {
+      void err;
+      return false;
+    }
+  }
+  suppressDialogsDepth += 1;
+  return true;
+}
+
+export function exitSuppressDialogs(entered: boolean): void {
+  if (!entered) {
+    return;
+  }
+  if (suppressDialogsDepth > 0) {
+    suppressDialogsDepth -= 1;
+  }
+  if (
+    suppressDialogsDepth === 0 &&
+    typeof app !== "undefined" &&
+    app &&
+    typeof app.endSuppressDialogs === "function"
+  ) {
+    try {
+      app.endSuppressDialogs(false);
+    } catch (err) {
+      void err;
+    }
+  }
+}
+
+function readNumItemsSafe(project: AeProject): number {
+  try {
+    if (
+      typeof project.numItems === "number" &&
+      isFinite(project.numItems) &&
+      project.numItems > 0
+    ) {
+      return project.numItems;
+    }
+  } catch (err) {
+    void err;
+  }
+  return 0;
+}
+
+function readProjectItemSafe(project: AeProject, index: number): AeItem | null {
+  try {
+    var item = project.item(index);
+    if (item) {
+      return item;
+    }
+  } catch (err) {
+    void err;
+  }
+  return null;
+}
+
+function readActiveItemSafe(project: AeProject): AeItem | null {
+  try {
+    if (project.activeItem) {
+      return project.activeItem;
+    }
+  } catch (err) {
+    void err;
+  }
+  return null;
+}
+
+function readCompNumberSafe(
+  comp: AeCompItem,
+  key: "id" | "width" | "height" | "frameRate" | "duration" | "numLayers",
+  fallback: number,
+): number {
+  try {
+    var val = comp[key];
+    if (typeof val === "number" && isFinite(val)) {
+      return val;
+    }
+  } catch (err) {
+    void err;
+  }
+  return fallback;
+}
+
+function readCompNameSafe(comp: AeCompItem): string {
+  try {
+    if (typeof comp.name === "string") {
+      return comp.name;
+    }
+    if (comp.name !== null && typeof comp.name !== "undefined") {
+      return String(comp.name);
+    }
+  } catch (err) {
+    void err;
+  }
+  return "";
+}
+
+function readParentIndexSafe(layer: AeLayer): number | null {
+  try {
+    var parent = layer.parent;
+    if (
+      parent &&
+      typeof parent === "object" &&
+      typeof parent.index === "number" &&
+      isFinite(parent.index) &&
+      parent.index >= 1
+    ) {
+      return parent.index;
+    }
+  } catch (err) {
+    void err;
+  }
+  return null;
+}
+
+function readLayerBoolSafe(
+  layer: AeLayer,
+  key: "audioEnabled" | "hasAudio" | "hasVideo",
+): boolean | undefined {
+  try {
+    var val = layer[key];
+    if (typeof val === "boolean") {
+      return val;
+    }
+  } catch (err) {
+    void err;
+  }
+  return undefined;
+}
+
 export function resolveComp(params: CompSelector): AeCompItem {
+  var safeParams: CompSelector = params && typeof params === "object" ? params : {};
   var project = requireProject();
-  if (typeof params.compId === "number") {
-    for (var i = 1; i <= project.numItems; i += 1) {
-      var itemById = project.item(i);
-      if (isCompItem(itemById) && itemById.id === params.compId) {
-        return itemById;
+  var numItems = readNumItemsSafe(project);
+  if (typeof safeParams.compId === "number") {
+    if (typeof project.itemByID === "function") {
+      try {
+        var foundDirect = project.itemByID(safeParams.compId);
+        if (isCompItem(foundDirect) && foundDirect.id === safeParams.compId) {
+          return foundDirect;
+        }
+      } catch (directErr) {
+        void directErr;
+      }
+    }
+    for (var i = 1; i <= numItems; i += 1) {
+      var itemById = readProjectItemSafe(project, i);
+      try {
+        if (isCompItem(itemById) && itemById.id === safeParams.compId) {
+          return itemById;
+        }
+      } catch (idErr) {
+        void idErr;
       }
     }
     throw makeHostError(
       "ERR_HOST_EXECUTION",
-      "Composition not found with id " + String(params.compId),
+      "Composition not found with id " + String(safeParams.compId),
     );
   }
-  if (typeof params.compName === "string" && params.compName.length > 0) {
-    for (var j = 1; j <= project.numItems; j += 1) {
-      var itemByName = project.item(j);
-      if (isCompItem(itemByName) && itemByName.name === params.compName) {
-        return itemByName;
+  if (typeof safeParams.compName === "string" && safeParams.compName.length > 0) {
+    for (var j = 1; j <= numItems; j += 1) {
+      var itemByName = readProjectItemSafe(project, j);
+      try {
+        if (isCompItem(itemByName) && itemByName.name === safeParams.compName) {
+          return itemByName;
+        }
+      } catch (nameErr) {
+        void nameErr;
       }
     }
-    throw makeHostError("ERR_HOST_EXECUTION", "Composition not found: " + params.compName);
+    throw makeHostError("ERR_HOST_EXECUTION", "Composition not found: " + safeParams.compName);
   }
-  if (isCompItem(project.activeItem)) {
-    return project.activeItem;
+  var activeItem = readActiveItemSafe(project);
+  if (isCompItem(activeItem)) {
+    return activeItem;
   }
   throw makeHostError("ERR_HOST_EXECUTION", "No active composition selected");
 }
@@ -101,13 +262,13 @@ export function resolveLayer(comp: AeCompItem, params: LayerSelector): AeLayer {
 
 export function summarizeComp(comp: AeCompItem): Record<string, unknown> {
   return {
-    id: comp.id,
-    name: comp.name,
-    width: comp.width,
-    height: comp.height,
-    frameRate: comp.frameRate,
-    duration: comp.duration,
-    numLayers: comp.numLayers,
+    id: readCompNumberSafe(comp, "id", 0),
+    name: readCompNameSafe(comp),
+    width: readCompNumberSafe(comp, "width", 0),
+    height: readCompNumberSafe(comp, "height", 0),
+    frameRate: readCompNumberSafe(comp, "frameRate", 30),
+    duration: readCompNumberSafe(comp, "duration", 0),
+    numLayers: readCompNumberSafe(comp, "numLayers", 0),
   };
 }
 
@@ -123,11 +284,19 @@ function isInstanceOfSafe(value: unknown, ctor: unknown): boolean {
 }
 
 export function detectLayerType(layer: AeLayer): string {
-  if (layer.adjustmentLayer) {
-    return "adjustment";
+  try {
+    if (layer.adjustmentLayer) {
+      return "adjustment";
+    }
+  } catch (err) {
+    void err;
   }
-  if (layer.nullLayer) {
-    return "null";
+  try {
+    if (layer.nullLayer) {
+      return "null";
+    }
+  } catch (err) {
+    void err;
   }
   if (isInstanceOfSafe(layer, TextLayer)) {
     return "text";
@@ -142,12 +311,16 @@ export function detectLayerType(layer: AeLayer): string {
     return "light";
   }
   if (isInstanceOfSafe(layer, AVLayer)) {
-    if (
-      layer.source &&
-      layer.source.mainSource &&
-      typeof layer.source.mainSource.color !== "undefined"
-    ) {
-      return "solid";
+    try {
+      if (
+        layer.source &&
+        layer.source.mainSource &&
+        typeof layer.source.mainSource.color !== "undefined"
+      ) {
+        return "solid";
+      }
+    } catch (err) {
+      void err;
     }
     return "av";
   }
@@ -170,7 +343,7 @@ export function summarizeLayer(layer: AeLayer): Record<string, unknown> {
     void err;
   }
 
-  return {
+  var summary: Record<string, unknown> = {
     index: layer.index,
     name: String(layer.name || ""),
     layerType: detectLayerType(layer),
@@ -178,9 +351,24 @@ export function summarizeLayer(layer: AeLayer): Record<string, unknown> {
     inPoint: layer.inPoint,
     outPoint: layer.outPoint,
     startTime: layer.startTime,
-    parentIndex: layer.parent ? layer.parent.index : null,
+    parentIndex: readParentIndexSafe(layer),
     effectMatchNames: effectMatchNames,
   };
+
+  var audioEnabled = readLayerBoolSafe(layer, "audioEnabled");
+  if (typeof audioEnabled === "boolean") {
+    summary.audioEnabled = audioEnabled;
+  }
+  var hasAudio = readLayerBoolSafe(layer, "hasAudio");
+  if (typeof hasAudio === "boolean") {
+    summary.hasAudio = hasAudio;
+  }
+  var hasVideo = readLayerBoolSafe(layer, "hasVideo");
+  if (typeof hasVideo === "boolean") {
+    summary.hasVideo = hasVideo;
+  }
+
+  return summary;
 }
 
 export function propertyValueTypeName(valueType: number): string {
@@ -391,6 +579,7 @@ function walkPropertyGroup(
   maxDepth: number,
   includeTransform: boolean,
   includeEffects: boolean,
+  includeVectorMaterials: boolean,
 ): Array<Record<string, unknown>> {
   var nodes: Array<Record<string, unknown>> = [];
   var count = typeof group.numProperties === "number" ? group.numProperties : 0;
@@ -412,6 +601,13 @@ function walkPropertyGroup(
       if (!includeEffects && matchName === "ADBE Effect Parade") {
         continue;
       }
+    }
+    if (
+      !includeVectorMaterials &&
+      prop.propertyType !== PropertyType.PROPERTY &&
+      matchName === "ADBE Vector Materials Group"
+    ) {
+      continue;
     }
 
     if (prop.propertyType === PropertyType.PROPERTY) {
@@ -472,6 +668,7 @@ function walkPropertyGroup(
           maxDepth,
           includeTransform,
           includeEffects,
+          includeVectorMaterials,
         );
       }
       nodes.push(groupNode);
@@ -487,12 +684,20 @@ export function handleGetLayerProperties(params: Record<string, unknown>): Recor
   var maxDepth = typeof params.maxDepth === "number" ? params.maxDepth : 4;
   var includeTransform = params.includeTransform !== false;
   var includeEffects = params.includeEffects !== false;
+  var includeVectorMaterials = params.includeVectorMaterials === true;
 
   return {
     compName: comp.name,
     layerIndex: layer.index,
     layerName: layer.name,
-    properties: walkPropertyGroup(layer, 1, maxDepth, includeTransform, includeEffects),
+    properties: walkPropertyGroup(
+      layer,
+      1,
+      maxDepth,
+      includeTransform,
+      includeEffects,
+      includeVectorMaterials,
+    ),
   };
 }
 
@@ -519,9 +724,10 @@ function formatTimecode(seconds: number, frameRate: number): string {
 }
 
 export function handleGetLiveContext(params: Record<string, unknown>): Record<string, unknown> {
-  var hasSelector =
-    typeof params.compId === "number" ||
-    (typeof params.compName === "string" && params.compName.length > 0);
+  var safeParams: Record<string, unknown> = params && typeof params === "object" ? params : {};
+  var hasCompId = typeof safeParams.compId === "number";
+  var hasCompName = typeof safeParams.compName === "string" && safeParams.compName.length > 0;
+  var hasSelector = hasCompId || hasCompName;
 
   if (!hasSelector && (typeof app === "undefined" || !app || !app.project)) {
     return {
@@ -537,13 +743,23 @@ export function handleGetLiveContext(params: Record<string, unknown>): Record<st
   }
 
   var project = requireProject();
-  var projectPath = project.file && project.file.fsName ? String(project.file.fsName) : null;
+  var projectPath: string | null = null;
+  try {
+    if (project.file && project.file.fsName) {
+      projectPath = String(project.file.fsName);
+    }
+  } catch (fileErr) {
+    void fileErr;
+  }
 
   var comp: AeCompItem | null = null;
   if (hasSelector) {
-    comp = resolveComp(params as CompSelector);
-  } else if (isCompItem(project.activeItem)) {
-    comp = project.activeItem;
+    comp = resolveComp(safeParams as CompSelector);
+  } else {
+    var activeItem = readActiveItemSafe(project);
+    if (isCompItem(activeItem)) {
+      comp = activeItem;
+    }
   }
 
   if (!comp) {
@@ -559,30 +775,60 @@ export function handleGetLiveContext(params: Record<string, unknown>): Record<st
     };
   }
 
-  var playheadSec =
-    typeof comp.time === "number" && isFinite(comp.time) && comp.time >= 0 ? comp.time : 0;
-  var workAreaStartSec =
-    typeof comp.workAreaStart === "number" && isFinite(comp.workAreaStart)
-      ? Math.max(0, comp.workAreaStart)
-      : null;
-  var workAreaDurationSec =
-    typeof comp.workAreaDuration === "number" && isFinite(comp.workAreaDuration)
-      ? Math.max(0, comp.workAreaDuration)
-      : null;
+  var playheadSec = 0;
+  try {
+    if (typeof comp.time === "number" && isFinite(comp.time) && comp.time >= 0) {
+      playheadSec = comp.time;
+    }
+  } catch (timeErr) {
+    void timeErr;
+  }
+
+  var workAreaStartSec: number | null = null;
+  try {
+    if (typeof comp.workAreaStart === "number" && isFinite(comp.workAreaStart)) {
+      workAreaStartSec = Math.max(0, comp.workAreaStart);
+    }
+  } catch (waStartErr) {
+    void waStartErr;
+  }
+
+  var workAreaDurationSec: number | null = null;
+  try {
+    if (typeof comp.workAreaDuration === "number" && isFinite(comp.workAreaDuration)) {
+      workAreaDurationSec = Math.max(0, comp.workAreaDuration);
+    }
+  } catch (waDurErr) {
+    void waDurErr;
+  }
+
+  var compFrameRate = readCompNumberSafe(comp, "frameRate", 30);
 
   var selectedLayers: Array<Record<string, unknown>> = [];
-  if (comp.selectedLayers && typeof comp.selectedLayers.length === "number") {
-    for (var i = 0; i < comp.selectedLayers.length; i += 1) {
-      var sel = comp.selectedLayers[i];
-      if (!sel) {
-        continue;
+  try {
+    var rawSelected = comp.selectedLayers;
+    if (rawSelected && typeof rawSelected.length === "number") {
+      for (var i = 0; i < rawSelected.length; i += 1) {
+        try {
+          var sel = rawSelected[i];
+          if (!sel || typeof sel !== "object") {
+            continue;
+          }
+          if (typeof sel.index !== "number" || !isFinite(sel.index) || sel.index < 1) {
+            continue;
+          }
+          selectedLayers.push({
+            index: sel.index,
+            name: String(sel.name || ""),
+            layerType: detectLayerType(sel),
+          });
+        } catch (selItemErr) {
+          void selItemErr;
+        }
       }
-      selectedLayers.push({
-        index: sel.index,
-        name: String(sel.name || ""),
-        layerType: detectLayerType(sel),
-      });
     }
+  } catch (selErr) {
+    void selErr;
   }
 
   return {
@@ -590,7 +836,7 @@ export function handleGetLiveContext(params: Record<string, unknown>): Record<st
     comp: summarizeComp(comp),
     projectPath: projectPath,
     playheadSec: playheadSec,
-    timecode: formatTimecode(playheadSec, comp.frameRate),
+    timecode: formatTimecode(playheadSec, compFrameRate),
     workAreaStartSec: workAreaStartSec,
     workAreaDurationSec: workAreaDurationSec,
     selectedLayers: selectedLayers,

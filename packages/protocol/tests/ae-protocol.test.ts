@@ -12,6 +12,10 @@ import {
   AeCreateCompParamsSchema,
   AeCreateCompResultSchema,
   AeEffectInfoSchema,
+  AeEssentialGraphicsControllerSchema,
+  AeEssentialGraphicsParamsSchema,
+  AeEssentialGraphicsPropertyInputSchema,
+  AeEssentialGraphicsResultSchema,
   AeGetCompDetailParamsSchema,
   AeGetLayerPropertiesParamsSchema,
   AeHealthCheckResultSchema,
@@ -20,13 +24,21 @@ import {
   AeLayerSummarySchema,
   AeListEffectsParamsSchema,
   AeListEffectsResultSchema,
+  AeModifyLayerParamsSchema,
   AeProjectStateSchema,
   AePropertyNodeSchema,
+  AeRenderOverlayParamsSchema,
+  AeRenderOverlayResultSchema,
   AeSetPropertyParamsSchema,
   AeSetPropertyResultSchema,
+  AeTextAnimateParamsSchema,
   AeUndoLastResultSchema,
   ApprovalDecisionSchema,
   ApprovalRequestSchema,
+  type AeEssentialGraphicsController,
+  type AeEssentialGraphicsParams,
+  type AeEssentialGraphicsPropertyInput,
+  type AeEssentialGraphicsResult,
   type AePropertyNode,
 } from "../src/index.js";
 
@@ -326,7 +338,10 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
         }).nextOffset,
       ).toBeNull();
 
-      expect(AeGetLayerPropertiesParamsSchema.parse({})).toEqual({ maxDepth: 4 });
+      expect(AeGetLayerPropertiesParamsSchema.parse({})).toEqual({
+        maxDepth: 4,
+        includeVectorMaterials: false,
+      });
       expect(() => AeGetLayerPropertiesParamsSchema.parse({ maxDepth: 9 })).toThrow();
       expect(
         AeLayerPropertiesResultSchema.parse({
@@ -422,6 +437,344 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
           requestedAt: 1700000000000,
         }),
       ).toThrow();
+    });
+  });
+
+  describe("v1.3 AE contract extensions (EGP, MOGRT overlay, audioEnabled, vector materials, text units)", () => {
+    it("exposes ESSENTIAL_GRAPHICS in AE_METHODS", () => {
+      expect(AE_METHODS.ESSENTIAL_GRAPHICS).toBe("ae.essential_graphics");
+      expect(Object.keys(AE_METHODS)).toHaveLength(22);
+    });
+
+    it("validates AeEssentialGraphicsPropertyInputSchema rules, defaults, NUL rejection, and .strict()", () => {
+      const propInput: AeEssentialGraphicsPropertyInput =
+        AeEssentialGraphicsPropertyInputSchema.parse({
+          layerIndex: 1,
+          propertyPath: ["Text", "Source Text"],
+          controllerName: "  Main Title  ",
+        });
+      expect(propInput.mediaReplacement).toBe(false);
+      expect(propInput.controllerName).toBe("Main Title");
+
+      const byName = AeEssentialGraphicsPropertyInputSchema.parse({
+        layerName: "  Hero Photo  ",
+        mediaReplacement: true,
+      });
+      expect(byName.layerName).toBe("Hero Photo");
+      expect(byName.mediaReplacement).toBe(true);
+      expect(byName.propertyPath).toBeUndefined();
+
+      // Missing both layerIndex and layerName -> rejected
+      expect(
+        AeEssentialGraphicsPropertyInputSchema.safeParse({
+          propertyPath: ["Transform", "Opacity"],
+        }).success,
+      ).toBe(false);
+
+      // Missing propertyPath when mediaReplacement !== true -> rejected on propertyPath
+      const missingPath = AeEssentialGraphicsPropertyInputSchema.safeParse({
+        layerIndex: 1,
+      });
+      expect(missingPath.success).toBe(false);
+      if (!missingPath.success) {
+        expect(missingPath.error.issues[0]?.path).toEqual(["propertyPath"]);
+      }
+
+      // Empty propertyPath -> rejected
+      expect(() =>
+        AeEssentialGraphicsPropertyInputSchema.parse({
+          layerIndex: 1,
+          propertyPath: [],
+        }),
+      ).toThrow();
+
+      // NUL byte rejection on layerName, controllerName, and propertyPath string segments
+      const nulLayer = AeEssentialGraphicsPropertyInputSchema.safeParse({
+        layerName: "Hero\0Layer",
+        mediaReplacement: true,
+      });
+      expect(nulLayer.success).toBe(false);
+      if (!nulLayer.success) {
+        expect(nulLayer.error.issues[0]?.path).toEqual(["layerName"]);
+      }
+
+      const nulCtrl = AeEssentialGraphicsPropertyInputSchema.safeParse({
+        layerIndex: 1,
+        propertyPath: ["Transform", "Opacity"],
+        controllerName: "Bad\0Ctrl",
+      });
+      expect(nulCtrl.success).toBe(false);
+      if (!nulCtrl.success) {
+        expect(nulCtrl.error.issues[0]?.path).toEqual(["controllerName"]);
+      }
+
+      const nulPathSeg = AeEssentialGraphicsPropertyInputSchema.safeParse({
+        layerIndex: 1,
+        propertyPath: ["Transform", "Opac\0ity"],
+      });
+      expect(nulPathSeg.success).toBe(false);
+      if (!nulPathSeg.success) {
+        expect(nulPathSeg.error.issues[0]?.path).toEqual(["propertyPath", 1]);
+      }
+
+      // Extra keys rejected (.strict())
+      expect(() =>
+        AeEssentialGraphicsPropertyInputSchema.parse({
+          layerIndex: 1,
+          mediaReplacement: true,
+          extra: true,
+        }),
+      ).toThrow();
+    });
+
+    it("validates AeEssentialGraphicsParamsSchema actions, required fields, templateName traversal/NUL, and .strict()", () => {
+      const defaults: AeEssentialGraphicsParams = AeEssentialGraphicsParamsSchema.parse({});
+      expect(defaults).toEqual({ action: "list" });
+
+      const addProps = AeEssentialGraphicsParamsSchema.parse({
+        compName: "Lower Third",
+        action: "add_properties",
+        properties: [{ layerIndex: 1, propertyPath: ["Text", "Source Text"] }],
+      });
+      expect(addProps.action).toBe("add_properties");
+      expect(addProps.properties).toHaveLength(1);
+
+      const rename = AeEssentialGraphicsParamsSchema.parse({
+        compId: 2,
+        action: "rename_controller",
+        controllerIndex: 1,
+        newName: "  Subtitle  ",
+      });
+      expect(rename.newName).toBe("Subtitle");
+
+      const setName = AeEssentialGraphicsParamsSchema.parse({
+        action: "set_template_name",
+        templateName: "  Pulse Lower Third  ",
+      });
+      expect(setName.templateName).toBe("Pulse Lower Third");
+
+      // Action-specific required fields
+      const missingProps = AeEssentialGraphicsParamsSchema.safeParse({
+        action: "add_properties",
+      });
+      expect(missingProps.success).toBe(false);
+      if (!missingProps.success) {
+        expect(missingProps.error.issues[0]?.path).toEqual(["properties"]);
+      }
+
+      const missingRenameIndex = AeEssentialGraphicsParamsSchema.safeParse({
+        action: "rename_controller",
+        newName: "Title",
+      });
+      expect(missingRenameIndex.success).toBe(false);
+      if (!missingRenameIndex.success) {
+        expect(missingRenameIndex.error.issues[0]?.path).toEqual(["controllerIndex"]);
+      }
+
+      const missingRenameName = AeEssentialGraphicsParamsSchema.safeParse({
+        action: "rename_controller",
+        controllerIndex: 1,
+      });
+      expect(missingRenameName.success).toBe(false);
+      if (!missingRenameName.success) {
+        expect(missingRenameName.error.issues[0]?.path).toEqual(["newName"]);
+      }
+
+      const missingTemplate = AeEssentialGraphicsParamsSchema.safeParse({
+        action: "set_template_name",
+      });
+      expect(missingTemplate.success).toBe(false);
+      if (!missingTemplate.success) {
+        expect(missingTemplate.error.issues[0]?.path).toEqual(["templateName"]);
+      }
+
+      // Reject NUL bytes and path traversal / separators in templateName
+      for (const badTemplate of ["bad\0name", "dir/name", "dir\\name", "..", "../escape", "a..b"]) {
+        const res = AeEssentialGraphicsParamsSchema.safeParse({
+          action: "set_template_name",
+          templateName: badTemplate,
+        });
+        expect(res.success).toBe(false);
+        if (!res.success) {
+          expect(res.error.issues[0]?.path).toEqual(["templateName"]);
+        }
+      }
+
+      // Reject NUL in compName and newName
+      const nulComp = AeEssentialGraphicsParamsSchema.safeParse({
+        compName: "Comp\0A",
+      });
+      expect(nulComp.success).toBe(false);
+      if (!nulComp.success) {
+        expect(nulComp.error.issues[0]?.path).toEqual(["compName"]);
+      }
+
+      const nulNewName = AeEssentialGraphicsParamsSchema.safeParse({
+        action: "rename_controller",
+        controllerIndex: 1,
+        newName: "Name\0B",
+      });
+      expect(nulNewName.success).toBe(false);
+      if (!nulNewName.success) {
+        expect(nulNewName.error.issues[0]?.path).toEqual(["newName"]);
+      }
+
+      // Extra keys rejected (.strict())
+      expect(() => AeEssentialGraphicsParamsSchema.parse({ action: "list", extra: 1 })).toThrow();
+    });
+
+    it("validates AeEssentialGraphicsControllerSchema and AeEssentialGraphicsResultSchema", () => {
+      const controller: AeEssentialGraphicsController = AeEssentialGraphicsControllerSchema.parse({
+        index: 1,
+        name: "Headline Text",
+      });
+      expect(controller.index).toBe(1);
+      expect(() => AeEssentialGraphicsControllerSchema.parse({ index: 0, name: "Bad" })).toThrow();
+      expect(() =>
+        AeEssentialGraphicsControllerSchema.parse({ index: 1, name: "Ok", extra: true }),
+      ).toThrow();
+
+      const result: AeEssentialGraphicsResult = AeEssentialGraphicsResultSchema.parse({
+        compName: "Lower Third",
+        templateName: "Pulse Lower Third",
+        controllerCount: 1,
+        controllers: [controller],
+      });
+      expect(result.added).toEqual([]);
+      expect(result.warnings).toEqual([]);
+
+      expect(() =>
+        AeEssentialGraphicsResultSchema.parse({
+          ...result,
+          extra: "nope",
+        }),
+      ).toThrow();
+    });
+
+    it("validates AeRenderOverlayParamsSchema & ResultSchema MOGRT extensions and non-MOGRT rejections", () => {
+      const validMogrt = AeRenderOverlayParamsSchema.parse({
+        format: "mogrt",
+        templateName: "  Lower Third Pro  ",
+        essentialProperties: [
+          { layerIndex: 1, propertyPath: ["Text", "Source Text"], controllerName: "Title" },
+        ],
+        posterTimeSec: 1.25,
+      });
+      expect(validMogrt.templateName).toBe("Lower Third Pro");
+      expect(validMogrt.essentialProperties).toHaveLength(1);
+      expect(validMogrt.posterTimeSec).toBe(1.25);
+
+      // Reject MOGRT-only fields when format !== "mogrt" (explicit issue on offending field)
+      for (const fmt of [undefined, "prores4444_alpha", "png_alpha"] as const) {
+        const badTemplate = AeRenderOverlayParamsSchema.safeParse({
+          ...(fmt ? { format: fmt } : {}),
+          templateName: "My Template",
+        });
+        expect(badTemplate.success).toBe(false);
+        if (!badTemplate.success) {
+          expect(badTemplate.error.issues[0]?.path).toEqual(["templateName"]);
+        }
+
+        const badProps = AeRenderOverlayParamsSchema.safeParse({
+          ...(fmt ? { format: fmt } : {}),
+          essentialProperties: [{ layerIndex: 1, mediaReplacement: true }],
+        });
+        expect(badProps.success).toBe(false);
+        if (!badProps.success) {
+          expect(badProps.error.issues[0]?.path).toEqual(["essentialProperties"]);
+        }
+
+        const badPoster = AeRenderOverlayParamsSchema.safeParse({
+          ...(fmt ? { format: fmt } : {}),
+          posterTimeSec: 0,
+        });
+        expect(badPoster.success).toBe(false);
+        if (!badPoster.success) {
+          expect(badPoster.error.issues[0]?.path).toEqual(["posterTimeSec"]);
+        }
+      }
+
+      // Reject negative/non-finite posterTimeSec and bad templateName (NUL, /, \, ..)
+      expect(() =>
+        AeRenderOverlayParamsSchema.parse({ format: "mogrt", posterTimeSec: -0.1 }),
+      ).toThrow();
+      expect(() =>
+        AeRenderOverlayParamsSchema.parse({ format: "mogrt", posterTimeSec: Number.NaN }),
+      ).toThrow();
+      for (const badTemplate of ["bad\0tpl", "a/b", "a\\b", "../x"]) {
+        const res = AeRenderOverlayParamsSchema.safeParse({
+          format: "mogrt",
+          templateName: badTemplate,
+        });
+        expect(res.success).toBe(false);
+        if (!res.success) {
+          expect(res.error.issues[0]?.path).toEqual(["templateName"]);
+        }
+      }
+
+      // AeRenderOverlayResultSchema accepts optional templateName and posterPatched while staying strict
+      const mogrtResult = AeRenderOverlayResultSchema.parse({
+        compName: "Lower Third",
+        format: "mogrt",
+        outputPath: "D:/Exports/lower-third.mogrt",
+        mimeType: "application/octet-stream",
+        byteLength: 262_144,
+        width: 1920,
+        height: 1080,
+        fps: 30,
+        startSec: 0,
+        endSec: 5,
+        durationSec: 5,
+        outputModuleTemplate: null,
+        alphaVerified: null,
+        templateName: "Lower Third Pro",
+        posterPatched: true,
+      });
+      expect(mogrtResult.templateName).toBe("Lower Third Pro");
+      expect(mogrtResult.posterPatched).toBe(true);
+      expect(() => AeRenderOverlayResultSchema.parse({ ...mogrtResult, extra: true })).toThrow();
+    });
+
+    it("validates audioEnabled on AeModifyLayerParamsSchema and audio/video flags on AeLayerSummarySchema", () => {
+      const mod = AeModifyLayerParamsSchema.parse({
+        layerIndex: 2,
+        audioEnabled: false,
+      });
+      expect(mod.action).toBe("update");
+      expect(mod.audioEnabled).toBe(false);
+
+      const layer = AeLayerSummarySchema.parse({
+        index: 2,
+        name: "Voiceover.wav",
+        layerType: "AVLayer",
+        enabled: true,
+        inPoint: 0,
+        outPoint: 12,
+        startTime: 0,
+        effectMatchNames: [],
+        audioEnabled: true,
+        hasAudio: true,
+        hasVideo: false,
+      });
+      expect(layer.audioEnabled).toBe(true);
+      expect(layer.hasAudio).toBe(true);
+      expect(layer.hasVideo).toBe(false);
+    });
+
+    it("validates includeVectorMaterials on AeGetLayerPropertiesParamsSchema and units on AeTextAnimateParamsSchema", () => {
+      expect(AeGetLayerPropertiesParamsSchema.parse({}).includeVectorMaterials).toBe(false);
+      expect(
+        AeGetLayerPropertiesParamsSchema.parse({ includeVectorMaterials: true })
+          .includeVectorMaterials,
+      ).toBe(true);
+
+      const defaultTextAnim = AeTextAnimateParamsSchema.parse({});
+      expect(defaultTextAnim.units).toBe("percentage");
+
+      const indexTextAnim = AeTextAnimateParamsSchema.parse({ units: "index" });
+      expect(indexTextAnim.units).toBe("index");
+
+      expect(() => AeTextAnimateParamsSchema.parse({ units: "pixels" })).toThrow();
     });
   });
 });

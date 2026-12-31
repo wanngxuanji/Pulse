@@ -91,6 +91,126 @@ function mapBasedOnEnum(value: string): number {
   return 3;
 }
 
+function mapSelectorRangeMode(value: unknown): number | null {
+  if (typeof value === "number" && isFinite(value)) {
+    var rounded = Math.floor(value);
+    if (rounded >= 1 && rounded <= 6 && rounded === value) {
+      return rounded;
+    }
+    return null;
+  }
+  if (typeof value !== "string") {
+    return null;
+  }
+  var lower = value.toLowerCase();
+  if (lower === "add") return 1;
+  if (lower === "subtract") return 2;
+  if (lower === "intersect") return 3;
+  if (lower === "min") return 4;
+  if (lower === "max") return 5;
+  if (lower === "difference") return 6;
+  return null;
+}
+
+export function clampEaseInfluence(value: number): number {
+  if (typeof value !== "number" || !isFinite(value)) {
+    return 33.33;
+  }
+  if (value < 0.1) {
+    return 0.1;
+  }
+  if (value > 100) {
+    return 100;
+  }
+  return value;
+}
+
+function buildPropertyEaseArray(
+  prop: AeProperty,
+  keyIndex: number,
+  speed: number,
+  influence: number,
+): AeKeyframeEaseInstance[] {
+  var dims = 1;
+  if (keyIndex >= 1 && typeof prop.keyInTemporalEase === "function") {
+    try {
+      var queried = prop.keyInTemporalEase(keyIndex);
+      if (isArray(queried) && queried.length > 0) {
+        dims = queried.length;
+      }
+    } catch (err) {
+      void err;
+    }
+  }
+  var clamped = clampEaseInfluence(influence);
+  var out: AeKeyframeEaseInstance[] = [];
+  for (var i = 0; i < dims; i += 1) {
+    out.push(new KeyframeEase(speed, clamped));
+  }
+  return out;
+}
+
+function setPropDirectOrAdvanced(
+  selector: AePropertyGroup,
+  matchName: string,
+  value: unknown,
+): boolean {
+  var direct = selector.property(matchName);
+  if (direct && direct.propertyType === PropertyType.PROPERTY) {
+    (direct as AeProperty).setValue(value);
+    return true;
+  }
+  var adv = selector.property("ADBE Text Range Advanced") as AePropertyGroup | null;
+  if (adv) {
+    var nested = adv.property(matchName);
+    if (nested && nested.propertyType === PropertyType.PROPERTY) {
+      (nested as AeProperty).setValue(value);
+      return true;
+    }
+  }
+  return false;
+}
+
+function countTextUnitsForBasedOn(textProps: AePropertyGroup | null, basedOn: string): number {
+  var rawText = "";
+  try {
+    var docProp = textProps
+      ? (textProps.property("ADBE Text Document") as AeProperty | null)
+      : null;
+    if (docProp && docProp.value && typeof docProp.value === "object") {
+      var docObj = docProp.value as AeTextDocument;
+      if (typeof docObj.text === "string") {
+        rawText = docObj.text;
+      }
+    }
+  } catch (err) {
+    void err;
+  }
+  if (rawText.length === 0) {
+    return 100;
+  }
+  var count = 0;
+  if (basedOn === "characters") {
+    count = rawText.length;
+  } else if (basedOn === "characters_excluding_spaces") {
+    count = rawText.replace(/\s+/g, "").length;
+  } else if (basedOn === "lines") {
+    count = rawText.split(/\r\n|\r|\n/).length;
+  } else {
+    var tokens = rawText.split(/\s+/);
+    for (var i = 0; i < tokens.length; i += 1) {
+      var tok = tokens[i];
+      if (typeof tok === "string" && tok.length > 0) {
+        count += 1;
+      }
+    }
+  }
+  if (count <= 0) {
+    return 100;
+  }
+  return count;
+}
+
 function setFontCapsOptionSafe(doc: AeTextDocument, mode: "normal" | "all" | "small"): void {
   try {
     if (typeof FontCapsOption !== "undefined" && FontCapsOption) {
@@ -364,10 +484,10 @@ export function handleModifyLayer(
   var method = "ae.modify_layer";
   var comp = resolveComp(params as CompSelector);
   var action = typeof params.action === "string" ? params.action : "update";
-  var hasLayerSelector =
-    typeof params.layerIndex === "number" ||
-    (typeof params.layerName === "string" && params.layerName.length > 0) ||
-    (comp.selectedLayers && comp.selectedLayers.length > 0);
+  var hasLayerIdx = typeof params.layerIndex === "number";
+  var hasLayerName = typeof params.layerName === "string" && params.layerName.length > 0;
+  var hasSelectedLayers = Boolean(comp.selectedLayers && comp.selectedLayers.length > 0);
+  var hasLayerSelector = hasLayerIdx || hasLayerName || hasSelectedLayers;
   var hasCompUpdates =
     typeof params.compMotionBlur === "boolean" ||
     typeof params.compShutterAngle === "number" ||
@@ -480,6 +600,26 @@ export function handleModifyLayer(
         layer.enabled = params.enabled;
         updatedFields.push("enabled");
       }
+      if (typeof params.audioEnabled === "boolean") {
+        var layerHasAudio: boolean | undefined = undefined;
+        try {
+          if (typeof layer.hasAudio === "boolean") {
+            layerHasAudio = layer.hasAudio;
+          }
+        } catch (audioFlagErr) {
+          void audioFlagErr;
+        }
+        if (params.audioEnabled === true && layerHasAudio === false) {
+          throw makeHostError(
+            "ERR_HOST_EXECUTION",
+            'Cannot enable audio on layer "' +
+              String(layer.name || layer.index) +
+              '" because it has no audio stream (hasAudio is false)',
+          );
+        }
+        layer.audioEnabled = params.audioEnabled;
+        updatedFields.push("audioEnabled");
+      }
       if (typeof params.solo === "boolean") {
         layer.solo = params.solo;
         updatedFields.push("solo");
@@ -557,21 +697,22 @@ export function handleModifyLayer(
       comp.motionBlur = params.compMotionBlur;
       updatedFields.push("compMotionBlur");
     }
-    var shutterVal =
-      typeof params.compShutterAngle === "number"
-        ? params.compShutterAngle
-        : typeof params.shutterAngle === "number"
-          ? params.shutterAngle
-          : undefined;
+    var shutterVal: number | undefined = undefined;
+    if (typeof params.compShutterAngle === "number") {
+      shutterVal = params.compShutterAngle;
+    } else if (typeof params.shutterAngle === "number") {
+      shutterVal = params.shutterAngle;
+    }
     if (typeof shutterVal === "number") {
       comp.shutterAngle = shutterVal;
       updatedFields.push("compShutterAngle");
     }
-    var bgVal = isArray(params.compBgColor)
-      ? (params.compBgColor as number[])
-      : isArray(params.bgColor)
-        ? (params.bgColor as number[])
-        : undefined;
+    var bgVal: number[] | undefined = undefined;
+    if (isArray(params.compBgColor)) {
+      bgVal = params.compBgColor as number[];
+    } else if (isArray(params.bgColor)) {
+      bgVal = params.bgColor as number[];
+    }
     if (bgVal) {
       comp.bgColor = bgVal;
       updatedFields.push("compBgColor");
@@ -689,6 +830,10 @@ export function handleStyleText(
     app.beginUndoGroup("Pulse: " + method);
   }
   try {
+    var requestedJustification: number | null = null;
+    if (typeof params.justification === "string") {
+      requestedJustification = mapJustification(params.justification);
+    }
     var doc = sourceTextProp.value as AeTextDocument;
     var appliedProperties = applyTextStyleToDocument(doc, params);
     if (appliedProperties.length === 0) {
@@ -698,6 +843,35 @@ export function handleStyleText(
       );
     }
     sourceTextProp.setValue(doc);
+
+    if (requestedJustification !== null) {
+      var verifyDoc = sourceTextProp.value as AeTextDocument | null;
+      if (
+        verifyDoc &&
+        typeof verifyDoc === "object" &&
+        verifyDoc.justification !== requestedJustification
+      ) {
+        verifyDoc.justification = requestedJustification;
+        sourceTextProp.setValue(verifyDoc);
+        var recheckDoc = sourceTextProp.value as AeTextDocument | null;
+        if (
+          recheckDoc &&
+          typeof recheckDoc === "object" &&
+          recheckDoc.justification !== requestedJustification
+        ) {
+          throw makeHostError(
+            "ERR_HOST_EXECUTION",
+            "After Effects failed to persist requested text justification '" +
+              String(params.justification) +
+              "' (expected " +
+              String(requestedJustification) +
+              ", read back " +
+              String(recheckDoc.justification) +
+              ")",
+          );
+        }
+      }
+    }
 
     var out: Record<string, unknown> = {
       compName: comp.name,
@@ -751,164 +925,221 @@ export function handleTextAnimate(
   }
   try {
     var animator = animators.addProperty("ADBE Text Animator") as AePropertyGroup;
-    animator.name = animatorName;
-
-    var animatorProps = animator.property(
-      "ADBE Text Animator Properties",
-    ) as AePropertyGroup | null;
-    var selectors = animator.property("ADBE Text Selectors") as AePropertyGroup | null;
-    if (!animatorProps || !selectors) {
-      throw makeHostError("ERR_HOST_EXECUTION", "Text animator missing Properties or Selectors");
-    }
-
-    var positionOffset = isArray(params.positionOffset)
-      ? (params.positionOffset as number[])
-      : preset === "fade_up"
-        ? [0, 40]
-        : preset === "slide_in"
-          ? [-80, 0]
-          : undefined;
-    var scaleVal = isArray(params.scale)
-      ? (params.scale as number[])
-      : preset === "scale_pop"
-        ? [0, 0]
-        : undefined;
-    var rotationVal = typeof params.rotation === "number" ? params.rotation : undefined;
-    var opacityVal =
-      typeof params.opacity === "number" ? params.opacity : preset !== "custom" ? 0 : undefined;
-    var trackingVal =
-      typeof params.trackingAmount === "number"
-        ? params.trackingAmount
-        : preset === "tracking_reveal"
-          ? 40
-          : undefined;
-    var charOffsetVal =
-      typeof params.characterOffset === "number"
-        ? params.characterOffset
-        : preset === "character_offset"
-          ? 12
-          : undefined;
-    var blurVal = isArray(params.blur)
-      ? (params.blur as number[])
-      : preset === "blur_in"
-        ? [24, 24]
-        : undefined;
-
-    if (positionOffset) {
-      var posProp = animatorProps.addProperty("ADBE Text Position 3D") as AeProperty;
-      posProp.setValue(
-        positionOffset.length >= 3
-          ? [positionOffset[0], positionOffset[1], positionOffset[2]]
-          : [positionOffset[0], positionOffset[1], 0],
-      );
-    }
-    if (scaleVal) {
-      var scaleProp = animatorProps.addProperty("ADBE Text Scale 3D") as AeProperty;
-      scaleProp.setValue(
-        scaleVal.length >= 3
-          ? [scaleVal[0], scaleVal[1], scaleVal[2]]
-          : [scaleVal[0], scaleVal[1], 100],
-      );
-    }
-    if (typeof rotationVal === "number") {
-      var rotProp = animatorProps.addProperty("ADBE Text Rotation") as AeProperty;
-      rotProp.setValue(rotationVal);
-    }
-    if (typeof opacityVal === "number") {
-      var opProp = animatorProps.addProperty("ADBE Text Opacity") as AeProperty;
-      opProp.setValue(opacityVal);
-    }
-    if (typeof trackingVal === "number") {
-      var trkProp = animatorProps.addProperty("ADBE Text Tracking Amount") as AeProperty;
-      trkProp.setValue(trackingVal);
-    }
-    if (typeof charOffsetVal === "number") {
-      var coProp = animatorProps.addProperty("ADBE Text Character Offset") as AeProperty;
-      coProp.setValue(charOffsetVal);
-    }
-    if (blurVal) {
-      var blurProp = animatorProps.addProperty("ADBE Text Blur") as AeProperty;
-      blurProp.setValue(blurVal);
-    }
-
-    var basedOnNum = mapBasedOnEnum(basedOn);
-    if (selectorMode === "expression" || typeof params.expressionSelector === "string") {
-      var exprSel = selectors.addProperty("ADBE Text Expressible Selector") as AePropertyGroup;
-      setPropIfPresent(exprSel, "ADBE Text Expressible Based On", basedOnNum);
-      var amtProp = exprSel.property("ADBE Text Expressible Amount") as AeProperty | null;
-      if (amtProp) {
-        var defaultExpr =
-          "var st=" +
-          String(startTime) +
-          ";var dur=" +
-          String(duration) +
-          ";var delay=(textIndex-1)/Math.max(1,textTotal)*(dur*0.5);" +
-          "var t=Math.max(0,Math.min(1,(time-(st+delay))/Math.max(0.001,dur*0.5)));" +
-          "var e=1-Math.pow(1-t,3);(1-e)*100;";
-        amtProp.expression =
-          typeof params.expressionSelector === "string" && params.expressionSelector.length > 0
-            ? params.expressionSelector
-            : defaultExpr;
-        amtProp.expressionEnabled = true;
-      }
-    } else if (selectorMode === "wiggly") {
-      var wigSel = selectors.addProperty("ADBE Text Wiggly Selector") as AePropertyGroup;
-      setPropIfPresent(wigSel, "ADBE Text Range Type2", basedOnNum);
-    } else {
-      var rangeSel = selectors.addProperty("ADBE Text Selector") as AePropertyGroup;
-      var startProp = rangeSel.property("ADBE Text Percent Start") as AeProperty | null;
-      if (startProp) {
-        startProp.setValueAtTime(startTime, 0);
-        startProp.setValueAtTime(startTime + duration, 100);
-        if (
-          typeof KeyframeEase === "function" &&
-          typeof startProp.setTemporalEaseAtKey === "function"
-        ) {
-          var k1 = startProp.nearestKeyIndex(startTime);
-          var k2 = startProp.nearestKeyIndex(startTime + duration);
-          startProp.setTemporalEaseAtKey(k1, [new KeyframeEase(0, 33)], [new KeyframeEase(0, 33)]);
-          startProp.setTemporalEaseAtKey(k2, [new KeyframeEase(0, 80)], [new KeyframeEase(0, 33)]);
-        }
-      }
-      setPropIfPresent(rangeSel, "ADBE Text Percent End", 100);
-      var adv = rangeSel.property("ADBE Text Range Advanced") as AePropertyGroup | null;
-      if (adv) {
-        setPropIfPresent(adv, "ADBE Text Range Type2", basedOnNum);
-        setPropIfPresent(adv, "ADBE Text Range Shape", 3);
-        var easeLow = typeof params.staggerOverlap === "number" ? params.staggerOverlap : 100;
-        setPropIfPresent(adv, "ADBE Text Levels Min Ease", easeLow);
-      }
-    }
-
     var clipMaskAdded = false;
-    if (params.clipToBoundsMask === true) {
-      var masksParade = layer.property("ADBE Mask Parade") as AePropertyGroup | null;
-      if (masksParade) {
-        var sampleTime = startTime + duration;
-        var rect: AeRectBounds =
-          typeof layer.sourceRectAtTime === "function"
-            ? layer.sourceRectAtTime(sampleTime, false)
-            : { left: 0, top: 0, width: comp.width, height: comp.height };
-        var pad = 4;
-        var clipAtom = masksParade.addProperty("ADBE Mask Atom") as AePropertyGroup;
-        clipAtom.name = "Pulse Text Clip Mask";
-        var clipShape = buildMaskShapeObject(
-          {
-            type: "rect",
-            left: rect.left - pad,
-            top: rect.top - pad,
-            width: Math.max(1, rect.width + pad * 2),
-            height: Math.max(1, rect.height + pad * 2),
-          },
-          comp,
-        );
-        setPropIfPresent(clipAtom, "ADBE Mask Shape", clipShape);
-        var addMode = mapMaskMode("add");
-        if (addMode !== null) {
-          clipAtom.maskMode = addMode;
-        }
-        clipMaskAdded = true;
+    try {
+      animator.name = animatorName;
+
+      var animatorProps = animator.property(
+        "ADBE Text Animator Properties",
+      ) as AePropertyGroup | null;
+      var selectors = animator.property("ADBE Text Selectors") as AePropertyGroup | null;
+      if (!animatorProps || !selectors) {
+        throw makeHostError("ERR_HOST_EXECUTION", "Text animator missing Properties or Selectors");
       }
+
+      var positionOffset: number[] | undefined = undefined;
+      if (isArray(params.positionOffset)) {
+        positionOffset = params.positionOffset as number[];
+      } else if (preset === "fade_up") {
+        positionOffset = [0, 40];
+      } else if (preset === "slide_in") {
+        positionOffset = [-80, 0];
+      }
+      var scaleVal: number[] | undefined = undefined;
+      if (isArray(params.scale)) {
+        scaleVal = params.scale as number[];
+      } else if (preset === "scale_pop") {
+        scaleVal = [0, 0];
+      }
+      var rotationVal = typeof params.rotation === "number" ? params.rotation : undefined;
+      var opacityVal: number | undefined = undefined;
+      if (typeof params.opacity === "number") {
+        opacityVal = params.opacity;
+      } else if (preset !== "custom") {
+        opacityVal = 0;
+      }
+      var trackingVal: number | undefined = undefined;
+      if (typeof params.trackingAmount === "number") {
+        trackingVal = params.trackingAmount;
+      } else if (preset === "tracking_reveal") {
+        trackingVal = 40;
+      }
+      var charOffsetVal: number | undefined = undefined;
+      if (typeof params.characterOffset === "number") {
+        charOffsetVal = params.characterOffset;
+      } else if (preset === "character_offset") {
+        charOffsetVal = 12;
+      }
+      var blurVal: number[] | undefined = undefined;
+      if (isArray(params.blur)) {
+        blurVal = params.blur as number[];
+      } else if (preset === "blur_in") {
+        blurVal = [24, 24];
+      }
+
+      if (positionOffset) {
+        var posProp = animatorProps.addProperty("ADBE Text Position 3D") as AeProperty;
+        posProp.setValue(
+          positionOffset.length >= 3
+            ? [positionOffset[0], positionOffset[1], positionOffset[2]]
+            : [positionOffset[0], positionOffset[1], 0],
+        );
+      }
+      if (scaleVal) {
+        var scaleProp = animatorProps.addProperty("ADBE Text Scale 3D") as AeProperty;
+        scaleProp.setValue(
+          scaleVal.length >= 3
+            ? [scaleVal[0], scaleVal[1], scaleVal[2]]
+            : [scaleVal[0], scaleVal[1], 100],
+        );
+      }
+      if (typeof rotationVal === "number") {
+        var rotProp = animatorProps.addProperty("ADBE Text Rotation") as AeProperty;
+        rotProp.setValue(rotationVal);
+      }
+      if (typeof opacityVal === "number") {
+        var opProp = animatorProps.addProperty("ADBE Text Opacity") as AeProperty;
+        opProp.setValue(opacityVal);
+      }
+      if (typeof trackingVal === "number") {
+        var trkProp = animatorProps.addProperty("ADBE Text Tracking Amount") as AeProperty;
+        trkProp.setValue(trackingVal);
+      }
+      if (typeof charOffsetVal === "number") {
+        var coProp = animatorProps.addProperty("ADBE Text Character Offset") as AeProperty;
+        coProp.setValue(charOffsetVal);
+      }
+      if (blurVal) {
+        var blurProp = animatorProps.addProperty("ADBE Text Blur") as AeProperty;
+        blurProp.setValue(blurVal);
+      }
+
+      var basedOnNum = mapBasedOnEnum(basedOn);
+      var selectorRangeMode = mapSelectorRangeMode(params.mode);
+      var unitsMode = params.units === "index" ? "index" : "percentage";
+      if (selectorMode === "expression" || typeof params.expressionSelector === "string") {
+        var exprSel = selectors.addProperty("ADBE Text Expressible Selector") as AePropertyGroup;
+        var exprBasedOnSet = setPropDirectOrAdvanced(exprSel, "ADBE Text Range Type2", basedOnNum);
+        if (!exprBasedOnSet) {
+          setPropIfPresent(exprSel, "ADBE Text Expressible Based On", basedOnNum);
+        }
+        if (selectorRangeMode !== null) {
+          setPropDirectOrAdvanced(exprSel, "ADBE Text Selector Mode", selectorRangeMode);
+        }
+        var amtProp = exprSel.property("ADBE Text Expressible Amount") as AeProperty | null;
+        if (amtProp) {
+          var defaultExpr =
+            "var st=" +
+            String(startTime) +
+            ";var dur=" +
+            String(duration) +
+            ";var delay=(textIndex-1)/Math.max(1,textTotal)*(dur*0.5);" +
+            "var t=Math.max(0,Math.min(1,(time-(st+delay))/Math.max(0.001,dur*0.5)));" +
+            "var e=1-Math.pow(1-t,3);(1-e)*100;";
+          amtProp.expression =
+            typeof params.expressionSelector === "string" && params.expressionSelector.length > 0
+              ? params.expressionSelector
+              : defaultExpr;
+          amtProp.expressionEnabled = true;
+        }
+      } else if (selectorMode === "wiggly") {
+        var wigSel = selectors.addProperty("ADBE Text Wiggly Selector") as AePropertyGroup;
+        setPropDirectOrAdvanced(wigSel, "ADBE Text Range Type2", basedOnNum);
+        if (selectorRangeMode !== null) {
+          setPropDirectOrAdvanced(wigSel, "ADBE Text Selector Mode", selectorRangeMode);
+        }
+      } else {
+        var rangeSel = selectors.addProperty("ADBE Text Selector") as AePropertyGroup;
+        var adv = rangeSel.property("ADBE Text Range Advanced") as AePropertyGroup | null;
+        var isIndexUnits = unitsMode === "index";
+        if (adv) {
+          setPropIfPresent(adv, "ADBE Text Range Units", isIndexUnits ? 2 : 1);
+        }
+        var offsetProp: AeProperty | null = null;
+        var offsetStart = -100;
+        var offsetEnd = 100;
+        if (isIndexUnits) {
+          var unitCount = countTextUnitsForBasedOn(textProps, basedOn);
+          setPropIfPresent(rangeSel, "ADBE Text Index Start", 0);
+          setPropIfPresent(rangeSel, "ADBE Text Index End", unitCount);
+          offsetProp = rangeSel.property("ADBE Text Index Offset") as AeProperty | null;
+          offsetStart = -unitCount;
+          offsetEnd = unitCount;
+        } else {
+          setPropIfPresent(rangeSel, "ADBE Text Percent Start", 0);
+          setPropIfPresent(rangeSel, "ADBE Text Percent End", 100);
+          offsetProp = rangeSel.property("ADBE Text Percent Offset") as AeProperty | null;
+        }
+        if (offsetProp) {
+          offsetProp.setValueAtTime(startTime, offsetStart);
+          offsetProp.setValueAtTime(startTime + duration, offsetEnd);
+          if (
+            typeof KeyframeEase === "function" &&
+            typeof offsetProp.setTemporalEaseAtKey === "function"
+          ) {
+            var k1 = offsetProp.nearestKeyIndex(startTime);
+            var k2 = offsetProp.nearestKeyIndex(startTime + duration);
+            offsetProp.setTemporalEaseAtKey(
+              k1,
+              buildPropertyEaseArray(offsetProp, k1, 0, 33),
+              buildPropertyEaseArray(offsetProp, k1, 0, 33),
+            );
+            offsetProp.setTemporalEaseAtKey(
+              k2,
+              buildPropertyEaseArray(offsetProp, k2, 0, 80),
+              buildPropertyEaseArray(offsetProp, k2, 0, 33),
+            );
+          }
+        }
+        if (adv) {
+          setPropIfPresent(adv, "ADBE Text Range Type2", basedOnNum);
+          if (selectorRangeMode !== null) {
+            setPropIfPresent(adv, "ADBE Text Selector Mode", selectorRangeMode);
+          }
+          setPropIfPresent(adv, "ADBE Text Range Shape", 2);
+          var easeLow = typeof params.staggerOverlap === "number" ? params.staggerOverlap : 100;
+          setPropIfPresent(adv, "ADBE Text Levels Min Ease", easeLow);
+        }
+      }
+
+      if (params.clipToBoundsMask === true) {
+        var masksParade = layer.property("ADBE Mask Parade") as AePropertyGroup | null;
+        if (masksParade) {
+          var sampleTime = startTime + duration;
+          var rect: AeRectBounds =
+            typeof layer.sourceRectAtTime === "function"
+              ? layer.sourceRectAtTime(sampleTime, false)
+              : { left: 0, top: 0, width: comp.width, height: comp.height };
+          var pad = 4;
+          var clipAtom = masksParade.addProperty("ADBE Mask Atom") as AePropertyGroup;
+          clipAtom.name = "Pulse Text Clip Mask";
+          var clipShape = buildMaskShapeObject(
+            {
+              type: "rect",
+              left: rect.left - pad,
+              top: rect.top - pad,
+              width: Math.max(1, rect.width + pad * 2),
+              height: Math.max(1, rect.height + pad * 2),
+            },
+            comp,
+          );
+          setPropIfPresent(clipAtom, "ADBE Mask Shape", clipShape);
+          var addMode = mapMaskMode("add");
+          if (addMode !== null) {
+            clipAtom.maskMode = addMode;
+          }
+          clipMaskAdded = true;
+        }
+      }
+    } catch (err) {
+      try {
+        if (animator && typeof animator.remove === "function") {
+          animator.remove();
+        }
+      } catch (remErr) {
+        void remErr;
+      }
+      throw err;
     }
 
     return {
@@ -1005,6 +1236,19 @@ export function handleMaskAndMatte(
       if (matteTypeStr === "none") {
         if (typeof layer.removeTrackMatte === "function") {
           layer.removeTrackMatte();
+          try {
+            var noMatteVal = 0;
+            if (
+              typeof TrackMatteType !== "undefined" &&
+              TrackMatteType &&
+              typeof TrackMatteType.NO_TRACK_MATTE !== "undefined"
+            ) {
+              noMatteVal = TrackMatteType.NO_TRACK_MATTE;
+            }
+            layer.trackMatteType = noMatteVal;
+          } catch (resetErr) {
+            void resetErr;
+          }
         } else if (typeof layer.setTrackMatte === "function") {
           layer.setTrackMatte(null, matteEnum);
         } else {
@@ -1014,10 +1258,10 @@ export function handleMaskAndMatte(
         result.matteLayerIndex = null;
       } else {
         var matteLayer: AeLayer;
-        if (
-          typeof matteSpec.matteLayerIndex === "number" ||
-          (typeof matteSpec.matteLayerName === "string" && matteSpec.matteLayerName.length > 0)
-        ) {
+        var hasMatteIdx = typeof matteSpec.matteLayerIndex === "number";
+        var hasMatteName =
+          typeof matteSpec.matteLayerName === "string" && matteSpec.matteLayerName.length > 0;
+        if (hasMatteIdx || hasMatteName) {
           matteLayer = resolveLayer(comp, {
             layerIndex:
               typeof matteSpec.matteLayerIndex === "number" ? matteSpec.matteLayerIndex : undefined,

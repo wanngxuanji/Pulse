@@ -1,5 +1,7 @@
 import { execFile, spawn, type ExecFileException, type ExecFileOptions } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { defaultKillProcessTree, type KillTreeFn, type SpawnFn } from "@pulse/media-engine";
 import { PulseError } from "@pulse/protocol";
@@ -41,6 +43,8 @@ export interface AerenderClipOptions {
   spawnImpl?: SpawnFn;
   execFileImpl?: ExecFileFn;
   killTreeImpl?: KillTreeFn;
+  useTempProjectCopy?: boolean;
+  copyProjectImpl?: (srcProjectPath: string, dstProjectPath: string) => Promise<void>;
   maxOutputBytes?: number;
 }
 
@@ -64,7 +68,7 @@ interface SingleRunOutcome {
 
 /**
  * Returns candidate paths for the Adobe After Effects `aerender` CLI binary
- * ordered from newest (2025) to previous (2024) release.
+ * ordered from newest (2026) to older (2024) releases.
  */
 export function resolveDefaultAerenderPath(
   platform: NodeJS.Platform = process.platform,
@@ -82,6 +86,13 @@ export function resolveDefaultAerenderPath(
       path.win32.join(
         programFiles,
         "Adobe",
+        "Adobe After Effects 2026",
+        "Support Files",
+        "aerender.exe",
+      ),
+      path.win32.join(
+        programFiles,
+        "Adobe",
         "Adobe After Effects 2025",
         "Support Files",
         "aerender.exe",
@@ -96,6 +107,7 @@ export function resolveDefaultAerenderPath(
     );
   } else if (platform === "darwin") {
     candidates.push(
+      "/Applications/Adobe After Effects 2026/aerender",
       "/Applications/Adobe After Effects 2025/aerender",
       "/Applications/Adobe After Effects 2024/aerender",
     );
@@ -404,129 +416,192 @@ export async function runAerenderClip(options: AerenderClipOptions): Promise<Aer
   const spawnFn = options.spawnImpl ?? spawn;
   const killTreeFn = options.killTreeImpl ?? defaultKillProcessTree;
 
-  const baseArgs = [
-    "-project",
-    options.projectPath,
-    "-comp",
-    options.compName,
-    "-s",
-    String(options.startFrame),
-    "-e",
-    String(options.endFrame),
-    ...(options.outputModuleTemplate !== undefined
-      ? ["-OMtemplate", options.outputModuleTemplate]
-      : []),
-    "-output",
-    options.outputPath,
-  ];
+  if (options.signal?.aborted) {
+    throw new PulseError("ERR_TIMEOUT", "aerender execution aborted before spawn");
+  }
 
-  const executeAttempt = (
-    args: readonly string[],
-    attemptTimeoutMs: number,
-  ): Promise<SingleRunOutcome> => {
-    if (options.execFileImpl && !options.spawnImpl) {
-      return runViaExecFile(
-        options.execFileImpl,
+  const hasMockRunner = options.spawnImpl !== undefined || options.execFileImpl !== undefined;
+  let tempProjectDir: string | null = null;
+  let effectiveProjectPath = options.projectPath;
+
+  const shouldAttemptTempCopy = options.useTempProjectCopy !== false;
+  if (shouldAttemptTempCopy) {
+    const allowSkipOnMissing =
+      hasMockRunner && options.copyProjectImpl === undefined && options.useTempProjectCopy !== true;
+    let sourceExists = true;
+    if (allowSkipOnMissing) {
+      try {
+        await fs.access(options.projectPath);
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code === "ENOENT") {
+          sourceExists = false;
+        } else {
+          throw new PulseError(
+            "ERR_HOST_EXECUTION",
+            `Failed to access After Effects project for aerender copy: ${options.projectPath}`,
+            { projectPath: options.projectPath, code },
+            { cause: err },
+          );
+        }
+      }
+    }
+
+    if (sourceExists) {
+      const rawExt = path.extname(options.projectPath);
+      const ext = /^\.aepx?$/i.test(rawExt) ? rawExt : ".aep";
+      const createdDir = path.join(
+        os.tmpdir(),
+        `pulse-aerender-${process.pid}-${randomBytes(8).toString("hex")}`,
+      );
+      const tempProjectPath = path.join(createdDir, `project${ext}`);
+      const copyFn =
+        options.copyProjectImpl ?? ((src: string, dst: string) => fs.copyFile(src, dst));
+      try {
+        await fs.mkdir(createdDir, { mode: 0o700 });
+        tempProjectDir = createdDir;
+        await copyFn(options.projectPath, tempProjectPath);
+        effectiveProjectPath = tempProjectPath;
+      } catch (err) {
+        if (tempProjectDir) {
+          await fs.rm(tempProjectDir, { recursive: true, force: true }).catch(() => undefined);
+          tempProjectDir = null;
+        }
+        throw new PulseError(
+          "ERR_HOST_EXECUTION",
+          `Failed to copy After Effects project to private temp path before aerender: ${options.projectPath}`,
+          { projectPath: options.projectPath },
+          { cause: err },
+        );
+      }
+    }
+  }
+
+  try {
+    const baseArgs = [
+      "-project",
+      effectiveProjectPath,
+      "-comp",
+      options.compName,
+      "-s",
+      String(options.startFrame),
+      "-e",
+      String(options.endFrame),
+      ...(options.outputModuleTemplate !== undefined
+        ? ["-OMtemplate", options.outputModuleTemplate]
+        : []),
+      "-output",
+      options.outputPath,
+    ];
+
+    const executeAttempt = (
+      args: readonly string[],
+      attemptTimeoutMs: number,
+    ): Promise<SingleRunOutcome> => {
+      if (options.execFileImpl && !options.spawnImpl) {
+        return runViaExecFile(
+          options.execFileImpl,
+          options.aerenderPath,
+          args,
+          attemptTimeoutMs,
+          maxOutputBytes,
+          options.signal,
+        );
+      }
+      return runViaSpawn(
+        spawnFn,
+        killTreeFn,
+        platform,
         options.aerenderPath,
         args,
         attemptTimeoutMs,
         maxOutputBytes,
         options.signal,
       );
-    }
-    return runViaSpawn(
-      spawnFn,
-      killTreeFn,
-      platform,
-      options.aerenderPath,
-      args,
-      attemptTimeoutMs,
-      maxOutputBytes,
-      options.signal,
-    );
-  };
-
-  if (options.signal?.aborted) {
-    throw new PulseError("ERR_TIMEOUT", "aerender execution aborted before spawn");
-  }
-
-  const runAttemptWithCleanup = async (
-    args: readonly string[],
-    attemptTimeoutMs: number,
-  ): Promise<SingleRunOutcome> => {
-    try {
-      return await executeAttempt(args, attemptTimeoutMs);
-    } catch (err) {
-      if (!(err instanceof PulseError && err.code === "ERR_DEPENDENCY_MISSING")) {
-        await fs.unlink(options.outputPath).catch(() => undefined);
-      }
-      throw err;
-    }
-  };
-
-  const deadlineMs = Date.now() + timeoutMs;
-  const first = await runAttemptWithCleanup(baseArgs, timeoutMs);
-
-  if (first.exitCode === 0) {
-    return {
-      outputPath: options.outputPath,
-      usedSoftwareFallback: false,
-      exitCode: 0,
-      stdout: first.stdout,
-      stderr: first.stderr,
-      durationMs: first.durationMs,
-      warnings: [],
     };
-  }
 
-  await fs.unlink(options.outputPath).catch(() => undefined);
+    const runAttemptWithCleanup = async (
+      args: readonly string[],
+      attemptTimeoutMs: number,
+    ): Promise<SingleRunOutcome> => {
+      try {
+        return await executeAttempt(args, attemptTimeoutMs);
+      } catch (err) {
+        if (!(err instanceof PulseError && err.code === "ERR_DEPENDENCY_MISSING")) {
+          await fs.unlink(options.outputPath).catch(() => undefined);
+        }
+        throw err;
+      }
+    };
 
-  if (preferSoftwareFallback && isGpuOomError(first.exitCode, first.stdout, first.stderr)) {
-    const remainingMs = deadlineMs - Date.now();
-    if (remainingMs <= 0) {
-      throw new PulseError(
-        "ERR_TIMEOUT",
-        `aerender timed out after ${timeoutMs}ms before software fallback retry`,
-        {
-          binary: options.aerenderPath,
-          timeoutMs,
-          usedSoftwareFallback: false,
-        },
-      );
-    }
-    const warnings = [
-      `aerender encountered a GPU/MFR render error (${buildErrorMessage(first, "aerender")}); retried with software fallback (-mfr OFF)`,
-    ];
-    const retry = await runAttemptWithCleanup([...baseArgs, "-mfr", "OFF"], remainingMs);
-    if (retry.exitCode === 0) {
+    const deadlineMs = Date.now() + timeoutMs;
+    const first = await runAttemptWithCleanup(baseArgs, timeoutMs);
+
+    if (first.exitCode === 0) {
       return {
         outputPath: options.outputPath,
-        usedSoftwareFallback: true,
+        usedSoftwareFallback: false,
         exitCode: 0,
-        stdout: retry.stdout,
-        stderr: retry.stderr,
-        durationMs: first.durationMs + retry.durationMs,
-        warnings,
+        stdout: first.stdout,
+        stderr: first.stderr,
+        durationMs: first.durationMs,
+        warnings: [],
       };
     }
 
     await fs.unlink(options.outputPath).catch(() => undefined);
-    throw new PulseError(
-      "ERR_HOST_EXECUTION",
-      buildErrorMessage(retry, "aerender software fallback (-mfr OFF)"),
-      {
-        exitCode: retry.exitCode,
-        usedSoftwareFallback: true,
-        stderr: retry.stderr.slice(0, 4096),
-      },
-    );
-  }
 
-  throw new PulseError("ERR_HOST_EXECUTION", buildErrorMessage(first, "aerender"), {
-    exitCode: first.exitCode,
-    usedSoftwareFallback: false,
-    stderr: first.stderr.slice(0, 4096),
-  });
+    if (preferSoftwareFallback && isGpuOomError(first.exitCode, first.stdout, first.stderr)) {
+      const remainingMs = deadlineMs - Date.now();
+      if (remainingMs <= 0) {
+        throw new PulseError(
+          "ERR_TIMEOUT",
+          `aerender timed out after ${timeoutMs}ms before software fallback retry`,
+          {
+            binary: options.aerenderPath,
+            timeoutMs,
+            usedSoftwareFallback: false,
+          },
+        );
+      }
+      const warnings = [
+        `aerender encountered a GPU/MFR render error (${buildErrorMessage(first, "aerender")}); retried with software fallback (-mfr OFF)`,
+      ];
+      const retry = await runAttemptWithCleanup([...baseArgs, "-mfr", "OFF"], remainingMs);
+      if (retry.exitCode === 0) {
+        return {
+          outputPath: options.outputPath,
+          usedSoftwareFallback: true,
+          exitCode: 0,
+          stdout: retry.stdout,
+          stderr: retry.stderr,
+          durationMs: first.durationMs + retry.durationMs,
+          warnings,
+        };
+      }
+
+      await fs.unlink(options.outputPath).catch(() => undefined);
+      throw new PulseError(
+        "ERR_HOST_EXECUTION",
+        buildErrorMessage(retry, "aerender software fallback (-mfr OFF)"),
+        {
+          exitCode: retry.exitCode,
+          usedSoftwareFallback: true,
+          stderr: retry.stderr.slice(0, 4096),
+        },
+      );
+    }
+
+    throw new PulseError("ERR_HOST_EXECUTION", buildErrorMessage(first, "aerender"), {
+      exitCode: first.exitCode,
+      usedSoftwareFallback: false,
+      stderr: first.stderr.slice(0, 4096),
+    });
+  } finally {
+    if (tempProjectDir) {
+      await fs.rm(tempProjectDir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
 }
 
 // Re-export execFile type compatibility helper if needed by callers
