@@ -4,6 +4,7 @@ docs/superpowers/
 docs/reference-architecture-notes.md
 .superpowers/
 .ref-repos/
+research/
 dist/
 build/
 out/

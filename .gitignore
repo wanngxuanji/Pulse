@@ -67,6 +67,7 @@ test-results/
 
 # Local third-party reference repositories (never committed)
 .ref-repos/
+research/
 
 # Internal agent scratch, milestone plans, and local third-party skills/references
 .superpowers/
