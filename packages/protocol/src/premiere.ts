@@ -45,6 +45,13 @@ export type PremiereMethod = (typeof PREMIERE_METHODS)[keyof typeof PREMIERE_MET
 export const PremiereMediaTypeSchema = z.enum(["video", "audio"]);
 export type PremiereMediaType = z.infer<typeof PremiereMediaTypeSchema>;
 
+export const PremiereCommitStateSchema = z.enum([
+  "verified",
+  "not_applied",
+  "committed_unverified",
+]);
+export type PremiereCommitState = z.infer<typeof PremiereCommitStateSchema>;
+
 export const PremiereTrackRefSchema = z
   .object({
     mediaType: PremiereMediaTypeSchema,
@@ -355,6 +362,9 @@ export const PremiereManageTracksResultSchema = z
     muted: z.boolean().optional(),
     locked: z.boolean().optional(),
     usedQeFallback: z.boolean().optional(),
+    undoStackBefore: z.number().int().nonnegative().optional(),
+    undoStackAfter: z.number().int().nonnegative().optional(),
+    commitState: PremiereCommitStateSchema.optional(),
   })
   .strict();
 export type PremiereManageTracksResult = z.infer<typeof PremiereManageTracksResultSchema>;
@@ -412,6 +422,9 @@ export const PremierePlaceClipsResultSchema = z
     mode: z.enum(["overwrite", "insert"]),
     placed: z.array(PremierePlacedClipResultItemSchema),
     warnings: z.array(z.string()).default([]),
+    undoStackBefore: z.number().int().nonnegative().optional(),
+    undoStackAfter: z.number().int().nonnegative().optional(),
+    commitState: PremiereCommitStateSchema.optional(),
   })
   .strict();
 export type PremierePlaceClipsResult = z.infer<typeof PremierePlaceClipsResultSchema>;
@@ -486,6 +499,9 @@ export const PremiereEditClipsResultSchema = z
     verified: z.boolean(),
     clip: PremiereTrackClipSummarySchema.nullable().optional(),
     warnings: z.array(z.string()).default([]),
+    undoStackBefore: z.number().int().nonnegative().optional(),
+    undoStackAfter: z.number().int().nonnegative().optional(),
+    commitState: PremiereCommitStateSchema.optional(),
   })
   .strict();
 export type PremiereEditClipsResult = z.infer<typeof PremiereEditClipsResultSchema>;
@@ -591,7 +607,7 @@ export const PremiereApplyEffectOrTransitionParamsSchema = z
   .object({
     sequenceId: z.string().min(1).optional(),
     kind: z.enum(["effect", "transition"]),
-    action: z.enum(["apply", "remove"]).default("apply"),
+    action: z.enum(["apply", "set", "remove"]).default("apply"),
     mediaType: PremiereMediaTypeSchema,
     trackIndex: z.number().int().nonnegative(),
     clipIndex: z.number().int().nonnegative().optional(),
@@ -602,6 +618,12 @@ export const PremiereApplyEffectOrTransitionParamsSchema = z
     name: z.string().trim().min(1),
     params: z.record(z.string(), z.unknown()).optional(),
     lumetriLutPath: z.string().trim().min(1).optional(),
+    edge: z.enum(["start", "end"]).optional(),
+    durationSec: z.number().finite().positive().optional(),
+    lumetriSection: z
+      .enum(["basic", "creative", "curves", "color_wheels", "hsl_secondary", "vignette"])
+      .optional(),
+    delta: z.boolean().optional(),
   })
   .strict();
 export type PremiereApplyEffectOrTransitionParams = z.infer<
@@ -612,12 +634,15 @@ export const PremiereApplyEffectOrTransitionResultSchema = z
   .object({
     sequenceId: z.string().min(1),
     kind: z.enum(["effect", "transition"]),
-    action: z.enum(["apply", "remove"]),
+    action: z.enum(["apply", "set", "remove"]),
     name: z.string().min(1),
     verified: z.boolean(),
     componentCountBefore: z.number().int().nonnegative().optional(),
     componentCountAfter: z.number().int().nonnegative().optional(),
     warnings: z.array(z.string()).default([]),
+    undoStackBefore: z.number().int().nonnegative().optional(),
+    undoStackAfter: z.number().int().nonnegative().optional(),
+    commitState: PremiereCommitStateSchema.optional(),
   })
   .strict();
 export type PremiereApplyEffectOrTransitionResult = z.infer<
@@ -853,6 +878,7 @@ export const PremiereClipEffectParamSchema = z
     value: z.unknown(),
     isTimeVarying: z.boolean().default(false),
     isColor: z.boolean().optional(),
+    valueScale: z.enum(["native", "normalized_0_1", "linear_db_unity_0_1778"]).optional(),
   })
   .strict();
 export type PremiereClipEffectParam = z.infer<typeof PremiereClipEffectParamSchema>;

@@ -8,6 +8,24 @@ import {
 } from "./live-context.js";
 
 const FFX_EXT_RE = /\.ffx$/i;
+const PATH_SEPARATOR_RE = /[\\/]/;
+
+function validateSafeTemplateName(value: string, ctx: z.RefinementCtx): void {
+  if (value.includes("\0")) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["templateName"],
+      message: "templateName must not contain NUL bytes",
+    });
+  }
+  if (PATH_SEPARATOR_RE.test(value) || value.includes("..")) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["templateName"],
+      message: "templateName must not contain path separators or '..'",
+    });
+  }
+}
 
 export const AE_METHODS = {
   HEALTH_CHECK: "ae.health_check",
@@ -31,6 +49,7 @@ export const AE_METHODS = {
   CAPTURE_CLIP: "ae.capture_clip",
   GET_EDIT_CONTEXT: "ae.get_edit_context",
   RENDER_OVERLAY: "ae.render_overlay",
+  ESSENTIAL_GRAPHICS: "ae.essential_graphics",
 } as const;
 
 export type AeMethod = (typeof AE_METHODS)[keyof typeof AE_METHODS];
@@ -160,6 +179,9 @@ export const AeLayerSummarySchema = z.object({
   startTime: z.number().finite(),
   parentIndex: z.number().int().positive().nullable().optional(),
   effectMatchNames: z.array(z.string()),
+  audioEnabled: z.boolean().optional(),
+  hasAudio: z.boolean().optional(),
+  hasVideo: z.boolean().optional(),
 });
 export type AeLayerSummary = z.infer<typeof AeLayerSummarySchema>;
 
@@ -217,6 +239,7 @@ export const AeGetLayerPropertiesParamsSchema = z.object({
   maxDepth: z.number().int().min(1).max(8).default(4),
   includeTransform: z.boolean().optional(),
   includeEffects: z.boolean().optional(),
+  includeVectorMaterials: z.boolean().default(false),
 });
 export type AeGetLayerPropertiesParams = z.infer<typeof AeGetLayerPropertiesParamsSchema>;
 
@@ -523,6 +546,7 @@ export const AeModifyLayerParamsSchema = z
     action: z.enum(["update", "reorder", "duplicate", "delete"]).default("update"),
     name: z.string().min(1).optional(),
     enabled: z.boolean().optional(),
+    audioEnabled: z.boolean().optional(),
     solo: z.boolean().optional(),
     shy: z.boolean().optional(),
     locked: z.boolean().optional(),
@@ -665,6 +689,7 @@ export const AeTextAnimateParamsSchema = z.object({
   blur: AeVec2NonNegativeSchema.optional(),
   expressionSelector: z.string().min(1).optional(),
   clipToBoundsMask: z.boolean().default(false),
+  units: z.enum(["percentage", "index"]).default("percentage"),
 });
 export type AeTextAnimateParams = z.infer<typeof AeTextAnimateParamsSchema>;
 
@@ -910,6 +935,144 @@ export const AeGetEditContextResultSchema = z
   .strict();
 export type AeGetEditContextResult = z.infer<typeof AeGetEditContextResultSchema>;
 
+export const AeEssentialGraphicsPropertyInputSchema = z
+  .object({
+    layerIndex: z.number().int().positive().optional(),
+    layerName: z.string().trim().min(1).optional(),
+    propertyPath: z.array(AePropertyPathSegmentSchema).min(1).optional(),
+    controllerName: z.string().trim().min(1).optional(),
+    mediaReplacement: z.boolean().default(false),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    if (val.layerIndex === undefined && val.layerName === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Either layerIndex or layerName must be provided",
+      });
+    }
+    if (val.mediaReplacement !== true && val.propertyPath === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["propertyPath"],
+        message: "propertyPath is required unless mediaReplacement is true",
+      });
+    }
+    if (val.layerName !== undefined && val.layerName.includes("\0")) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["layerName"],
+        message: "layerName must not contain NUL bytes",
+      });
+    }
+    if (val.controllerName !== undefined && val.controllerName.includes("\0")) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["controllerName"],
+        message: "controllerName must not contain NUL bytes",
+      });
+    }
+    if (val.propertyPath !== undefined) {
+      for (let i = 0; i < val.propertyPath.length; i += 1) {
+        const segment = val.propertyPath[i];
+        if (typeof segment === "string" && segment.includes("\0")) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["propertyPath", i],
+            message: "propertyPath segment must not contain NUL bytes",
+          });
+        }
+      }
+    }
+  });
+export type AeEssentialGraphicsPropertyInput = z.infer<
+  typeof AeEssentialGraphicsPropertyInputSchema
+>;
+
+export const AeEssentialGraphicsParamsSchema = z
+  .object({
+    compId: z.number().int().positive().optional(),
+    compName: z.string().min(1).optional(),
+    action: z
+      .enum(["list", "add_properties", "rename_controller", "set_template_name"])
+      .default("list"),
+    templateName: z.string().trim().min(1).optional(),
+    properties: z.array(AeEssentialGraphicsPropertyInputSchema).min(1).optional(),
+    controllerIndex: z.number().int().positive().optional(),
+    newName: z.string().trim().min(1).optional(),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    if (val.action === "add_properties" && val.properties === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["properties"],
+        message: "properties is required when action is 'add_properties'",
+      });
+    }
+    if (val.action === "rename_controller") {
+      if (val.controllerIndex === undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["controllerIndex"],
+          message: "controllerIndex is required when action is 'rename_controller'",
+        });
+      }
+      if (val.newName === undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["newName"],
+          message: "newName is required when action is 'rename_controller'",
+        });
+      }
+    }
+    if (val.action === "set_template_name" && val.templateName === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["templateName"],
+        message: "templateName is required when action is 'set_template_name'",
+      });
+    }
+    if (val.compName !== undefined && val.compName.includes("\0")) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["compName"],
+        message: "compName must not contain NUL bytes",
+      });
+    }
+    if (val.newName !== undefined && val.newName.includes("\0")) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["newName"],
+        message: "newName must not contain NUL bytes",
+      });
+    }
+    if (val.templateName !== undefined) {
+      validateSafeTemplateName(val.templateName, ctx);
+    }
+  });
+export type AeEssentialGraphicsParams = z.infer<typeof AeEssentialGraphicsParamsSchema>;
+
+export const AeEssentialGraphicsControllerSchema = z
+  .object({
+    index: z.number().int().positive(),
+    name: z.string(),
+  })
+  .strict();
+export type AeEssentialGraphicsController = z.infer<typeof AeEssentialGraphicsControllerSchema>;
+
+export const AeEssentialGraphicsResultSchema = z
+  .object({
+    compName: z.string().min(1),
+    templateName: z.string(),
+    controllerCount: z.number().int().nonnegative(),
+    controllers: z.array(AeEssentialGraphicsControllerSchema),
+    added: z.array(z.string()).default([]),
+    warnings: z.array(z.string()).default([]),
+  })
+  .strict();
+export type AeEssentialGraphicsResult = z.infer<typeof AeEssentialGraphicsResultSchema>;
+
 export const AeOverlayFormatSchema = z.enum(["prores4444_alpha", "png_alpha", "mogrt"]);
 export type AeOverlayFormat = z.infer<typeof AeOverlayFormatSchema>;
 
@@ -939,6 +1102,9 @@ export const AeRenderOverlayParamsSchema = z
     outputModuleTemplate: z.string().trim().min(1).optional(),
     preferSoftwareFallback: z.boolean().default(true),
     verifyAlpha: z.boolean().default(true),
+    templateName: z.string().trim().min(1).optional(),
+    essentialProperties: z.array(AeEssentialGraphicsPropertyInputSchema).min(1).optional(),
+    posterTimeSec: z.number().finite().nonnegative().optional(),
   })
   .strict()
   .superRefine((val, ctx) => {
@@ -966,6 +1132,34 @@ export const AeRenderOverlayParamsSchema = z
         });
       }
     }
+
+    if (val.templateName !== undefined) {
+      validateSafeTemplateName(val.templateName, ctx);
+    }
+
+    if (val.format !== "mogrt") {
+      if (val.templateName !== undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["templateName"],
+          message: "templateName is only supported when format is 'mogrt'",
+        });
+      }
+      if (val.essentialProperties !== undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["essentialProperties"],
+          message: "essentialProperties is only supported when format is 'mogrt'",
+        });
+      }
+      if (val.posterTimeSec !== undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["posterTimeSec"],
+          message: "posterTimeSec is only supported when format is 'mogrt'",
+        });
+      }
+    }
   });
 export type AeRenderOverlayParams = z.infer<typeof AeRenderOverlayParamsSchema>;
 
@@ -987,6 +1181,8 @@ export const AeRenderOverlayResultSchema = z
     usedSoftwareFallback: z.boolean().default(false),
     alphaVerified: z.boolean().nullable(),
     probe: AeOverlayProbeResultSchema.optional(),
+    templateName: z.string().optional(),
+    posterPatched: z.boolean().optional(),
     warnings: z.array(z.string()).default([]),
   })
   .strict();
