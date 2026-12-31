@@ -222,10 +222,18 @@ interface PremiereQeTransition {
   name?: string;
 }
 
+interface PremiereQeComponent {
+  name?: string;
+  matchName?: string;
+  remove?(): boolean | void;
+}
+
 interface PremiereQeTrackItem {
   type?: string;
   name?: string;
   start?: PremiereTime;
+  numComponents?: number;
+  getComponentAt?(index: number): PremiereQeComponent | null | undefined;
   addVideoEffect?(effect: PremiereQeEffect): boolean | void;
   addAudioEffect?(effect: PremiereQeEffect): boolean | void;
   addTransition?(transition: PremiereQeTransition, applyToStart?: boolean): boolean | void;

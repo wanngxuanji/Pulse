@@ -29,6 +29,7 @@ import {
   PremiereUxpHostAdapter,
   loadPremiereUxpApi,
   resolveBatchStepParams,
+  resolvePremiereUxpMethodTier,
   type PremiereUxpApi,
   type UxpAction,
   type UxpComponent,
@@ -1548,6 +1549,65 @@ describe("PremiereUxpHostAdapter", () => {
         adapter.execute(
           PREMIERE_METHODS.MANAGE_TRACKS,
           { action: "delete", mediaType: "video", trackIndex: 1 },
+          makeCtx("mutate"),
+        ),
+      ).rejects.toMatchObject({ code: "ERR_PERMISSION_DENIED" });
+
+      expect(resolvePremiereUxpMethodTier(PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION)).toBe(
+        "mutate",
+      );
+      expect(
+        resolvePremiereUxpMethodTier(PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION, {
+          action: "apply",
+        }),
+      ).toBe("mutate");
+      expect(
+        resolvePremiereUxpMethodTier(PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION, {
+          action: "set",
+        }),
+      ).toBe("mutate");
+      expect(
+        resolvePremiereUxpMethodTier(PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION, {
+          action: "remove",
+        }),
+      ).toBe("destructive");
+      expect(
+        resolvePremiereUxpMethodTier(PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION, {
+          action: "$m.marker.name",
+        }),
+      ).toBe("destructive");
+      expect(
+        resolvePremiereUxpMethodTier(PREMIERE_METHODS.BATCH_EXECUTE, {
+          steps: [
+            {
+              method: PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
+              params: { action: "$m.marker.name" },
+            },
+          ],
+        }),
+      ).toBe("destructive");
+      expect(
+        resolvePremiereUxpMethodTier(PREMIERE_METHODS.BATCH_EXECUTE, {
+          steps: [
+            {
+              method: PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
+              params: { action: "remove" },
+            },
+          ],
+        }),
+      ).toBe("destructive");
+
+      await expect(
+        adapter.execute(
+          PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
+          {
+            kind: "effect",
+            action: "remove",
+            mediaType: "video",
+            trackIndex: 0,
+            clipIndex: 0,
+            name: "Gaussian Blur",
+          },
           makeCtx("mutate"),
         ),
       ).rejects.toMatchObject({ code: "ERR_PERMISSION_DENIED" });

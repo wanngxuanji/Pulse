@@ -300,6 +300,10 @@ export function resolvePremiereToolTier(method: PremiereMethod, params?: unknown
         : "destructive";
     case PREMIERE_METHODS.CHECKPOINT_SEQUENCE:
       return action === undefined || action === "create" ? "mutate" : "destructive";
+    case PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION:
+      return action === undefined || action === "apply" || action === "set"
+        ? "mutate"
+        : "destructive";
     case PREMIERE_METHODS.PLACE_MOGRT:
       return "mutate";
     case PREMIERE_METHODS.BATCH_EXECUTE: {
@@ -683,9 +687,9 @@ export function registerPremiereTools(
   registerPremiereJsonTool(server, invoker, {
     name: "premiere_apply_effect_or_transition",
     description:
-      "Apply or remove a Premiere Pro video/audio effect or transition on a target clip, with optional Lumetri LUT path or parameter overrides.",
+      "Apply, update ('set'), or remove ('remove', destructive tier) a Premiere Pro video/audio effect or transition on a target clip, with section-aware Lumetri grading (lumetriSection, delta) or parameter overrides.",
     method: PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
-    annotations: MUTATE_ANNOTATIONS,
+    annotations: DESTRUCTIVE_ANNOTATIONS,
     inputSchema: PremiereApplyEffectOrTransitionParamsSchema,
     resultSchema: PremiereApplyEffectOrTransitionResultSchema,
   });

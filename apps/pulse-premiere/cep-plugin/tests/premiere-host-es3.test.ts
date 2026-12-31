@@ -227,6 +227,7 @@ interface MockPremiereEnv {
   qeEffectLookupCalls: string[];
   qeEffectListCalls: number;
   qeAddedEffects: Array<{ clipTicks: string; effectName: string }>;
+  qeRemovedComponentCalls: Array<{ index: number; name: string }>;
   qeRazorCalls: Array<{ trackIdx: number; timecode: string }>;
   qeExportCalls: Array<{ timecode: string; outputStem: string }>;
   encoderCalls: Array<{ outputPath: string; presetPath: string; range: number }>;
@@ -251,6 +252,8 @@ function createMockPremiereVm(
     domTrackAddSupported?: boolean;
     noActiveSequence?: boolean;
     clip0Selected?: boolean;
+    qeComponentRemoveNoop?: boolean;
+    qeComponentAccessSupported?: boolean;
     extraVideoClips?: Array<{
       name: string;
       nodeId: string;
@@ -278,6 +281,17 @@ function createMockPremiereVm(
         throwsOnGet?: boolean;
       }>;
     }>;
+    extraAudioClip0Components?: Array<{
+      displayName: string;
+      matchName?: string;
+      properties: Array<{
+        displayName: string;
+        matchName?: string;
+        value?: unknown;
+        isTimeVarying?: boolean;
+        throwsOnGet?: boolean;
+      }>;
+    }>;
   },
 ): MockPremiereEnv {
   const timebase = options?.timebase ?? "8467200000"; // 30 fps exact
@@ -289,6 +303,7 @@ function createMockPremiereVm(
   const qeEffectLookupCalls: string[] = [];
   let qeEffectListCalls = 0;
   const qeAddedEffects: Array<{ clipTicks: string; effectName: string }> = [];
+  const qeRemovedComponentCalls: Array<{ index: number; name: string }> = [];
   const qeRazorCalls: Array<{ trackIdx: number; timecode: string }> = [];
   const qeExportCalls: Array<{ timecode: string; outputStem: string }> = [];
   const encoderCalls: Array<{ outputPath: string; presetPath: string; range: number }> = [];
@@ -479,8 +494,11 @@ function createMockPremiereVm(
     }),
     ...(options?.extraVideoClips ?? []).map((c) => makeDomClip(c)),
   ];
-  const a1Clips: Array<Record<string, unknown>> = (options?.extraAudioClips ?? []).map((c) =>
-    makeDomClip(c),
+  const a1Clips: Array<Record<string, unknown>> = (options?.extraAudioClips ?? []).map((c, idx) =>
+    makeDomClip({
+      ...c,
+      extraComponents: idx === 0 ? options?.extraAudioClip0Components : undefined,
+    }),
   );
 
   function wrapCollection<T>(arr: T[]) {
@@ -785,6 +803,130 @@ function createMockPremiereVm(
     },
   };
 
+  function makeLumetriProps() {
+    return [
+      makeProp("Basic Correction", null),
+      makeProp("Input LUT", ""),
+      makeProp("Intensity", 100),
+      makeProp("Auto", false),
+      makeProp("Temperature", 0),
+      makeProp("Tint", 0),
+      makeProp("Exposure", 0),
+      makeProp("Contrast", 0),
+      makeProp("Highlights", 0),
+      makeProp("Shadows", 0),
+      makeProp("Whites", 0),
+      makeProp("Blacks", 0),
+      makeProp("Saturation", 100),
+      makeProp("Creative", null),
+      makeProp("Look", ""),
+      makeProp("Intensity", 100),
+      makeProp("Faded Film", 0),
+      makeProp("Sharpen", 0),
+      makeProp("Vibrance", 0),
+      makeProp("Saturation", 100),
+      makeProp("Tint Balance", 0),
+      makeProp("Curves", null),
+      makeProp("RGB Curves", [0, 0]),
+      makeProp("Color Wheels & Match", null),
+      makeProp("Shadows", 0),
+      makeProp("Midtones", 0),
+      makeProp("Highlights", 0),
+      makeProp("HSL Secondary", null),
+      makeProp("Denoise", 0),
+      makeProp("Blur", 0),
+      makeProp("Temperature", 0),
+      makeProp("Tint", 0),
+      makeProp("Contrast", 0),
+      makeProp("Sharpen", 0),
+      makeProp("Saturation", 100),
+      makeProp("Vignette", null),
+      makeProp("Amount", 0),
+      makeProp("Midpoint", 50),
+      makeProp("Roundness", 0),
+      makeProp("Feather", 50),
+    ];
+  }
+
+  function makeQeClip(
+    domTrack: ReturnType<typeof makeTrack>,
+    domClip: Record<string, unknown>,
+    isAudio: boolean,
+  ) {
+    const qeClipObj: Record<string, unknown> = {
+      type: "Clip",
+      name: domClip.name,
+      start: domClip.start,
+      addVideoEffect: (eff: { name: string }) => {
+        const startTicks = (domClip.start as { ticks: string }).ticks;
+        qeAddedEffects.push({ clipTicks: startTicks, effectName: eff.name });
+        const comps = domClip.components as unknown as Array<Record<string, unknown>>;
+        const newProps =
+          eff.name === "Lumetri Color" ? makeLumetriProps() : [makeProp("Blurriness", 0)];
+        comps.push({
+          displayName: eff.name,
+          matchName: eff.name === "Lumetri Color" ? "AE.ADBE Lumetri" : eff.name,
+          properties: Object.assign(newProps, { numItems: newProps.length }),
+        });
+        return true;
+      },
+      addAudioEffect: (eff: { name: string }) => {
+        const startTicks = (domClip.start as { ticks: string }).ticks;
+        qeAddedEffects.push({ clipTicks: startTicks, effectName: eff.name });
+        const comps = domClip.components as unknown as Array<Record<string, unknown>>;
+        const newProps = [makeProp("Cutoff", 0.5)];
+        comps.push({
+          displayName: eff.name,
+          matchName: eff.name,
+          properties: Object.assign(newProps, { numItems: newProps.length }),
+        });
+        return true;
+      },
+      addTransition: (tr: { name: string }) => {
+        const transitions = domTrack.transitions as unknown as Array<Record<string, unknown>>;
+        transitions.push({
+          name: tr.name,
+          start: domClip.start,
+          remove: () => {
+            transitions.pop();
+            return true;
+          },
+        });
+        return true;
+      },
+    };
+    if (options?.qeComponentAccessSupported !== false) {
+      Object.defineProperty(qeClipObj, "numComponents", {
+        get: () => (domClip.components as unknown as Array<Record<string, unknown>>).length,
+      });
+      qeClipObj.getComponentAt = (compIdx: number) => {
+        const comps = domClip.components as unknown as Array<Record<string, unknown>>;
+        const comp = comps[compIdx];
+        if (!comp) {
+          return null;
+        }
+        const compName = String(comp.displayName ?? "");
+        const compMatch = typeof comp.matchName === "string" ? comp.matchName : undefined;
+        return {
+          name: isAudio && compName === "Volume" ? "Internal Volume Stereo" : compName,
+          ...(compMatch ? { matchName: compMatch } : {}),
+          remove: () => {
+            qeRemovedComponentCalls.push({ index: compIdx, name: compName });
+            if (options?.qeComponentRemoveNoop) {
+              return false;
+            }
+            const curIdx = comps.indexOf(comp);
+            if (curIdx >= 0) {
+              comps.splice(curIdx, 1);
+            }
+            return true;
+          },
+        };
+      };
+    }
+    return qeClipObj;
+  }
+
   function makeQeVideoTrack(trackIdx: number) {
     const domTrack = videoTracksArr[trackIdx]!;
     const domClips = domTrack.clips as unknown as Array<Record<string, unknown>>;
@@ -800,44 +942,7 @@ function createMockPremiereVm(
         }
         const domClip = domClips[idx - 2];
         if (!domClip) return null;
-        return {
-          type: "Clip",
-          name: domClip.name,
-          start: domClip.start,
-          addVideoEffect: (eff: { name: string }) => {
-            const startTicks = (domClip.start as { ticks: string }).ticks;
-            qeAddedEffects.push({ clipTicks: startTicks, effectName: eff.name });
-            const comps = domClip.components as unknown as Array<Record<string, unknown>>;
-            const newProps =
-              eff.name === "Lumetri Color"
-                ? [
-                    makeProp("Basic Correction", null),
-                    makeProp("Input LUT", ""),
-                    makeProp("Exposure", 0),
-                    makeProp("Contrast", 0),
-                    makeProp("Saturation", 100),
-                  ]
-                : [makeProp("Blurriness", 0)];
-            comps.push({
-              displayName: eff.name,
-              matchName: eff.name,
-              properties: Object.assign(newProps, { numItems: newProps.length }),
-            });
-            return true;
-          },
-          addTransition: (tr: { name: string }) => {
-            const transitions = domTrack.transitions as unknown as Array<Record<string, unknown>>;
-            transitions.push({
-              name: tr.name,
-              start: domClip.start,
-              remove: () => {
-                transitions.pop();
-                return true;
-              },
-            });
-            return true;
-          },
-        };
+        return makeQeClip(domTrack, domClip, false);
       },
       razor: (tc: string) => {
         qeRazorCalls.push({ trackIdx, timecode: tc });
@@ -858,6 +963,27 @@ function createMockPremiereVm(
     };
   }
 
+  function makeQeAudioTrack(trackIdx: number) {
+    const domTrack = audioTracksArr[trackIdx];
+    if (!domTrack) {
+      return {
+        numItems: 0,
+        getItemAt: () => null,
+        razor: () => true,
+      };
+    }
+    const domClips = domTrack.clips as unknown as Array<Record<string, unknown>>;
+    return {
+      numItems: domClips.length,
+      getItemAt: (idx: number) => {
+        const domClip = domClips[idx];
+        if (!domClip) return null;
+        return makeQeClip(domTrack, domClip, true);
+      },
+      razor: () => true,
+    };
+  }
+
   function makeQeSequence(domSeq: Record<string, unknown>) {
     return {
       guid: domSeq.sequenceID,
@@ -865,11 +991,7 @@ function createMockPremiereVm(
       numVideoTracks: (domSeq.videoTracks as { numTracks: number }).numTracks,
       numAudioTracks: (domSeq.audioTracks as { numTracks: number }).numTracks,
       getVideoTrackAt: (idx: number) => makeQeVideoTrack(idx),
-      getAudioTrackAt: (_idx: number) => ({
-        numItems: 0,
-        getItemAt: () => null,
-        razor: () => true,
-      }),
+      getAudioTrackAt: (idx: number) => makeQeAudioTrack(idx),
       addTracks: (numVideo: number, _vPos: number, numAudio: number) => {
         for (let i = 0; i < numVideo; i += 1) {
           videoTracksArr.push(makeTrack(`Video ${videoTracksArr.length + 1}`, []));
@@ -1001,6 +1123,7 @@ function createMockPremiereVm(
       return qeEffectListCalls;
     },
     qeAddedEffects,
+    qeRemovedComponentCalls,
     qeRazorCalls,
     qeExportCalls,
     encoderCalls,
@@ -1180,7 +1303,7 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
       { clipTicks: String(2 * TICKS_PER_SECOND), effectName: "Gaussian Blur" },
     ]);
 
-    // Removing an effect must fail explicitly with ERR_HOST_EXECUTION
+    // Removing the applied non-intrinsic effect via QE getComponentAt(i).remove() succeeds with DOM readback
     const removeEffRaw = JSON.parse(
       env.dispatch(
         JSON.stringify({
@@ -1195,9 +1318,412 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
           },
         }),
       ),
+    ) as { ok: boolean; data: unknown };
+    expect(removeEffRaw.ok).toBe(true);
+    const removeEffRes = PremiereApplyEffectOrTransitionResultSchema.parse(removeEffRaw.data);
+    expect(removeEffRes.action).toBe("remove");
+    expect(removeEffRes.verified).toBe(true);
+    expect(removeEffRes.componentCountAfter).toBe((removeEffRes.componentCountBefore ?? 0) - 1);
+    expect(env.qeRemovedComponentCalls).toEqual([{ index: 3, name: "Gaussian Blur" }]);
+  });
+
+  it("removes duplicate effects highest-index-first, detects QE silent no-op via DOM readback, blocks true intrinsics, and allows Internal Highpass / Parametric EQ removal", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const env = createMockPremiereVm(bundle, {
+      extraClip0Components: [
+        { displayName: "Gaussian Blur", properties: [{ displayName: "Blurriness", value: 10 }] },
+        { displayName: "Sharpen", properties: [{ displayName: "Amount", value: 25 }] },
+        { displayName: "Gaussian Blur", properties: [{ displayName: "Blurriness", value: 30 }] },
+        {
+          displayName: "Bewegung",
+          matchName: "AE.ADBE Motion",
+          properties: [{ displayName: "Scale", value: 100 }],
+        },
+        { displayName: "Time Remapping", properties: [{ displayName: "Speed", value: 100 }] },
+      ],
+      extraAudioClips: [
+        {
+          name: "VO.wav",
+          nodeId: "audio-1",
+          mediaPath: "C:\\media\\VO.wav",
+          startSec: 0,
+          endSec: 5,
+        },
+      ],
+      extraAudioClip0Components: [
+        { displayName: "Channel Volume", properties: [{ displayName: "Left", value: 1 }] },
+        { displayName: "Panner", properties: [{ displayName: "Balance", value: 0 }] },
+        {
+          displayName: "Internal Volume Stereo",
+          properties: [{ displayName: "Level", value: 0.17782794 }],
+        },
+        {
+          displayName: "Internal Channel Volume 5.1",
+          properties: [{ displayName: "Left", value: 1 }],
+        },
+        {
+          displayName: "Internal Audio Balance",
+          properties: [{ displayName: "Balance", value: 0 }],
+        },
+        { displayName: "Internal Audio Panner", properties: [{ displayName: "Pan", value: 0 }] },
+        { displayName: "Internal Highpass", properties: [{ displayName: "Cutoff", value: 0.25 }] },
+        {
+          displayName: "Internal Parametric EQ",
+          properties: [{ displayName: "Gain 1", value: 0.5 }],
+        },
+        {
+          displayName: "Internal Parameteric EQ",
+          properties: [{ displayName: "Gain 2", value: 0.5 }],
+        },
+      ],
+    });
+
+    // Duplicate Gaussian Blur must be removed highest-index-first (index 5 before index 3)
+    const dupResRaw = JSON.parse(
+      env.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
+          params: {
+            kind: "effect",
+            action: "remove",
+            mediaType: "video",
+            trackIndex: 0,
+            clipIndex: 0,
+            name: "Gaussian Blur",
+          },
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+    expect(dupResRaw.ok).toBe(true);
+    const dupRes = PremiereApplyEffectOrTransitionResultSchema.parse(dupResRaw.data);
+    expect(dupRes.verified).toBe(true);
+    expect(dupRes.componentCountBefore).toBe(8);
+    expect(dupRes.componentCountAfter).toBe(6);
+    expect(env.qeRemovedComponentCalls).toEqual([
+      { index: 5, name: "Gaussian Blur" },
+      { index: 3, name: "Gaussian Blur" },
+    ]);
+
+    // True intrinsics (including wildcard Internal Volume* / Internal Channel Volume* and localized matchName) MUST be blocked
+    const blockedIntrinsics = [
+      { mediaType: "video", name: "Motion" },
+      { mediaType: "video", name: "Opacity" },
+      { mediaType: "video", name: "Time Remapping" },
+      { mediaType: "video", name: "Bewegung" },
+      { mediaType: "audio", name: "Volume" },
+      { mediaType: "audio", name: "Internal Volume" },
+      { mediaType: "audio", name: "Internal Volume Stereo" },
+      { mediaType: "audio", name: "Internal Channel Volume" },
+      { mediaType: "audio", name: "Internal Channel Volume 5.1" },
+      { mediaType: "audio", name: "Internal Audio Balance" },
+      { mediaType: "audio", name: "Internal Audio Panner" },
+    ];
+    for (const item of blockedIntrinsics) {
+      const blockedRaw = JSON.parse(
+        env.dispatch(
+          JSON.stringify({
+            method: PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
+            params: {
+              kind: "effect",
+              action: "remove",
+              mediaType: item.mediaType,
+              trackIndex: 0,
+              clipIndex: 0,
+              name: item.name,
+            },
+          }),
+        ),
+      ) as { ok: boolean; error?: { code: string; message: string } };
+      expect(blockedRaw.ok, `expected block for ${item.name}`).toBe(false);
+      expect(blockedRaw.error?.message.toLowerCase()).toContain("intrinsic");
+    }
+
+    // Real "Internal " audio effects MUST be allowed to be removed
+    for (const allowedName of [
+      "Internal Highpass",
+      "Internal Parametric EQ",
+      "Internal Parameteric EQ",
+    ]) {
+      const allowedRaw = JSON.parse(
+        env.dispatch(
+          JSON.stringify({
+            method: PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
+            params: {
+              kind: "effect",
+              action: "remove",
+              mediaType: "audio",
+              trackIndex: 0,
+              clipIndex: 0,
+              name: allowedName,
+            },
+          }),
+        ),
+      ) as { ok: boolean; data: unknown };
+      expect(allowedRaw.ok, `expected allow for ${allowedName}`).toBe(true);
+      const allowedRes = PremiereApplyEffectOrTransitionResultSchema.parse(allowedRaw.data);
+      expect(allowedRes.verified).toBe(true);
+      expect(allowedRes.componentCountAfter).toBe((allowedRes.componentCountBefore ?? 0) - 1);
+    }
+
+    // Silent QE remove() no-op must surface verified: false + warning via DOM readback
+    const noopEnv = createMockPremiereVm(bundle, {
+      qeComponentRemoveNoop: true,
+      extraClip0Components: [
+        { displayName: "Sharpen", properties: [{ displayName: "Amount", value: 15 }] },
+      ],
+    });
+    const noopRaw = JSON.parse(
+      noopEnv.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
+          params: {
+            kind: "effect",
+            action: "remove",
+            mediaType: "video",
+            trackIndex: 0,
+            clipIndex: 0,
+            name: "Sharpen",
+          },
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+    expect(noopRaw.ok).toBe(true);
+    const noopRes = PremiereApplyEffectOrTransitionResultSchema.parse(noopRaw.data);
+    expect(noopRes.verified).toBe(false);
+    expect(noopRes.warnings.length).toBeGreaterThanOrEqual(1);
+
+    // Missing QE getComponentAt() must fail cleanly
+    const noApiEnv = createMockPremiereVm(bundle, {
+      qeComponentAccessSupported: false,
+      extraClip0Components: [
+        { displayName: "Sharpen", properties: [{ displayName: "Amount", value: 15 }] },
+      ],
+    });
+    const noApiRaw = JSON.parse(
+      noApiEnv.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
+          params: {
+            kind: "effect",
+            action: "remove",
+            mediaType: "video",
+            trackIndex: 0,
+            clipIndex: 0,
+            name: "Sharpen",
+          },
+        }),
+      ),
     ) as { ok: boolean; error?: { code: string; message: string } };
-    expect(removeEffRaw.ok).toBe(false);
-    expect(removeEffRaw.error?.code).toBe("ERR_HOST_EXECUTION");
+    expect(noApiRaw.ok).toBe(false);
+    expect(noApiRaw.error?.code).toBe("ERR_HOST_EXECUTION");
+  });
+
+  it("tracks all 6 Lumetri sections, supports action='set' and clamped delta=true, and refuses silent .cube LUT no-op", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const env = createMockPremiereVm(bundle);
+
+    // Apply Lumetri with lumetriLutPath: must NOT silently call setValue on Input LUT, MUST warn, and MUST apply Exposure/Saturation by section+name (not basicIndex+1/2/4)
+    env.motionWrites.length = 0;
+    const applyRaw = JSON.parse(
+      env.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
+          params: {
+            kind: "effect",
+            action: "apply",
+            mediaType: "video",
+            trackIndex: 0,
+            clipIndex: 0,
+            name: "Lumetri Color",
+            lumetriLutPath: "C:\\luts\\Rec709.cube",
+            params: { Exposure: 1.5, Saturation: 120 },
+          },
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+    expect(applyRaw.ok).toBe(true);
+    const applyRes = PremiereApplyEffectOrTransitionResultSchema.parse(applyRaw.data);
+    expect(applyRes.verified).toBe(true);
+    expect(env.motionWrites).toEqual([
+      { prop: "Exposure", value: 1.5 },
+      { prop: "Saturation", value: 120 },
+    ]);
+    expect(applyRes.warnings.some((w) => w.includes(".cube") || w.includes("LUT"))).toBe(true);
+
+    // Update each of the 6 sections via action: "set" without adding another Lumetri instance
+    const countBeforeSet = applyRes.componentCountAfter;
+    const sectionUpdates: Array<{
+      lumetriSection:
+        "basic" | "creative" | "curves" | "color_wheels" | "hsl_secondary" | "vignette";
+      params: Record<string, unknown>;
+      expectedWrites: Array<{ prop: string; value: unknown }>;
+    }> = [
+      {
+        lumetriSection: "basic",
+        params: { Contrast: 30 },
+        expectedWrites: [{ prop: "Contrast", value: 30 }],
+      },
+      {
+        lumetriSection: "creative",
+        params: { Saturation: 145, Sharpen: 25, "Faded Film": 15 },
+        expectedWrites: [
+          { prop: "Saturation", value: 145 },
+          { prop: "Sharpen", value: 25 },
+          { prop: "Faded Film", value: 15 },
+        ],
+      },
+      {
+        lumetriSection: "curves",
+        params: { "RGB Curves": [0, 0.5, 1] },
+        expectedWrites: [{ prop: "RGB Curves", value: [0, 0.5, 1] }],
+      },
+      {
+        lumetriSection: "color_wheels",
+        params: { Midtones: 12 },
+        expectedWrites: [{ prop: "Midtones", value: 12 }],
+      },
+      {
+        lumetriSection: "hsl_secondary",
+        params: { Denoise: 20, Saturation: 80 },
+        expectedWrites: [
+          { prop: "Denoise", value: 20 },
+          { prop: "Saturation", value: 80 },
+        ],
+      },
+      {
+        lumetriSection: "vignette",
+        params: { Amount: -2.0, Midpoint: 40, Feather: 65 },
+        expectedWrites: [
+          { prop: "Amount", value: -2.0 },
+          { prop: "Midpoint", value: 40 },
+          { prop: "Feather", value: 65 },
+        ],
+      },
+    ];
+
+    for (const u of sectionUpdates) {
+      env.motionWrites.length = 0;
+      const setRaw = JSON.parse(
+        env.dispatch(
+          JSON.stringify({
+            method: PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
+            params: {
+              kind: "effect",
+              action: "set",
+              mediaType: "video",
+              trackIndex: 0,
+              clipIndex: 0,
+              name: "Lumetri Color",
+              lumetriSection: u.lumetriSection,
+              params: u.params,
+            },
+          }),
+        ),
+      ) as { ok: boolean; data: unknown };
+      expect(setRaw.ok, `set section ${u.lumetriSection}`).toBe(true);
+      const setRes = PremiereApplyEffectOrTransitionResultSchema.parse(setRaw.data);
+      expect(setRes.action).toBe("set");
+      expect(setRes.verified).toBe(true);
+      expect(setRes.componentCountAfter).toBe(countBeforeSet);
+      expect(env.motionWrites).toEqual(u.expectedWrites);
+    }
+
+    // Readback confirms Creative Saturation (145) and HSL Secondary Saturation (80) did NOT overwrite Basic Saturation (120)
+    const inspectRaw = JSON.parse(
+      env.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.INSPECT_CLIP_EFFECTS,
+          params: { target: { mediaType: "video", trackIndex: 0, clipIndex: 0 } },
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+    const inspected = PremiereInspectClipEffectsResultSchema.parse(inspectRaw.data);
+    const lumetriComp = inspected.components.find((c) => c.displayName === "Lumetri Color")!;
+    const satValues = lumetriComp.properties
+      .filter((p) => p.displayName === "Saturation")
+      .map((p) => p.value);
+    expect(satValues).toEqual([120, 145, 80]);
+
+    // delta: true adds to current value and clamps to measured Premiere bounds
+    env.motionWrites.length = 0;
+    const deltaBasicRaw = JSON.parse(
+      env.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
+          params: {
+            kind: "effect",
+            action: "set",
+            mediaType: "video",
+            trackIndex: 0,
+            clipIndex: 0,
+            name: "Lumetri Color",
+            lumetriSection: "basic",
+            delta: true,
+            params: { Exposure: 10, Saturation: 120, Contrast: -200 },
+          },
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+    expect(deltaBasicRaw.ok).toBe(true);
+    const deltaBasicRes = PremiereApplyEffectOrTransitionResultSchema.parse(deltaBasicRaw.data);
+    expect(deltaBasicRes.verified).toBe(true);
+    // Exposure: 1.5 + 10 -> clamped 5; Saturation: 120 + 120 -> clamped 200; Contrast: 30 - 200 -> clamped -100
+    expect(env.motionWrites).toEqual([
+      { prop: "Exposure", value: 5 },
+      { prop: "Saturation", value: 200 },
+      { prop: "Contrast", value: -100 },
+    ]);
+    expect(deltaBasicRes.warnings.length).toBe(3);
+
+    env.motionWrites.length = 0;
+    const deltaVignetteRaw = JSON.parse(
+      env.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
+          params: {
+            kind: "effect",
+            action: "set",
+            mediaType: "video",
+            trackIndex: 0,
+            clipIndex: 0,
+            name: "Lumetri Color",
+            lumetriSection: "vignette",
+            delta: true,
+            params: { Amount: -10, Midpoint: -100 },
+          },
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+    expect(deltaVignetteRaw.ok).toBe(true);
+    // Amount: -2 - 10 -> clamped -5; Midpoint: 40 - 100 -> clamped 0
+    expect(env.motionWrites).toEqual([
+      { prop: "Amount", value: -5 },
+      { prop: "Midpoint", value: 0 },
+    ]);
+
+    // action: "set" with only lumetriLutPath must return verified: false and actionable warning (no silent write)
+    env.motionWrites.length = 0;
+    const lutOnlyRaw = JSON.parse(
+      env.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
+          params: {
+            kind: "effect",
+            action: "set",
+            mediaType: "video",
+            trackIndex: 0,
+            clipIndex: 0,
+            name: "Lumetri Color",
+            lumetriLutPath: "C:\\luts\\Only.cube",
+          },
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+    expect(lutOnlyRaw.ok).toBe(true);
+    const lutOnlyRes = PremiereApplyEffectOrTransitionResultSchema.parse(lutOnlyRaw.data);
+    expect(lutOnlyRes.verified).toBe(false);
+    expect(env.motionWrites).toEqual([]);
+    expect(lutOnlyRes.warnings.some((w) => w.includes(".cube"))).toBe(true);
   });
 
   it("handles checkpoint_sequence create (ID diff + re-activate original) and undo (expectedUndoStackIndex guard)", async () => {
@@ -1472,7 +1998,7 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(delEmpty.ok).toBe(true);
     expect(PremiereManageTracksResultSchema.parse(delEmpty.data).currentTrackCount).toBe(1);
 
-    // Lumetri Color + LUT path + exposure/saturation (must not double-apply or warn)
+    // Lumetri Color + LUT path + exposure/saturation (must refuse silent .cube write with warning, still applying exposure/saturation)
     env.motionWrites.length = 0;
     const lumetriRaw = JSON.parse(
       env.dispatch(
@@ -1494,9 +2020,8 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(lumetriRaw.ok).toBe(true);
     const lumetriRes = PremiereApplyEffectOrTransitionResultSchema.parse(lumetriRaw.data);
     expect(lumetriRes.verified).toBe(true);
-    expect(lumetriRes.warnings).toEqual([]);
+    expect(lumetriRes.warnings.some((w) => w.includes(".cube"))).toBe(true);
     expect(env.motionWrites).toEqual([
-      { prop: "Input LUT", value: "C:\\luts\\Rec709.cube" },
       { prop: "Exposure", value: 0.5 },
       { prop: "Saturation", value: 110 },
     ]);
@@ -1825,6 +2350,68 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     const broken = sharpen?.properties.find((p) => p.displayName === "Internal Broken");
     expect(broken).toMatchObject({ displayName: "Internal Broken", value: null });
     expect(inspected.warnings.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("tags audio effect params with valueScale='normalized_0_1' and Volume > Level with valueScale='linear_db_unity_0_1778'", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const env = createMockPremiereVm(bundle, {
+      extraAudioClips: [
+        {
+          name: "VO.wav",
+          nodeId: "audio-1",
+          mediaPath: "C:\\media\\VO.wav",
+          startSec: 0,
+          endSec: 5,
+        },
+      ],
+      extraAudioClip0Components: [
+        {
+          displayName: "Panner",
+          matchName: "ADBE Audio Panner",
+          properties: [{ displayName: "Balance", value: 0 }],
+        },
+        {
+          displayName: "Internal Highpass",
+          properties: [{ displayName: "Cutoff", value: 0.25 }],
+        },
+        {
+          displayName: "Internal Parametric EQ",
+          properties: [{ displayName: "Gain 1", value: 0.5 }],
+        },
+      ],
+    });
+
+    const raw = JSON.parse(
+      env.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.INSPECT_CLIP_EFFECTS,
+          params: {
+            target: { mediaType: "audio", trackIndex: 0, clipIndex: 0 },
+            includePropertyValues: true,
+          },
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+    expect(raw.ok).toBe(true);
+    const inspected = PremiereInspectClipEffectsResultSchema.parse(raw.data);
+
+    const vol = inspected.components.find((c) => c.displayName === "Volume");
+    expect(vol?.properties.find((p) => p.displayName === "Level")?.valueScale).toBe(
+      "linear_db_unity_0_1778",
+    );
+
+    const panner = inspected.components.find((c) => c.displayName === "Panner");
+    expect(panner?.properties.find((p) => p.displayName === "Balance")?.valueScale).toBe("native");
+
+    const highpass = inspected.components.find((c) => c.displayName === "Internal Highpass");
+    expect(highpass?.properties.find((p) => p.displayName === "Cutoff")?.valueScale).toBe(
+      "normalized_0_1",
+    );
+
+    const eq = inspected.components.find((c) => c.displayName === "Internal Parametric EQ");
+    expect(eq?.properties.find((p) => p.displayName === "Gain 1")?.valueScale).toBe(
+      "normalized_0_1",
+    );
   });
 
   it("handles premiere.place_mogrt verifying disk file, calling importMGT, and preserving Essential Graphics JSON text format", async () => {
@@ -2498,6 +3085,16 @@ describe("PremiereCepHostAdapter", () => {
     expect(
       resolvePremiereMethodTier(PREMIERE_METHODS.CHECKPOINT_SEQUENCE, { action: "undo" }),
     ).toBe("destructive");
+    expect(resolvePremiereMethodTier(PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION)).toBe("mutate");
+    expect(
+      resolvePremiereMethodTier(PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION, { action: "apply" }),
+    ).toBe("mutate");
+    expect(
+      resolvePremiereMethodTier(PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION, { action: "set" }),
+    ).toBe("mutate");
+    expect(
+      resolvePremiereMethodTier(PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION, { action: "remove" }),
+    ).toBe("destructive");
     expect(resolvePremiereMethodTier(PREMIERE_METHODS.LIST_INSTALLED_ASSETS)).toBe("read");
     expect(resolvePremiereMethodTier(PREMIERE_METHODS.GET_LIVE_CONTEXT)).toBe("read");
     expect(resolvePremiereMethodTier(PREMIERE_METHODS.GET_EDIT_CONTEXT)).toBe("read");
@@ -2553,6 +3150,7 @@ describe("PremiereCepHostAdapter", () => {
       PREMIERE_METHODS.EDIT_CLIPS,
       PREMIERE_METHODS.MANAGE_TRACKS,
       PREMIERE_METHODS.CHECKPOINT_SEQUENCE,
+      PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
     ]) {
       expect(resolvePremiereMethodTier(method, { action: "$m.marker.name" })).toBe("destructive");
       expect(
@@ -2564,6 +3162,7 @@ describe("PremiereCepHostAdapter", () => {
     expect(resolvePremiereMethodTier(PREMIERE_METHODS.EDIT_CLIPS)).toBe("mutate");
     expect(resolvePremiereMethodTier(PREMIERE_METHODS.MANAGE_TRACKS)).toBe("mutate");
     expect(resolvePremiereMethodTier(PREMIERE_METHODS.CHECKPOINT_SEQUENCE)).toBe("mutate");
+    expect(resolvePremiereMethodTier(PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION)).toBe("mutate");
 
     const evalScript = vi.fn();
     const adapter = new PremiereCepHostAdapter({ evalScript });
@@ -2619,6 +3218,22 @@ describe("PremiereCepHostAdapter", () => {
       adapter.execute(
         PREMIERE_METHODS.CHECKPOINT_SEQUENCE,
         { action: "undo", steps: 1, expectedUndoStackIndex: 3 },
+        mutateCtx,
+      ),
+    ).rejects.toMatchObject({ code: "ERR_PERMISSION_DENIED" });
+    expect(evalScript).not.toHaveBeenCalled();
+
+    await expect(
+      adapter.execute(
+        PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
+        {
+          kind: "effect",
+          action: "remove",
+          mediaType: "video",
+          trackIndex: 0,
+          clipIndex: 0,
+          name: "Gaussian Blur",
+        },
         mutateCtx,
       ),
     ).rejects.toMatchObject({ code: "ERR_PERMISSION_DENIED" });
