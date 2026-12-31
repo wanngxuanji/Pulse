@@ -2811,6 +2811,67 @@ describe("AE host DOM, audio switch, and introspection hardening", () => {
     expect(appObj.onError).toBe(origOnError);
   });
 
+  it("restores unset app.onError to null (never undefined) and caps captured warnings at 50", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    let currentOnError: ((err: unknown) => void) | null | undefined = undefined;
+    const assignedValues: Array<string> = [];
+    const comp = {
+      id: 1,
+      name: "Strict onError Comp",
+      width: 1920,
+      height: 1080,
+      frameRate: 30,
+      duration: 5,
+      pixelAspect: 1,
+      time: 0,
+      numLayers: 1,
+      selectedLayers: [],
+      resolutionFactor: [1, 1],
+      layer: () => ({
+        index: 1,
+        name: "Layer 1",
+        enabled: true,
+        inPoint: 0,
+        outPoint: 5,
+        startTime: 0,
+        parent: null,
+        numProperties: 0,
+        property: () => {
+          for (let i = 0; i < 60; i += 1) {
+            currentOnError?.(`Warning ${i}`);
+          }
+          return null;
+        },
+      }),
+    };
+
+    const { vmCtx, appObj } = createHardeningVm({ comp });
+    Object.defineProperty(appObj, "onError", {
+      configurable: true,
+      enumerable: true,
+      get: () => currentOnError,
+      set: (val: unknown) => {
+        if (val !== null && typeof val !== "function") {
+          throw new Error("app.onError rejects non-function/non-null assignment");
+        }
+        assignedValues.push(val === null ? "null" : "function");
+        currentOnError = val as ((err: unknown) => void) | null;
+      },
+    });
+    vm.runInContext(bundle, vmCtx);
+    const dispatch = vmCtx.__pulseAeDispatch as (payload: string) => string;
+
+    const res = JSON.parse(
+      dispatch(JSON.stringify({ method: AE_METHODS.GET_COMP_DETAIL, params: { compId: 1 } })),
+    ) as { ok: boolean; warnings?: string[] };
+    expect(res.ok).toBe(true);
+    expect(res.warnings).toHaveLength(50);
+    expect(res.warnings?.[0]).toBe("Warning 0");
+    expect(res.warnings?.[49]).toBe("Warning 49");
+    expect(currentOnError).toBeNull();
+    expect(assignedValues).toEqual(["function", "null"]);
+  });
+
   it("contains zero chained ternaries in modified host TS files and compiled pulse-ae-host.jsx", async () => {
     const filesToCheck = [
       path.join(pluginRoot, "host", "src", "entry.ts"),

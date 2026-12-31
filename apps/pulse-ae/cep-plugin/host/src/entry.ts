@@ -81,10 +81,12 @@ function dispatch(jsonPayload: string): string {
         hadPrevOnError = true;
         app.onError = function (aeErr: unknown) {
           try {
-            if (aeErr && typeof aeErr === "object" && "message" in aeErr) {
-              aeWarnings.push(String((aeErr as Error).message));
-            } else {
-              aeWarnings.push(String(aeErr));
+            if (aeWarnings.length < 50) {
+              if (aeErr && typeof aeErr === "object" && "message" in aeErr) {
+                aeWarnings.push(String((aeErr as Error).message));
+              } else {
+                aeWarnings.push(String(aeErr));
+              }
             }
           } catch (collectErr) {
             void collectErr;
@@ -169,7 +171,11 @@ function dispatch(jsonPayload: string): string {
       exitSuppressDialogs(suppressedDialogs);
       if (installedOnError && hadPrevOnError && typeof app !== "undefined" && app) {
         try {
-          app.onError = prevOnError as ((err: unknown) => void) | null;
+          if (typeof prevOnError === "function") {
+            app.onError = prevOnError as (err: unknown) => void;
+          } else {
+            app.onError = null;
+          }
         } catch (restoreErr) {
           void restoreErr;
         }
