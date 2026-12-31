@@ -229,24 +229,25 @@ function collectLinkedItems(targetRef: ClipIdentity): LinkedItemsResult {
       continue;
     }
     var itemOwnNodeId = readTrackItemOwnNodeId(item);
-    if (
-      itemOwnNodeId.length > 0 &&
-      targetRef.trackItemNodeId.length > 0 &&
-      itemOwnNodeId === targetRef.trackItemNodeId
-    ) {
-      selfExcluded = true;
-      continue;
-    }
+    var hasOwnNodeIdPair = itemOwnNodeId.length > 0 && targetRef.trackItemNodeId.length > 0;
     var itemStartTicks = readTimeTicks(item.start);
     var itemEndTicks = readTimeTicks(item.end);
     var itemNodeId = readClipNodeId(item);
     var itemMediaType = readTrackItemMediaType(item);
-    var matchesTargetSpanAndNode =
-      itemStartTicks === targetRef.startTicks &&
-      itemEndTicks === targetRef.endTicks &&
-      itemNodeId === targetRef.nodeId;
-    if (!selfExcluded && matchesTargetSpanAndNode) {
-      if (itemMediaType.length === 0 || itemMediaType === targetRef.mediaType) {
+    if (hasOwnNodeIdPair) {
+      if (itemOwnNodeId === targetRef.trackItemNodeId) {
+        selfExcluded = true;
+        continue;
+      }
+    } else if (!selfExcluded) {
+      var matchesTargetSpanAndNode =
+        itemStartTicks === targetRef.startTicks &&
+        itemEndTicks === targetRef.endTicks &&
+        itemNodeId === targetRef.nodeId;
+      if (
+        matchesTargetSpanAndNode &&
+        (itemMediaType.length === 0 || itemMediaType === targetRef.mediaType)
+      ) {
         selfExcluded = true;
         continue;
       }
