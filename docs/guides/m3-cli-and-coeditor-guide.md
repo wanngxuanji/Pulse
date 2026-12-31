@@ -1,6 +1,6 @@
 # Operator Guide: CLI, Realtime Co-Editor, Pro Motion & Learning Modes
 
-Operator reference for **Pulse** across `@pulse/cli`, `@pulse/premiere-mcp` (**32 tools**), `@pulse/ae-mcp` (**22 tools**), and `@pulse/skill-manager` (**5** first-party Pulse skills + deterministic learning extractors).
+Operator reference for **Pulse** across `@pulse/cli`, `@pulse/premiere-mcp` (**32 tools**), `@pulse/ae-mcp` (**23 tools**), and `@pulse/skill-manager` (**5** first-party Pulse skills + deterministic learning extractors).
 
 ---
 
@@ -35,23 +35,23 @@ node tools/installer/dist/cli.js setup --scope user --clients claude,antigravity
 
 **Supported `setup` options:**
 
-| Flag                                   | Description                                                                          |
-| :------------------------------------- | :----------------------------------------------------------------------------------- |
-| `--apps <list>` / `--app <list>`       | Comma-separated Adobe hosts: `premiere`, `after-effects` (default: both)             |
-| `--clients <list>` / `--client <list>` | Comma-separated MCP clients: `claude`, `antigravity`, `codex` (default: all three)   |
-| `--scope <project\|user>`              | Install scope (default: `project`)                                                   |
-| `--client-id <id>`                     | Agent `clientId` passed to MCP servers (default: `mcp-client`)                       |
-| `--project-dir <dir>`                  | Target project root for `project` scope (default: current working directory)         |
-| `--repo-root <dir>`                    | Pulse monorepo root containing built CEP bundles and MCP servers                     |
-| `--skills-root <dir>`                  | Custom source directory for local skills (default: `<repoRoot>/.agents/skills`)      |
-| `--symlink`                            | Symlink/junction CEP bundles into Adobe CEP extensions instead of copying            |
-| `--no-debug-mode`                      | Skip setting Windows `HKCU\Software\Adobe\CSXS.11` & `CSXS.12` `PlayerDebugMode = 1` |
-| `--skip-cep`                           | Skip CEP extension deployment and CSXS debug-mode configuration                      |
-| `--skip-mcp`                           | Skip MCP client config merging                                                       |
-| `--skip-skills`                        | Skip installing Pulse skills                                                         |
-| `--overwrite-skills`                   | Overwrite existing skill folders if already present                                  |
-| `--dry-run`                            | Preview all operations without writing files                                         |
-| `--json`                               | Emit machine-readable JSON output                                                    |
+| Flag                                   | Description                                                                        |
+| :------------------------------------- | :--------------------------------------------------------------------------------- |
+| `--apps <list>` / `--app <list>`       | Comma-separated Adobe hosts: `premiere`, `after-effects` (default: both)           |
+| `--clients <list>` / `--client <list>` | Comma-separated MCP clients: `claude`, `antigravity`, `codex` (default: all three) |
+| `--scope <project\|user>`              | Install scope (default: `project`)                                                 |
+| `--client-id <id>`                     | Agent `clientId` passed to MCP servers (default: `mcp-client`)                     |
+| `--project-dir <dir>`                  | Target project root for `project` scope (default: current working directory)       |
+| `--repo-root <dir>`                    | Pulse monorepo root containing built CEP bundles and MCP servers                   |
+| `--skills-root <dir>`                  | Custom source directory for local skills (default: `<repoRoot>/.agents/skills`)    |
+| `--symlink`                            | Symlink/junction CEP bundles into Adobe CEP extensions instead of copying          |
+| `--no-debug-mode`                      | Skip setting `CSXS.9`–`CSXS.15` `PlayerDebugMode = "1"` (`REG_SZ` / `-string`)     |
+| `--skip-cep`                           | Skip CEP extension deployment and CSXS debug-mode configuration                    |
+| `--skip-mcp`                           | Skip MCP client config merging                                                     |
+| `--skip-skills`                        | Skip installing Pulse skills                                                       |
+| `--overwrite-skills`                   | Overwrite existing skill folders if already present                                |
+| `--dry-run`                            | Preview all operations without writing files                                       |
+| `--json`                               | Emit machine-readable JSON output                                                  |
 
 **Safe `.bak` atomic MCP config merging:**
 
@@ -90,9 +90,9 @@ node tools/installer/dist/cli.js doctor --json
 `pulse doctor` is strictly non-mutating and checks:
 
 1. Node.js runtime (`>= 20`).
-2. Adobe Premiere Pro 2025 & After Effects 2025 installation paths.
+2. Adobe Premiere Pro & After Effects installation paths (2024–2026+).
 3. Deployed CEP bundles (`com.pulse.premiere`, `com.pulse.ae`).
-4. Windows `CSXS.11` & `CSXS.12` `PlayerDebugMode` registry keys.
+4. `CSXS.9`–`CSXS.15` `PlayerDebugMode` type/value (`REG_SZ "1"` / `-string 1`) and CEP signature failure logs.
 5. `ffmpeg` and `ffprobe` availability on `PATH`.
 6. Optional Python `faster-whisper` package availability.
 7. Live loopback endpoints in `endpoints.json`.
@@ -143,7 +143,7 @@ node tools/installer/dist/cli.js skills install --scope user --targets claude,an
    - Imports a `.mogrt` onto `videoTrackOffset` / `audioTrackOffset` at `timeSec`, binds `textParams` and Essential Graphics `params`, and reports `updatedParams`, `availableControls`, and `warnings`.
 5. **Execute ordered edits in one round-trip (`premiere_batch_execute`):**
    - Runs up to 50 ordered `premiere.*` steps in a single ExtendScript call with optional `autoCheckpoint: true`, `checkpointLabel`, and `stopOnError: true`, returning per-step `receipts`.
-   - Rejects nested `premiere.batch_execute` steps and automatically elevates the RPC permission tier to `destructive` if any step is destructive (`edit_clips` `remove`, `manage_tracks` `delete`, `checkpoint_sequence` `undo`).
+   - Rejects nested `premiere.batch_execute` steps and automatically elevates the RPC permission tier to `destructive` if any step is destructive (`edit_clips` `remove`, `manage_tracks` `delete`, `checkpoint_sequence` `undo`, `apply_effect_or_transition` `remove`, or dynamic `$step` action indirection).
 6. **Mix SFX and speech with linear dB gain scaling (`premiere_set_clip_motion`):**
    - Static `volumeDb` values and `volumeDb` keyframes convert decibels to Premiere's normalized linear amplitude scale (`0.17782794 * 10^(dB / 20)` clamped to `[0, 1]`, with `<= -96 dB` mapped to `0`, where `0.17782794` is Premiere's `0 dB` unity level), enabling accurate dialogue levels, smooth speech ducking, and EditAtlas/local SFX layering sourced via `media_search_sfx`.
 7. **Inspect rendered frames visually (`premiere_capture_frame`):**
@@ -153,7 +153,7 @@ node tools/installer/dist/cli.js skills install --scope user --targets claude,an
 
 ## 3. After Effects 2025 Pro Motion Workflow
 
-`@pulse/ae-mcp` exposes **22 dedicated After Effects MCP tools** (21 host RPC bridge methods + `ae_extract_project_style`) plus the `pulse://ae/live-context` MCP resource, built for studio-grade motion graphics with single-undo safety, alpha overlay / `.mogrt` export (`ae_render_overlay`), and visual verification (`ae_capture_frame`, `ae_capture_clip`):
+`@pulse/ae-mcp` exposes **23 dedicated After Effects MCP tools** (22 host RPC bridge methods + `ae_extract_project_style`) plus the `pulse://ae/live-context` MCP resource, built for studio-grade motion graphics with single-undo safety, Essential Graphics authoring (`ae_essential_graphics`), alpha overlay / `.mogrt` export (`ae_render_overlay`), and visual verification (`ae_capture_frame`, `ae_capture_clip`):
 
 ### Upgraded Core Primitives
 
@@ -161,16 +161,17 @@ node tools/installer/dist/cli.js skills install --scope user --targets claude,an
 - **`ae_set_property`:** Sets static `value`, `keyframes`, and/or `expression` by `propertyPath`, with `interp` supporting `linear`, `bezier`, `hold`, `spring`, and `bounce` (tuned via `springConfig: { stiffness, damping, mass }`).
 - **`ae_apply_effect`:** Supports `action: "add" | "set" | "enable" | "disable" | "remove"`, `.ffx` animation presets via `presetPath`, and automatic rollback if parameter application fails while adding a new effect.
 
-### 6 New Pro Motion Tools
+### Pro Motion & Essential Graphics Tools
 
-| Tool                | Capabilities                                                                                                                                                                                                                                                                                                                                       |
-| :------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ae_modify_layer`   | `update`, `reorder`, `duplicate`, or `delete` (destructive tier); updates `enabled`, `solo`, `shy`, `locked`, `blendMode`, `motionBlur`, `threeD`, `collapseTransformation`, `parentIndex`, `separateDimensions`, timing (`inPoint`/`outPoint`/`startTime`), and comp-level `compMotionBlur`/`compShutterAngle`/`compBgColor`.                     |
-| `ae_precompose`     | Groups `layerIndices` into a named nested composition with `moveAllAttributes`.                                                                                                                                                                                                                                                                    |
-| `ae_style_text`     | Styles `text`, `font`, `fontSize`, `fillColor`/`applyFill`, `strokeColor`/`strokeWidth`/`applyStroke`/`strokeOverFill`, `tracking`, `leading`/`autoLeading`, `justification`, `allCaps`, `smallCaps`, `fauxBold`, `fauxItalic`, and `baselineShift`.                                                                                               |
-| `ae_text_animate`   | Builds kinetic text animators (`fade_up`, `slide_in`, `scale_pop`, `tracking_reveal`, `character_offset`, `blur_in`, `custom`) with `basedOn` (`characters`, `characters_excluding_spaces`, `words`, `lines`), `selectorMode` (`range`, `wiggly`, `expression`), `startTime`, `duration`, `staggerOverlap`, and optional `clipToBoundsMask: true`. |
-| `ae_mask_and_matte` | Adds vector masks (`rect`, `ellipse`, `polygon`, `bezier` with `mode`, `inverted`, `feather`, `opacity`, `expansion`) and configures `trackMatte` (`none`, `alpha`, `alpha_inverted`, `luma`, `luma_inverted`) against a matte layer.                                                                                                              |
-| `ae_batch_execute`  | Executes up to 50 ordered `ae.*` steps inside one atomic `UndoGroup` with `$stepId` output references, fail-closed permission tier resolution, and built-in `reviewMotion: true` critique (`off_screen_bounds`, `linear_only_keyframes`, `unison_start_times`, `expression_error`, `zero_duration_layer`).                                         |
+| Tool                    | Capabilities                                                                                                                                                                                                                                                                                                                                                                          |
+| :---------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `ae_modify_layer`       | `update`, `reorder`, `duplicate`, or `delete` (destructive tier); updates `enabled`, `audioEnabled`, `solo`, `shy`, `locked`, `blendMode`, `motionBlur`, `threeD`, `collapseTransformation`, `parentIndex`, `separateDimensions`, timing (`inPoint`/`outPoint`/`startTime`), and comp-level `compMotionBlur`/`compShutterAngle`/`compBgColor`.                                        |
+| `ae_precompose`         | Groups `layerIndices` into a named nested composition with `moveAllAttributes`.                                                                                                                                                                                                                                                                                                       |
+| `ae_style_text`         | Styles `text`, `font`, `fontSize`, `fillColor`/`applyFill`, `strokeColor`/`strokeWidth`/`applyStroke`/`strokeOverFill`, `tracking`, `leading`/`autoLeading`, `justification`, `allCaps`, `smallCaps`, `fauxBold`, `fauxItalic`, and `baselineShift`.                                                                                                                                  |
+| `ae_text_animate`       | Builds kinetic text animators (`fade_up`, `slide_in`, `scale_pop`, `tracking_reveal`, `character_offset`, `blur_in`, `custom`) with `basedOn` (`characters`, `characters_excluding_spaces`, `words`, `lines`), `units` (`percentage` or `index`), `selectorMode` (`range`, `wiggly`, `expression`), `startTime`, `duration`, `staggerOverlap`, and optional `clipToBoundsMask: true`. |
+| `ae_mask_and_matte`     | Adds vector masks (`rect`, `ellipse`, `polygon`, `bezier` with `mode`, `inverted`, `feather`, `opacity`, `expansion`) and configures `trackMatte` (`none`, `alpha`, `alpha_inverted`, `luma`, `luma_inverted`) against a matte layer.                                                                                                                                                 |
+| `ae_essential_graphics` | Lists (`read` tier), adds, renames, or names Essential Graphics controllers (`add_properties`, `rename_controller`, `set_template_name`), including `mediaReplacement` bindings, before exporting `.mogrt` templates.                                                                                                                                                                 |
+| `ae_batch_execute`      | Executes up to 50 ordered `ae.*` steps inside one atomic `UndoGroup` with `$stepId` output references, fail-closed permission tier resolution, and built-in `reviewMotion: true` critique (`off_screen_bounds`, `linear_only_keyframes`, `unison_start_times`, `expression_error`, `zero_duration_layer`).                                                                            |
 
 ### Multi-Frame Contact-Sheet Vision QA (`ae_capture_frame`)
 

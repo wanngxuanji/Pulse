@@ -11,7 +11,7 @@
 Pulse connects local AI coding agents (Claude Code, Antigravity, Codex) to running instances of Adobe Premiere Pro and Adobe After Effects over an encrypted loopback WebSocket. Each Adobe app runs its own CEP 12 panel and pairs with a dedicated `stdio` MCP server:
 
 - `pulse-premiere` on `127.0.0.1:19421` exposes 32 MCP tools (24 Premiere Pro tools and 8 local FFmpeg/SFX tools) plus the `pulse://premiere/live-context` resource.
-- `pulse-ae` on `127.0.0.1:19422` exposes 22 MCP tools for After Effects compositions, layers, text animators, masks, effects, alpha overlay/MOGRT export, and rendering plus the `pulse://ae/live-context` resource.
+- `pulse-ae` on `127.0.0.1:19422` exposes 23 MCP tools for After Effects compositions, layers, text animators, masks, effects, Essential Graphics (`ae_essential_graphics`), alpha overlay/MOGRT export, and rendering plus the `pulse://ae/live-context` resource.
 
 ![Pulse CEP panels showing Premiere Pro Activity Log with Live Context Bar, After Effects Plugin Catalog, and Security pairing controls](docs/assets/pulse-panel-v1.png)
 
@@ -109,7 +109,7 @@ node tools/installer/dist/cli.js doctor --json
 | `@pulse/premiere-uxp-plugin` | `apps/pulse-premiere/uxp-plugin` | Premiere Pro 25.6+ UXP v5 plugin, `PremiereUxpHostAdapter`, and `PulseUxpBridge` loopback sidecar (parallel runtime alongside CEP)   |
 | `@pulse/premiere-mcp`        | `apps/pulse-premiere/mcp-server` | `stdio` MCP server exposing 32 tools (24 Premiere Pro + 8 Media/SFX) and `pulse://premiere/live-context`                             |
 | `@pulse/ae-cep-plugin`       | `apps/pulse-ae/cep-plugin`       | After Effects CEP 12 bundle, ES3 ExtendScript host, text animators, masks/mattes, batch execution, `aerender` clip capture           |
-| `@pulse/ae-mcp`              | `apps/pulse-ae/mcp-server`       | `stdio` MCP server exposing 22 After Effects tools and `pulse://ae/live-context`                                                     |
+| `@pulse/ae-mcp`              | `apps/pulse-ae/mcp-server`       | `stdio` MCP server exposing 23 After Effects tools and `pulse://ae/live-context`                                                     |
 | `@pulse/cli`                 | `tools/installer`                | Cross-platform CLI (`setup`, `pair`, `doctor`, `uxp-bridge`, `skills list`, `skills install`)                                        |
 
 ## Development commands

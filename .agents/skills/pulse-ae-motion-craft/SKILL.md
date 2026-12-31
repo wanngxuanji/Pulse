@@ -28,8 +28,10 @@ Author crisp, readable, physically grounded motion graphics inside Adobe After E
 
 - Use `ae_text_animate` for clean kinetic entrances instead of manually splitting letters:
   - Presets: `fade_up`, `slide_in`, `scale_pop`, `tracking_reveal`, `character_offset`, `blur_in`, or `custom`.
-  - Tune `basedOn` (`characters`, `characters_excluding_spaces`, `words`, `lines`), `selectorMode` (`range`, `wiggly`, `expression`), `startTime`, `duration`, and `staggerOverlap`.
+  - Tune `basedOn` (`characters`, `characters_excluding_spaces`, `words`, `lines`), `units` (`percentage` default or `index` for exact character/word index ranges), `selectorMode` (`range`, `wiggly`, `expression`), `startTime`, `duration`, and `staggerOverlap`.
   - Enable `clipToBoundsMask: true` for masked baseline reveals where text slides cleanly out of an invisible slot.
+- Use `ae_essential_graphics` (`list`, `add_properties`, `rename_controller`, `set_template_name`) whenever building reusable Premiere `.mogrt` templates so controllers are bound programmatically before calling `ae_render_overlay({ format: "mogrt", posterTimeSec })`.
+- Mute reference footage layers cleanly with `ae_modify_layer({ audioEnabled: false })` — hiding video (`enabled: false`) leaves AV layer audio active unless `audioEnabled` is toggled off.
 - Use `ae_mask_and_matte` to add vector masks (`rect`, `ellipse`, `polygon`, `bezier` with `feather` and `expansion`) or wire `trackMatte` (`alpha`, `alpha_inverted`, `luma`, `luma_inverted`) to a matte layer.
 - Group multi-layer cards, lower thirds, or transitions with `ae_precompose` (`moveAllAttributes: true`) so you can animate or mask the group as a single unit.
 
