@@ -254,6 +254,8 @@ function createMockPremiereVm(
     clip0Selected?: boolean;
     qeComponentRemoveNoop?: boolean;
     qeComponentAccessSupported?: boolean;
+    qeMissingNumComponents?: boolean;
+    qeThrowOutOfRangeComponent?: boolean;
     extraVideoClips?: Array<{
       name: string;
       nodeId: string;
@@ -896,13 +898,18 @@ function createMockPremiereVm(
       },
     };
     if (options?.qeComponentAccessSupported !== false) {
-      Object.defineProperty(qeClipObj, "numComponents", {
-        get: () => (domClip.components as unknown as Array<Record<string, unknown>>).length,
-      });
+      if (!options?.qeMissingNumComponents) {
+        Object.defineProperty(qeClipObj, "numComponents", {
+          get: () => (domClip.components as unknown as Array<Record<string, unknown>>).length,
+        });
+      }
       qeClipObj.getComponentAt = (compIdx: number) => {
         const comps = domClip.components as unknown as Array<Record<string, unknown>>;
         const comp = comps[compIdx];
         if (!comp) {
+          if (options?.qeThrowOutOfRangeComponent) {
+            throw new RangeError(`QE component index out of range: ${compIdx}`);
+          }
           return null;
         }
         const compName = String(comp.displayName ?? "");
@@ -1724,6 +1731,151 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(lutOnlyRes.verified).toBe(false);
     expect(env.motionWrites).toEqual([]);
     expect(lutOnlyRes.warnings.some((w) => w.includes(".cube"))).toBe(true);
+  });
+
+  it("guards fallback QE getComponentAt() scan on throw when numComponents is absent, applies delta=true on non-Lumetri effects, and rejects empty/whitespace effect names", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+
+    // Finding #1: fallback scan breaks cleanly on out-of-range getComponentAt() throws when numComponents is absent
+    const fallbackEnv = createMockPremiereVm(bundle, {
+      qeMissingNumComponents: true,
+      qeThrowOutOfRangeComponent: true,
+      extraClip0Components: [
+        { displayName: "Sharpen", properties: [{ displayName: "Amount", value: 15 }] },
+      ],
+    });
+    const rmFallbackRaw = JSON.parse(
+      fallbackEnv.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
+          params: {
+            kind: "effect",
+            action: "remove",
+            mediaType: "video",
+            trackIndex: 0,
+            clipIndex: 0,
+            name: "Sharpen",
+          },
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+    expect(rmFallbackRaw.ok).toBe(true);
+    const rmFallbackRes = PremiereApplyEffectOrTransitionResultSchema.parse(rmFallbackRaw.data);
+    expect(rmFallbackRes.verified).toBe(true);
+    expect(rmFallbackRes.componentCountAfter).toBe((rmFallbackRes.componentCountBefore ?? 0) - 1);
+
+    const rmMissingRaw = JSON.parse(
+      fallbackEnv.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
+          params: {
+            kind: "effect",
+            action: "remove",
+            mediaType: "video",
+            trackIndex: 0,
+            clipIndex: 0,
+            name: "Gaussian Blur",
+          },
+        }),
+      ),
+    ) as { ok: boolean; error?: { code: string; message: string } };
+    expect(rmMissingRaw.ok).toBe(false);
+    expect(rmMissingRaw.error?.message).toContain("Effect not found on clip to remove");
+
+    // Finding #2: delta=true works relatively on non-Lumetri effects for both apply and set, and warns/skips non-numeric deltas
+    const deltaEnv = createMockPremiereVm(bundle);
+    deltaEnv.motionWrites.length = 0;
+    const applyDeltaRaw = JSON.parse(
+      deltaEnv.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
+          params: {
+            kind: "effect",
+            action: "apply",
+            mediaType: "video",
+            trackIndex: 0,
+            clipIndex: 0,
+            name: "Gaussian Blur",
+            delta: true,
+            params: { Blurriness: 12.5 },
+          },
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+    expect(applyDeltaRaw.ok).toBe(true);
+    expect(deltaEnv.motionWrites).toEqual([{ prop: "Blurriness", value: 12.5 }]);
+
+    deltaEnv.motionWrites.length = 0;
+    const setDeltaRaw = JSON.parse(
+      deltaEnv.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
+          params: {
+            kind: "effect",
+            action: "set",
+            mediaType: "video",
+            trackIndex: 0,
+            clipIndex: 0,
+            name: "Gaussian Blur",
+            delta: true,
+            params: { Blurriness: 7.5 },
+          },
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+    expect(setDeltaRaw.ok).toBe(true);
+    expect(deltaEnv.motionWrites).toEqual([{ prop: "Blurriness", value: 20 }]);
+
+    deltaEnv.motionWrites.length = 0;
+    const badDeltaRaw = JSON.parse(
+      deltaEnv.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
+          params: {
+            kind: "effect",
+            action: "set",
+            mediaType: "video",
+            trackIndex: 0,
+            clipIndex: 0,
+            name: "Gaussian Blur",
+            delta: true,
+            params: { Blurriness: "invalid" },
+          },
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+    expect(badDeltaRaw.ok).toBe(true);
+    const badDeltaRes = PremiereApplyEffectOrTransitionResultSchema.parse(badDeltaRaw.data);
+    expect(badDeltaRes.verified).toBe(false);
+    expect(deltaEnv.motionWrites).toEqual([]);
+    expect(badDeltaRes.warnings.some((w) => w.toLowerCase().includes("delta"))).toBe(true);
+
+    // Finding #3: empty/whitespace name on direct host calls must fail ERR_INVALID_PARAMS and never remove unnamed components
+    const emptyNameEnv = createMockPremiereVm(bundle, {
+      extraClip0Components: [
+        { displayName: "", properties: [{ displayName: "Secret", value: 1 }] },
+      ],
+    });
+    for (const blankName of ["", "   "]) {
+      const blankRaw = JSON.parse(
+        emptyNameEnv.dispatch(
+          JSON.stringify({
+            method: PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
+            params: {
+              kind: "effect",
+              action: "remove",
+              mediaType: "video",
+              trackIndex: 0,
+              clipIndex: 0,
+              name: blankName,
+            },
+          }),
+        ),
+      ) as { ok: boolean; error?: { code: string; message: string } };
+      expect(blankRaw.ok, `expected rejection for blank name '${blankName}'`).toBe(false);
+      expect(blankRaw.error?.code).toBe("ERR_INVALID_PARAMS");
+    }
+    expect(emptyNameEnv.qeRemovedComponentCalls).toEqual([]);
   });
 
   it("handles checkpoint_sequence create (ID diff + re-activate original) and undo (expectedUndoStackIndex guard)", async () => {

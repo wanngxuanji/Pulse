@@ -411,6 +411,7 @@ function applyLumetriProperties(
 function applyEffectComponentParams(
   comp: PremiereComponent,
   effectParams: Record<string, unknown>,
+  useDelta: boolean,
   warnings: string[],
   skipFoldedKeys?: Record<string, boolean>,
 ): number {
@@ -427,19 +428,42 @@ function applyEffectComponentParams(
     if (skipFoldedKeys && skipFoldedKeys[targetFolded]) {
       continue;
     }
-    var applied = false;
+    var matchedProp: PremiereComponentParam | null = null;
     for (var i = 0; i < props.numItems; i += 1) {
       var prop = props[i];
       if (prop && foldString(prop.displayName) === targetFolded) {
-        prop.setValue(effectParams[key], true);
-        applied = true;
-        appliedCount += 1;
+        matchedProp = prop;
         break;
       }
     }
-    if (!applied) {
+    if (!matchedProp) {
       warnings.push("Effect parameter not found: " + key);
+      continue;
     }
+    var rawVal = effectParams[key];
+    var valueToWrite: unknown = rawVal;
+    if (useDelta) {
+      if (typeof rawVal !== "number" || !isFinite(rawVal)) {
+        warnings.push("Cannot apply delta to non-numeric effect value for '" + key + "'");
+        continue;
+      }
+      var currentVal: unknown = null;
+      if (typeof matchedProp.getValue === "function") {
+        try {
+          currentVal = matchedProp.getValue();
+        } catch (getErr) {
+          void getErr;
+          currentVal = null;
+        }
+      }
+      if (typeof currentVal !== "number" || !isFinite(currentVal)) {
+        warnings.push("Cannot apply delta to unreadable/non-numeric effect parameter: " + key);
+        continue;
+      }
+      valueToWrite = currentVal + rawVal;
+    }
+    matchedProp.setValue(valueToWrite, true);
+    appliedCount += 1;
   }
   return appliedCount;
 }
@@ -449,6 +473,9 @@ function findMatchingDomComponent(clip: PremiereTrackItem, name: string): Premie
     return null;
   }
   var foldedTarget = foldString(name);
+  if (foldedTarget.length === 0) {
+    return null;
+  }
   for (var i = clip.components.numItems - 1; i >= 0; i -= 1) {
     var comp = clip.components[i];
     if (!comp) {
@@ -466,7 +493,10 @@ function findMatchingDomComponent(clip: PremiereTrackItem, name: string): Premie
     } catch (mErr) {
       void mErr;
     }
-    if (disp === foldedTarget || (match.length > 0 && match === foldedTarget)) {
+    if (
+      (disp.length > 0 && disp === foldedTarget) ||
+      (match.length > 0 && match === foldedTarget)
+    ) {
       return comp;
     }
   }
@@ -477,6 +507,13 @@ function isMatchingQeComponent(
   qeComp: PremiereQeComponent,
   foldedTarget: string,
 ): { matched: boolean; displayName: string; matchName: string } {
+  if (foldedTarget.length === 0) {
+    return {
+      matched: false,
+      displayName: "",
+      matchName: "",
+    };
+  }
   var rawName = "";
   try {
     rawName = String(qeComp.name || "");
@@ -492,10 +529,10 @@ function isMatchingQeComponent(
   var foldedName = foldString(rawName);
   var foldedMatch = foldString(rawMatch);
   var matched =
-    foldedName === foldedTarget || (foldedMatch.length > 0 && foldedMatch === foldedTarget);
+    (foldedName.length > 0 && foldedName === foldedTarget) ||
+    (foldedMatch.length > 0 && foldedMatch === foldedTarget);
   if (
     !matched &&
-    foldedTarget.length > 0 &&
     foldedTarget.slice(0, 9) !== "internal " &&
     foldedName === "internal " + foldedTarget &&
     !isIntrinsicComponentName(rawName, rawMatch)
@@ -522,7 +559,10 @@ export function handleApplyEffectOrTransition(
   }
   var mediaType = params.mediaType === "audio" ? "audio" : "video";
   var trackIndex = typeof params.trackIndex === "number" ? Math.floor(params.trackIndex) : 0;
-  var name = typeof params.name === "string" ? params.name : "";
+  var name = typeof params.name === "string" ? trimHostString(params.name) : "";
+  if (name.length === 0) {
+    throw makeHostError("ERR_INVALID_PARAMS", "Effect or transition name must be non-empty");
+  }
   var warnings: string[] = [];
   var lumetriSection =
     typeof params.lumetriSection === "string" && params.lumetriSection.length > 0
@@ -616,7 +656,16 @@ export function handleApplyEffectOrTransition(
       var scanLimit = compCount >= 0 ? compCount : 256;
 
       for (var ci = 0; ci < scanLimit; ci += 1) {
-        var qeComp = rmQeClip.getComponentAt(ci);
+        var qeComp: PremiereQeComponent | null | undefined = null;
+        try {
+          qeComp = rmQeClip.getComponentAt(ci);
+        } catch (getCompErr) {
+          void getCompErr;
+          if (compCount < 0) {
+            break;
+          }
+          continue;
+        }
         if (!qeComp) {
           if (compCount < 0) {
             break;
@@ -696,7 +745,12 @@ export function handleApplyEffectOrTransition(
             warnings,
           );
         } else {
-          setAppliedCount = applyEffectComponentParams(targetDomComp, extraParams, warnings);
+          setAppliedCount = applyEffectComponentParams(
+            targetDomComp,
+            extraParams,
+            useDelta,
+            warnings,
+          );
         }
       } else if (!hasLutPath) {
         warnings.push("No parameters provided for effect action 'set'");
@@ -766,7 +820,7 @@ export function handleApplyEffectOrTransition(
         if (isLumetriComponent(addedComp)) {
           applyLumetriProperties(addedComp, extraParams, lumetriSection, useDelta, warnings);
         } else {
-          applyEffectComponentParams(addedComp, extraParams, warnings);
+          applyEffectComponentParams(addedComp, extraParams, useDelta, warnings);
         }
       }
     }
