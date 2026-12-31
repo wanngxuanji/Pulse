@@ -73,6 +73,7 @@ interface PremiereTrackItem {
   projectItem?: PremiereProjectItem | null;
   components?: PremiereComponentCollection;
   isSelected?(): boolean;
+  getLinkedItems?(): PremiereTrackItemCollection;
   getMGTComponent?(): PremiereComponent | null | undefined;
   remove(inRipple?: boolean, inAlignToVideo?: boolean): boolean | void;
 }

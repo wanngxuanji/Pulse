@@ -1,5 +1,6 @@
 /* eslint-disable no-var */
 import { cloneSequenceAndFind } from "./checkpoint";
+import { planAndExecuteRippleDelete } from "./ripple-planner";
 import {
   findProjectItemByMediaPath,
   findProjectItemByNodeId,
@@ -620,9 +621,12 @@ export function handleEditClips(params: Record<string, unknown>): Record<string,
   }
 
   if (action === "remove") {
+    if (params.ripple) {
+      return planAndExecuteRippleDelete(seq, resolved, Boolean(params.alignToVideo));
+    }
     var beforeCount = track.clips ? track.clips.numItems : 0;
     var rmUndoBefore = readUndoStackIndex();
-    clip.remove(Boolean(params.ripple), Boolean(params.alignToVideo));
+    clip.remove(false, Boolean(params.alignToVideo));
     var rmUndoAfter = readUndoStackIndex();
     var afterCount = track.clips ? track.clips.numItems : 0;
     var verifiedRemove = afterCount < beforeCount;
