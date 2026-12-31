@@ -1107,6 +1107,111 @@ describe("AeCepHostAdapter ae.render_overlay", () => {
     });
   });
 
+  it("reconciles Untitled.mogrt fallback against existing <comp.name>.mogrt for overwrite:false, stale mtime, and mismatched error cleanup", async () => {
+    const dir = await makeTempDir();
+    const outDir = path.join(dir, "Mogrts");
+    await fs.mkdir(outDir, { recursive: true });
+    const untitledPath = path.join(outDir, "Untitled.mogrt");
+    const compFallbackPath = path.join(outDir, "Lower Third.mogrt");
+    const originalFallbackBytes = Buffer.from("existing-comp-fallback-mogrt");
+    await fs.writeFile(compFallbackPath, originalFallbackBytes);
+    const staleDate = new Date(Date.now() - 10_000);
+    await fs.utimes(compFallbackPath, staleDate, staleDate);
+
+    let hostExportCalls = 0;
+    let hostReturnedPath = compFallbackPath;
+    const evalScript = vi.fn(async (script: string) => {
+      const { method, params } = parseAeDispatchScript(script);
+      if (method === AE_METHODS.GET_LIVE_CONTEXT) {
+        return JSON.stringify({
+          ok: true,
+          data: {
+            hasActiveComp: true,
+            comp: {
+              id: 8,
+              name: "Lower Third",
+              width: 1920,
+              height: 1080,
+              frameRate: 30,
+              duration: 5,
+              numLayers: 2,
+            },
+            projectPath: path.join(dir, "Show.aep"),
+            playheadSec: 0,
+            timecode: "00:00:00:00",
+            workAreaStartSec: 0,
+            workAreaDurationSec: 5,
+            selectedLayers: [],
+          },
+        });
+      }
+      if (method === AE_METHODS.RENDER_OVERLAY && params.mode === "export_mogrt") {
+        hostExportCalls += 1;
+        // Simulate host returning without rewriting the stale file
+        return JSON.stringify({
+          ok: true,
+          data: {
+            compName: "Lower Third",
+            templateName: "Lower Third",
+            outputPath: hostReturnedPath,
+            width: 1920,
+            height: 1080,
+            fps: 30,
+            durationSec: 5,
+            exported: true,
+            warnings: [],
+          },
+        });
+      }
+      throw new Error(`Unexpected method ${method}`);
+    });
+
+    const adapter = new AeCepHostAdapter({ evalScript, tempDir: dir });
+
+    // 1. overwrite: false rejects pre-invocation when <comp.name>.mogrt already exists
+    await expect(
+      adapter.execute(
+        AE_METHODS.RENDER_OVERLAY,
+        { format: "mogrt", outputPath: untitledPath, outputDir: outDir, overwrite: false },
+        mutateCtx,
+      ),
+    ).rejects.toMatchObject({ code: "ERR_INVALID_PARAMS" });
+    expect(hostExportCalls).toBe(0);
+    expect(await fs.readFile(compFallbackPath)).toEqual(originalFallbackBytes);
+
+    // 2. overwrite: true catches stale mtime on <comp.name>.mogrt and preserves existing bytes
+    await expect(
+      adapter.execute(
+        AE_METHODS.RENDER_OVERLAY,
+        { format: "mogrt", outputPath: untitledPath, outputDir: outDir, overwrite: true },
+        mutateCtx,
+      ),
+    ).rejects.toMatchObject({
+      code: "ERR_HOST_EXECUTION",
+      message: expect.stringMatching(/stale|not updated/i),
+    });
+    expect(hostExportCalls).toBe(1);
+    expect(await fs.readFile(compFallbackPath)).toEqual(originalFallbackBytes);
+
+    // 3. Mismatched actualOutputPath from host with post-export error never deletes unrelated pre-existing file
+    const emptyUnexpectedPath = path.join(outDir, "EmptyUnexpected.mogrt");
+    await fs.writeFile(emptyUnexpectedPath, Buffer.alloc(0));
+    hostReturnedPath = emptyUnexpectedPath;
+    await expect(
+      adapter.execute(
+        AE_METHODS.RENDER_OVERLAY,
+        {
+          format: "mogrt",
+          outputPath: path.join(outDir, "FreshTarget.mogrt"),
+          outputDir: outDir,
+          overwrite: true,
+        },
+        mutateCtx,
+      ),
+    ).rejects.toMatchObject({ code: "ERR_HOST_EXECUTION" });
+    expect(await fs.readFile(emptyUnexpectedPath)).toEqual(Buffer.alloc(0));
+  });
+
   it("enforces overwrite:false preservation, path containment (ERR_PERMISSION_DENIED), extension check, and saved .aep requirement", async () => {
     const dir = await makeTempDir();
     const safeDir = path.join(dir, "allowed");

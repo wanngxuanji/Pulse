@@ -813,6 +813,14 @@ function sanitizeOverlayFileStem(name: string): string {
   return (cleaned.length > 0 ? cleaned : "overlay").slice(0, 64);
 }
 
+function fallbackSafeCompTemplateName(rawName: string): string {
+  const cleaned = rawName
+    .replace(/[\\/\0]/g, "_")
+    .replace(/\.\./g, "_")
+    .trim();
+  return cleaned.length > 0 ? cleaned : "Template";
+}
+
 function normalizeForPathContainment(targetPath: string): string {
   const resolved = path.resolve(targetPath);
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
@@ -1686,10 +1694,26 @@ export class AeCepHostAdapter implements HostAdapter {
             );
     }
 
-    const effectiveCheckPath =
-      params.format === "mogrt" && params.templateName !== undefined
-        ? path.join(path.dirname(targetOutputPath), `${params.templateName}.mogrt`)
-        : targetOutputPath;
+    let effectiveCheckPath = targetOutputPath;
+    if (params.format === "mogrt") {
+      let effectiveTemplateName: string;
+      if (params.templateName !== undefined) {
+        effectiveTemplateName = params.templateName;
+      } else {
+        const rawBase = path
+          .basename(targetOutputPath)
+          .replace(/\.mogrt$/i, "")
+          .trim();
+        effectiveTemplateName =
+          rawBase.length === 0 || rawBase.toLowerCase() === "untitled"
+            ? fallbackSafeCompTemplateName(comp.name)
+            : rawBase;
+      }
+      effectiveCheckPath = path.join(
+        path.dirname(targetOutputPath),
+        `${effectiveTemplateName}.mogrt`,
+      );
+    }
     if (params.outputDir !== undefined && effectiveCheckPath !== targetOutputPath) {
       await assertPathStrictlyInsideDir(params.outputDir, effectiveCheckPath);
     }
@@ -1742,7 +1766,8 @@ export class AeCepHostAdapter implements HostAdapter {
         );
       }
       await fs.mkdir(path.dirname(targetOutputPath), { recursive: true });
-      let cleanupPath = effectiveCheckPath;
+      let shouldCleanup = true;
+      const cleanupPath = effectiveCheckPath;
       try {
         const mogrtStartedAtMs = Date.now();
         const rawExport = await this.invokeHost(
@@ -1771,7 +1796,12 @@ export class AeCepHostAdapter implements HostAdapter {
         }
 
         const actualOutputPath = path.resolve(parsedExport.data.outputPath);
-        cleanupPath = actualOutputPath;
+        if (
+          normalizeForPathContainment(actualOutputPath) !==
+          normalizeForPathContainment(effectiveCheckPath)
+        ) {
+          shouldCleanup = false;
+        }
         if (params.outputDir !== undefined) {
           await assertPathStrictlyInsideDir(params.outputDir, actualOutputPath);
         }
@@ -1838,7 +1868,9 @@ export class AeCepHostAdapter implements HostAdapter {
         }
         return validatedMogrt.data;
       } catch (err) {
-        await cleanupPartialOutput(cleanupPath, preExisting, err);
+        if (shouldCleanup) {
+          await cleanupPartialOutput(cleanupPath, preExisting, err);
+        }
         throw err;
       }
     }

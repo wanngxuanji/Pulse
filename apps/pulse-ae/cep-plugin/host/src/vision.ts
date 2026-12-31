@@ -162,10 +162,6 @@ export function handleRenderOverlay(params: Record<string, unknown>): Record<str
       );
     }
 
-    if (mogrtProject.dirty === true && typeof mogrtProject.save === "function") {
-      mogrtProject.save();
-    }
-
     var outFile = new File(outputPath);
     var destFolder = outFile.parent;
     if (destFolder && !destFolder.exists) {
@@ -181,10 +177,16 @@ export function handleRenderOverlay(params: Record<string, unknown>): Record<str
     if (typeof params.templateName === "string") {
       desiredTemplateName = sanitizeTemplateName(params.templateName);
     } else {
+      var unencodedBase =
+        typeof outFile.fsName === "string" && outFile.fsName.length > 0
+          ? basenameFromPath(outFile.fsName)
+          : "";
       var rawBase =
-        typeof outFile.name === "string" && outFile.name.length > 0
-          ? outFile.name
-          : basenameFromPath(outFile.fsName);
+        unencodedBase.length > 0
+          ? unencodedBase
+          : typeof outFile.name === "string"
+            ? outFile.name
+            : "";
       desiredTemplateName = trimEs3(rawBase.replace(/\.mogrt$/i, ""));
     }
 
@@ -193,6 +195,11 @@ export function handleRenderOverlay(params: Record<string, unknown>): Record<str
     }
 
     mogrtComp.motionGraphicsTemplateName = desiredTemplateName;
+
+    // Save AFTER mutating motionGraphicsTemplateName because AE marks project dirty on change
+    if (mogrtProject.dirty === true && typeof mogrtProject.save === "function") {
+      mogrtProject.save();
+    }
 
     var dirEndsWithSep =
       destDirFsName.length > 0 &&

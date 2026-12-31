@@ -2144,6 +2144,81 @@ describe("ae.essential_graphics & MOGRT export host hardening", () => {
     expect(throwEnv.state.suppressEvents).toEqual(["begin", "end:false"]);
   });
 
+  it("saves project after setting motionGraphicsTemplateName marks it dirty and uses unencoded fsName over percent-encoded File.name", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const callOrder: string[] = [];
+    const filesMap: Record<string, { exists: boolean; length: number; modified?: Date }> = {
+      "D:\\Exports/Lower Third.mogrt": { exists: true, length: 2048, modified: new Date() },
+    };
+
+    const env = createEgMockEnv({
+      initialControllers: ["Title"],
+      dirty: false,
+      files: filesMap,
+      exportImpl: () => {
+        callOrder.push(`export:dirty=${String(env.state.dirty)}`);
+        return true;
+      },
+    });
+
+    // Replace comp motionGraphicsTemplateName setter to simulate real AE marking project dirty on mutation
+    const origSetDesc = Object.getOwnPropertyDescriptor(env.comp, "motionGraphicsTemplateName");
+    Object.defineProperty(env.comp, "motionGraphicsTemplateName", {
+      configurable: true,
+      get: origSetDesc?.get,
+      set(v: string) {
+        callOrder.push(`setTemplateName:${v}`);
+        origSetDesc?.set?.call(this, v);
+        env.state.dirty = true;
+      },
+    });
+
+    const project = (env.vmCtx.app as { project: { save: () => void } }).project;
+    const origSave = project.save;
+    project.save = () => {
+      callOrder.push("save");
+      origSave();
+    };
+
+    // Simulate ExtendScript File.name percent-encoding spaces while fsName stays unencoded
+    function EncodedMockFile(this: Record<string, unknown>, rawPath: string) {
+      this.fsName = rawPath;
+      const parts = rawPath.split(/[\\/]/);
+      const rawBase = parts[parts.length - 1] ?? rawPath;
+      this.name = encodeURIComponent(rawBase);
+      const parentFs = rawPath.replace(/[\\/][^\\/]+$/, "");
+      const info = filesMap[rawPath] ??
+        filesMap[rawPath.replace(/\\/g, "/")] ?? { exists: false, length: 0 };
+      this.exists = info.exists;
+      this.length = info.length;
+      if (info.modified) {
+        this.modified = info.modified;
+      }
+      this.parent = {
+        exists: true,
+        fsName: parentFs,
+        create: () => true,
+      };
+    }
+    env.vmCtx.File = EncodedMockFile;
+
+    vm.runInContext(bundle, env.vmCtx);
+    const res = JSON.parse(
+      (env.vmCtx.__pulseAeDispatch as (p: string) => string)(
+        JSON.stringify({
+          method: AE_METHODS.RENDER_OVERLAY,
+          params: { mode: "export_mogrt", outputPath: "D:\\Exports\\Lower Third.mogrt" },
+        }),
+      ),
+    ) as { ok: boolean; data: Record<string, unknown> };
+
+    expect(res.ok).toBe(true);
+    expect(res.data.templateName).toBe("Lower Third");
+    expect(res.data.outputPath).toBe("D:\\Exports/Lower Third.mogrt");
+    expect(env.state.saveCalls).toBe(1);
+    expect(callOrder).toEqual(["setTemplateName:Lower Third", "save", "export:dirty=false"]);
+  });
+
   it("rejects ae.render_overlay inside ae.batch_execute and allows ae.essential_graphics without nested undo groups", async () => {
     const bundle = await fs.readFile(hostBundlePath, "utf8");
     const { vmCtx, state } = createEgMockEnv({ initialControllers: [] });

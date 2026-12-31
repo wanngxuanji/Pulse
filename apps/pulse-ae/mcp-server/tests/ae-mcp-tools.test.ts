@@ -485,7 +485,7 @@ describe("@pulse/ae-mcp tools", () => {
     expect(invokeMock).toHaveBeenNthCalledWith(
       4,
       AE_METHODS.GET_LAYER_PROPERTIES,
-      { compName: "Main", layerIndex: 1, maxDepth: 3 },
+      { compName: "Main", layerIndex: 1, maxDepth: 3, includeVectorMaterials: false },
       { tier: "read", timeoutMs: 30_000 },
     );
   });
@@ -1164,6 +1164,7 @@ describe("@pulse/ae-mcp tools", () => {
         startTime: 0,
         duration: 0.6,
         clipToBoundsMask: true,
+        units: "percentage",
       },
       { tier: "mutate", timeoutMs: 75_000 },
     );
