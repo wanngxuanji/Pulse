@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -67,7 +67,7 @@ import { getDefaultVisionHandoffDir, writeVisionHandoffFile } from "@pulse/secur
 import { z } from "zod";
 import { findAerenderBinary, runAerenderClip } from "./aerender-runner.js";
 import { patchMogrtPosterPng } from "./mogrt-thumbnail.js";
-import { stitchPngContactSheet } from "./png-contact-sheet.js";
+import { downsamplePngBuffer, stitchPngContactSheet } from "./png-contact-sheet.js";
 
 export type EvalScriptFn = (script: string) => Promise<string>;
 
@@ -86,6 +86,47 @@ export interface AeCepHostAdapterOptions {
   findAerenderImpl?: typeof findAerenderBinary;
   qaAnalyzer?: (filePath: string) => Promise<CaptureClipQaSummary | undefined>;
   overlayProber?: (filePath: string) => Promise<AeOverlayProbeResult | undefined>;
+  onWarning?: (message: string) => void;
+}
+
+export interface DuplicateFrameHashSummary {
+  duplicateCount: number;
+  distinctTimestamps: number;
+  allIdentical: boolean;
+}
+
+const STALE_FRAMEBUFFER_WARNING =
+  "AE returned identical frame bytes across distinct timestamps (possible static comp or stale framebuffer)";
+
+/**
+ * Checks whether distinct sample timestamps in a multi-frame capture batch
+ * produced identical PNG bytes (SHA-256).
+ */
+export function detectDuplicateFrameHashes(
+  frames: ReadonlyArray<{ timeSec: number; png: Buffer }>,
+): DuplicateFrameHashSummary {
+  const hashByTimestamp = new Map<number, string>();
+  for (const frame of frames) {
+    if (!hashByTimestamp.has(frame.timeSec)) {
+      const digest = createHash("sha256").update(frame.png).digest("hex");
+      hashByTimestamp.set(frame.timeSec, digest);
+    }
+  }
+  const distinctTimestamps = hashByTimestamp.size;
+  if (distinctTimestamps < 2) {
+    return {
+      duplicateCount: 0,
+      distinctTimestamps,
+      allIdentical: false,
+    };
+  }
+  const uniqueHashes = new Set<string>(hashByTimestamp.values());
+  const duplicateCount = distinctTimestamps - uniqueHashes.size;
+  return {
+    duplicateCount,
+    distinctTimestamps,
+    allIdentical: uniqueHashes.size === 1,
+  };
 }
 
 const DEFAULT_EVAL_TIMEOUT_MS = 15_000;
@@ -210,6 +251,25 @@ const RawCaptureFrameHostResultSchema = z.object({
 const RawProbeTemplatesHostResultSchema = z.object({
   compName: z.string().min(1),
   outputModuleTemplates: z.array(z.string()),
+});
+
+const RawPreflightRenderHostResultSchema = z.object({
+  compName: z.string(),
+  missingFootage: z.array(
+    z.object({
+      layerName: z.string(),
+      itemName: z.string().optional(),
+      path: z.string().optional(),
+    }),
+  ),
+  rqCollisions: z.array(
+    z.object({
+      rqIndex: z.number().int().positive().optional(),
+      status: z.number().nullable().optional(),
+      outputModuleIndex: z.number().int().positive().optional(),
+      outputPath: z.string(),
+    }),
+  ),
 });
 
 const RawExportMogrtHostResultSchema = z.object({
@@ -975,6 +1035,7 @@ export class AeCepHostAdapter implements HostAdapter {
     ((filePath: string) => Promise<CaptureClipQaSummary | undefined>) | undefined;
   private readonly overlayProber:
     ((filePath: string) => Promise<AeOverlayProbeResult | undefined>) | undefined;
+  private readonly onWarning: ((message: string) => void) | undefined;
 
   constructor(options: AeCepHostAdapterOptions) {
     this.evalScript = options.evalScript;
@@ -993,6 +1054,7 @@ export class AeCepHostAdapter implements HostAdapter {
     this.findAerenderImpl = options.findAerenderImpl ?? findAerenderBinary;
     this.qaAnalyzer = options.qaAnalyzer;
     this.overlayProber = options.overlayProber;
+    this.onWarning = options.onWarning;
   }
 
   async getCapabilities(): Promise<HostCapabilities> {
@@ -1120,14 +1182,25 @@ export class AeCepHostAdapter implements HostAdapter {
       }
 
       const rawBytes = await waitForCapturedPng(tempPath, deadlineMs, signal);
-      const bytes = hasPngSignature(rawBytes)
+      const compositedBytes = hasPngSignature(rawBytes)
         ? compositePngOverBackground(rawBytes, [0, 0, 0])
         : rawBytes;
+      let finalBytes = compositedBytes;
+      let finalWidth = parsedHost.data.width;
+      let finalHeight = parsedHost.data.height;
+      if (hasPngSignature(compositedBytes) && scale > 0 && scale < 1) {
+        const downsampled = downsamplePngBuffer(compositedBytes, scale);
+        if (downsampled.png !== compositedBytes) {
+          finalBytes = downsampled.png;
+          finalWidth = downsampled.width;
+          finalHeight = downsampled.height;
+        }
+      }
 
       return {
-        bytes,
-        width: parsedHost.data.width,
-        height: parsedHost.data.height,
+        bytes: finalBytes,
+        width: finalWidth,
+        height: finalHeight,
         time: parsedHost.data.time,
         compName: parsedHost.data.compName,
       };
@@ -1170,6 +1243,11 @@ export class AeCepHostAdapter implements HostAdapter {
         capturedFrames.push({ png: frame.bytes, timeSec: frame.time });
         capturedTimes.push(frame.time);
         compName = frame.compName;
+      }
+
+      const dupSummary = detectDuplicateFrameHashes(capturedFrames);
+      if (dupSummary.distinctTimestamps >= 2 && dupSummary.duplicateCount > 0) {
+        this.onWarning?.(STALE_FRAMEBUFFER_WARNING);
       }
 
       const sheetPng = stitchPngContactSheet(capturedFrames, {
@@ -1275,6 +1353,7 @@ export class AeCepHostAdapter implements HostAdapter {
     endSec: number,
     filmstripCount: number,
     ctx: ExecutionContext,
+    warningsOut?: string[],
   ): Promise<CaptureClipFilmstrip> {
     const sampleTimes = computeFilmstripTimes(startSec, endSec, filmstripCount);
     const deadlineMs = Date.now() + this.captureTimeoutMs;
@@ -1296,6 +1375,12 @@ export class AeCepHostAdapter implements HostAdapter {
       capturedTimes.push(frame.time);
     }
 
+    const dupSummary = detectDuplicateFrameHashes(capturedFrames);
+    if (dupSummary.distinctTimestamps >= 2 && dupSummary.duplicateCount > 0) {
+      warningsOut?.push(STALE_FRAMEBUFFER_WARNING);
+      this.onWarning?.(STALE_FRAMEBUFFER_WARNING);
+    }
+
     const sheetPng = stitchPngContactSheet(capturedFrames);
     const sheetWidth = sheetPng.readUInt32BE(16);
     const sheetHeight = sheetPng.readUInt32BE(20);
@@ -1308,6 +1393,65 @@ export class AeCepHostAdapter implements HostAdapter {
       times: capturedTimes,
       byteLength: sheetPng.byteLength,
     };
+  }
+
+  private async runRenderPreflight(
+    compId: number | undefined,
+    compName: string | undefined,
+    outputPath: string,
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    let rawPreflight: unknown;
+    try {
+      rawPreflight = await this.invokeHost(
+        AE_METHODS.RENDER_OVERLAY,
+        {
+          mode: "preflight_render",
+          ...(compId !== undefined ? { compId } : {}),
+          ...(compName !== undefined ? { compName } : {}),
+          outputPath,
+        },
+        timeoutMs,
+        signal,
+      );
+    } catch (err) {
+      if (signal?.aborted) {
+        throw err;
+      }
+      if (
+        err instanceof PulseError &&
+        err.code === "ERR_INVALID_PARAMS" &&
+        /Unsupported ae\.render_overlay host mode/i.test(err.message)
+      ) {
+        return;
+      }
+      throw err;
+    }
+
+    const parsed = RawPreflightRenderHostResultSchema.safeParse(rawPreflight);
+    if (!parsed.success) {
+      return;
+    }
+
+    if (parsed.data.rqCollisions.length > 0) {
+      throw new PulseError(
+        "ERR_HOST_EXECUTION",
+        `Render Queue already contains a non-DONE item targeting outputPath "${outputPath}"; clear or rename the colliding Render Queue item before rendering`,
+        { rqCollisions: parsed.data.rqCollisions },
+      );
+    }
+
+    if (parsed.data.missingFootage.length > 0) {
+      const names = parsed.data.missingFootage
+        .map((item) => item.layerName || item.itemName || item.path || "unknown")
+        .join(", ");
+      throw new PulseError(
+        "ERR_HOST_EXECUTION",
+        `Composition references missing footage (${names}); relink or disable missing footage layers before rendering`,
+        { missingFootage: parsed.data.missingFootage },
+      );
+    }
   }
 
   private async executeCaptureClip(
@@ -1403,6 +1547,13 @@ export class AeCepHostAdapter implements HostAdapter {
         renderFailureMessage = "After Effects aerender binary not found on disk";
         warnings.push(renderFailureMessage);
       } else {
+        await this.runRenderPreflight(
+          params.compId ?? comp.id,
+          params.compName,
+          targetOutputPath,
+          this.evalTimeoutMs,
+          ctx.signal,
+        );
         await fs.mkdir(path.dirname(targetOutputPath), { recursive: true });
         try {
           const runResult = await this.aerenderRunner({
@@ -1524,6 +1675,7 @@ export class AeCepHostAdapter implements HostAdapter {
       endSec,
       params.filmstripCount,
       ctx,
+      warnings,
     );
 
     const validatedFallback = AeCaptureClipResultSchema.safeParse({
@@ -1941,6 +2093,14 @@ export class AeCepHostAdapter implements HostAdapter {
         "After Effects aerender binary not found on disk",
       );
     }
+
+    await this.runRenderPreflight(
+      params.compId ?? comp.id,
+      params.compName,
+      targetOutputPath,
+      getRemainingBudgetMs(this.evalTimeoutMs),
+      ctx.signal,
+    );
 
     let availableTemplates: string[] = [];
     if (!params.outputModuleTemplate) {

@@ -4,6 +4,7 @@ import {
   enterSuppressDialogs,
   exitSuppressDialogs,
   isArray,
+  isCompItem,
   makeHostError,
   requireProject,
   resolveComp,
@@ -41,6 +42,64 @@ function readResolutionFactor(comp: AeCompItem): [number, number] {
   return [rx, ry];
 }
 
+function normalizeFsPathForCompare(rawPath: string): string {
+  var s = rawPath.replace(/\\/g, "/");
+  var hasDrive = /^[A-Za-z]:\//.test(s);
+  var hasBackslash = rawPath.indexOf("\\") !== -1;
+  if (s.indexOf("//") === 0) {
+    s = "//" + s.slice(2).replace(/\/+/g, "/");
+  } else {
+    s = s.replace(/\/+/g, "/");
+  }
+  if (hasDrive || hasBackslash) {
+    return s.toLowerCase();
+  }
+  return s;
+}
+
+function readMissingFootagePath(source: AeSourceItem): string {
+  if (source.file && typeof source.file.fsName === "string") {
+    return source.file.fsName;
+  }
+  if (
+    source.mainSource &&
+    source.mainSource.file &&
+    typeof source.mainSource.file.fsName === "string"
+  ) {
+    return source.mainSource.file.fsName;
+  }
+  return "";
+}
+
+function collectMissingFootage(
+  comp: AeCompItem,
+  out: Array<Record<string, unknown>>,
+  depth: number,
+): void {
+  var count = typeof comp.numLayers === "number" && isFinite(comp.numLayers) ? comp.numLayers : 0;
+  for (var i = 1; i <= count; i += 1) {
+    var layer = comp.layer(i);
+    if (!layer || !layer.enabled) {
+      continue;
+    }
+    var source = layer.source;
+    if (!source) {
+      continue;
+    }
+    if (source.footageMissing === true) {
+      out.push({
+        layerName: String(layer.name || ""),
+        itemName: typeof source.name === "string" ? source.name : "",
+        path: readMissingFootagePath(source),
+      });
+      continue;
+    }
+    if (depth === 0 && isCompItem(source as unknown as AeItem)) {
+      collectMissingFootage(source as unknown as AeCompItem, out, depth + 1);
+    }
+  }
+}
+
 export function handleCaptureFrame(params: Record<string, unknown>): Record<string, unknown> {
   var outputPath = typeof params.outputPath === "string" ? params.outputPath : "";
   if (outputPath.length === 0) {
@@ -74,6 +133,78 @@ export function handleCaptureFrame(params: Record<string, unknown>): Record<stri
 
 export function handleRenderOverlay(params: Record<string, unknown>): Record<string, unknown> {
   var mode = typeof params.mode === "string" ? params.mode : "";
+
+  if (mode === "preflight_render") {
+    var preflightComp = resolveComp(params as CompSelector);
+    var missingFootage: Array<Record<string, unknown>> = [];
+    collectMissingFootage(preflightComp, missingFootage, 0);
+
+    var rqCollisions: Array<Record<string, unknown>> = [];
+    var targetOutputPath = typeof params.outputPath === "string" ? params.outputPath : "";
+    if (targetOutputPath.length > 0) {
+      var rqProject = requireProject();
+      var rq = rqProject.renderQueue;
+      if (rq) {
+        var normTarget = normalizeFsPathForCompare(targetOutputPath);
+        var doneStatus: number | null = null;
+        if (
+          typeof RQItemStatus !== "undefined" &&
+          RQItemStatus &&
+          typeof RQItemStatus.DONE === "number"
+        ) {
+          doneStatus = RQItemStatus.DONE;
+        }
+        var numRqItems = typeof rq.numItems === "number" && isFinite(rq.numItems) ? rq.numItems : 0;
+        for (var r = 1; r <= numRqItems; r += 1) {
+          var rqEntry: AeRenderQueueItem | null | undefined = null;
+          if (typeof rq.item === "function") {
+            rqEntry = rq.item(r);
+          } else if (rq.items) {
+            rqEntry = rq.items[r];
+          }
+          if (!rqEntry) {
+            continue;
+          }
+          if (doneStatus !== null && rqEntry.status === doneStatus) {
+            continue;
+          }
+          var numOms = 1;
+          if (typeof rqEntry.numOutputModules === "number" && isFinite(rqEntry.numOutputModules)) {
+            numOms = rqEntry.numOutputModules;
+          }
+          for (var m = 1; m <= numOms; m += 1) {
+            var outMod: AeOutputModule | null | undefined = null;
+            try {
+              outMod = rqEntry.outputModule(m);
+            } catch (omErr) {
+              void omErr;
+              outMod = null;
+            }
+            if (!outMod || !outMod.file || typeof outMod.file.fsName !== "string") {
+              continue;
+            }
+            if (outMod.file.fsName.length === 0) {
+              continue;
+            }
+            if (normalizeFsPathForCompare(outMod.file.fsName) === normTarget) {
+              rqCollisions.push({
+                rqIndex: r,
+                status: typeof rqEntry.status === "number" ? rqEntry.status : null,
+                outputModuleIndex: m,
+                outputPath: outMod.file.fsName,
+              });
+            }
+          }
+        }
+      }
+    }
+
+    return {
+      compName: preflightComp.name,
+      missingFootage: missingFootage,
+      rqCollisions: rqCollisions,
+    };
+  }
 
   if (mode === "probe_templates") {
     var probeComp = resolveComp(params as CompSelector);

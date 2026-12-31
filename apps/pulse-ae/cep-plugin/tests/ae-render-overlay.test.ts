@@ -770,6 +770,12 @@ describe("AeCepHostAdapter ae.render_overlay", () => {
           },
         });
       }
+      if (method === AE_METHODS.RENDER_OVERLAY && params.mode === "preflight_render") {
+        return JSON.stringify({
+          ok: true,
+          data: { compName: "Title: Intro / Cut", missingFootage: [], rqCollisions: [] },
+        });
+      }
       if (method === AE_METHODS.RENDER_OVERLAY && params.mode === "probe_templates") {
         return JSON.stringify({
           ok: true,
@@ -887,6 +893,12 @@ describe("AeCepHostAdapter ae.render_overlay", () => {
           },
         });
       }
+      if (method === AE_METHODS.RENDER_OVERLAY && params.mode === "preflight_render") {
+        return JSON.stringify({
+          ok: true,
+          data: { compName: "Badge", missingFootage: [], rqCollisions: [] },
+        });
+      }
       if (method === AE_METHODS.RENDER_OVERLAY && params.mode === "probe_templates") {
         return JSON.stringify({
           ok: true,
@@ -987,6 +999,12 @@ describe("AeCepHostAdapter ae.render_overlay", () => {
             workAreaDurationSec: 4,
             selectedLayers: [],
           },
+        });
+      }
+      if (method === AE_METHODS.RENDER_OVERLAY && params.mode === "preflight_render") {
+        return JSON.stringify({
+          ok: true,
+          data: { compName: "Ticker", missingFootage: [], rqCollisions: [] },
         });
       }
       if (method === AE_METHODS.RENDER_OVERLAY && params.mode === "probe_templates") {
@@ -1454,7 +1472,13 @@ describe("AeCepHostAdapter ae.render_overlay", () => {
 
     let projectPath: string | null = path.join(dir, "Saved.aep");
     const evalScript = vi.fn(async (script: string) => {
-      const { method } = parseAeDispatchScript(script);
+      const { method, params } = parseAeDispatchScript(script);
+      if (method === AE_METHODS.RENDER_OVERLAY && params.mode === "preflight_render") {
+        return JSON.stringify({
+          ok: true,
+          data: { compName: "Guarded Comp", missingFootage: [], rqCollisions: [] },
+        });
+      }
       if (method === AE_METHODS.GET_LIVE_CONTEXT) {
         return JSON.stringify({
           ok: true,
@@ -1620,5 +1644,101 @@ describe("AeCepHostAdapter ae.render_overlay", () => {
       ),
     ).rejects.toMatchObject({ code: "ERR_HOST_EXECUTION" });
     await expect(fs.access(partialNewFile)).rejects.toThrow();
+  });
+
+  it("aborts executeRenderOverlay before spawning aerender with ERR_HOST_EXECUTION on missing footage or RQ collision and preserves pre-existing outputPath", async () => {
+    const dir = await makeTempDir();
+    const outFile = path.join(dir, "existing-overlay.mov");
+    const originalBytes = Buffer.from("keep-me-safe");
+    await fs.writeFile(outFile, originalBytes);
+
+    let preflightData: Record<string, unknown> = {
+      compName: "Overlay Guard",
+      missingFootage: [
+        { layerName: "Logo Footage", itemName: "logo.png", path: "D:\\assets\\logo.png" },
+      ],
+      rqCollisions: [],
+    };
+    const aerenderRunner = vi.fn();
+    const evalScript = vi.fn(async (script: string) => {
+      const { method, params } = parseAeDispatchScript(script);
+      if (method === AE_METHODS.GET_LIVE_CONTEXT) {
+        return JSON.stringify({
+          ok: true,
+          data: {
+            hasActiveComp: true,
+            comp: {
+              id: 41,
+              name: "Overlay Guard",
+              width: 1920,
+              height: 1080,
+              frameRate: 30,
+              duration: 4,
+              numLayers: 1,
+            },
+            projectPath: path.join(dir, "Guard.aep"),
+            playheadSec: 0,
+            timecode: "00:00:00:00",
+            workAreaStartSec: 0,
+            workAreaDurationSec: 4,
+            selectedLayers: [],
+          },
+        });
+      }
+      if (method === AE_METHODS.RENDER_OVERLAY && params.mode === "preflight_render") {
+        return JSON.stringify({ ok: true, data: preflightData });
+      }
+      throw new Error(`Unexpected method ${method}`);
+    });
+
+    const adapter = new AeCepHostAdapter({
+      evalScript,
+      tempDir: dir,
+      findAerenderImpl: async () => "/usr/bin/aerender",
+      aerenderRunner,
+    });
+
+    await expect(
+      adapter.execute(
+        AE_METHODS.RENDER_OVERLAY,
+        {
+          format: "prores4444_alpha",
+          outputPath: outFile,
+          outputDir: dir,
+          outputModuleTemplate: "High Quality with Alpha",
+          overwrite: true,
+        },
+        mutateCtx,
+      ),
+    ).rejects.toMatchObject({
+      code: "ERR_HOST_EXECUTION",
+      message: expect.stringMatching(/missing footage.*Logo Footage/i),
+    });
+    expect(aerenderRunner).not.toHaveBeenCalled();
+    expect(await fs.readFile(outFile)).toEqual(originalBytes);
+
+    preflightData = {
+      compName: "Overlay Guard",
+      missingFootage: [],
+      rqCollisions: [{ rqIndex: 2, status: 3015, outputModuleIndex: 1, outputPath: outFile }],
+    };
+    await expect(
+      adapter.execute(
+        AE_METHODS.RENDER_OVERLAY,
+        {
+          format: "prores4444_alpha",
+          outputPath: outFile,
+          outputDir: dir,
+          outputModuleTemplate: "High Quality with Alpha",
+          overwrite: true,
+        },
+        mutateCtx,
+      ),
+    ).rejects.toMatchObject({
+      code: "ERR_HOST_EXECUTION",
+      message: expect.stringMatching(/Render Queue.*non-DONE/i),
+    });
+    expect(aerenderRunner).not.toHaveBeenCalled();
+    expect(await fs.readFile(outFile)).toEqual(originalBytes);
   });
 });

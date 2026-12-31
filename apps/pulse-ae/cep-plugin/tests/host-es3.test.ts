@@ -3886,4 +3886,195 @@ describe("Task 1.5: AE Typography, TextAnimator, Expression, Keyframe & Matte Fi
     expect(r5.ok).toBe(true);
     expect(avDefault.repeatProp.prop.value).toBe(1);
   });
+
+  it("preflight_render detects missing active footage (incl. 1-level nested comp, ignoring disabled layers) and non-DONE RQ output path collisions (ignoring DONE)", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    function CompItem() {}
+
+    const nestedComp = Object.assign(Object.create(CompItem.prototype), {
+      id: 202,
+      name: "Nested Precomp",
+      width: 1920,
+      height: 1080,
+      frameRate: 30,
+      duration: 5,
+      numLayers: 2,
+      layer: (idx: number) => {
+        if (idx === 1) {
+          return {
+            index: 1,
+            name: "Nested Missing Clip",
+            enabled: true,
+            source: {
+              name: "gone.mov",
+              footageMissing: true,
+              mainSource: { file: { name: "gone.mov", fsName: "D:\\Media\\gone.mov" } },
+            },
+          };
+        }
+        return {
+          index: 2,
+          name: "Nested Disabled Missing",
+          enabled: false,
+          source: {
+            name: "ignored.mov",
+            footageMissing: true,
+            file: { name: "ignored.mov", fsName: "D:\\Media\\ignored.mov" },
+          },
+        };
+      },
+    });
+
+    const mainComp = Object.assign(Object.create(CompItem.prototype), {
+      id: 201,
+      name: "Main Preflight",
+      width: 1920,
+      height: 1080,
+      frameRate: 30,
+      duration: 5,
+      numLayers: 3,
+      layer: (idx: number) => {
+        if (idx === 1) {
+          return {
+            index: 1,
+            name: "Active Missing Logo",
+            enabled: true,
+            source: {
+              name: "logo.png",
+              footageMissing: true,
+              file: { name: "logo.png", fsName: "D:\\Assets\\logo.png" },
+            },
+          };
+        }
+        if (idx === 2) {
+          return {
+            index: 2,
+            name: "Disabled Missing B-Roll",
+            enabled: false,
+            source: {
+              name: "disabled.mp4",
+              footageMissing: true,
+              file: { name: "disabled.mp4", fsName: "D:\\Assets\\disabled.mp4" },
+            },
+          };
+        }
+        return {
+          index: 3,
+          name: "Precomp Layer",
+          enabled: true,
+          source: nestedComp,
+        };
+      },
+    });
+
+    const rqItems = [
+      {
+        status: 3019, // DONE
+        numOutputModules: 1,
+        outputModule: () => ({ file: { fsName: "D:\\Renders\\Hero.mov" } }),
+      },
+      {
+        status: 3015, // QUEUED
+        numOutputModules: 1,
+        outputModule: () => ({ file: { fsName: "d:/renders/hero.mov" } }),
+      },
+      {
+        status: 3014, // UNQUEUED
+        numOutputModules: 1,
+        outputModule: () => ({ file: { fsName: "D:\\Renders\\Other.mov" } }),
+      },
+    ];
+
+    const vmCtx = vm.createContext({
+      $: { global: {} },
+      RQItemStatus: {
+        WILL_CONTINUE: 3012,
+        NEEDS_OUTPUT: 3013,
+        UNQUEUED: 3014,
+        QUEUED: 3015,
+        RENDERING: 3016,
+        USER_STOPPED: 3017,
+        ERR_STOPPED: 3018,
+        DONE: 3019,
+      },
+      app: {
+        version: "25.1.0",
+        effects: [],
+        project: {
+          file: { name: "Demo.aep", fsName: "D:\\Projects\\Demo.aep" },
+          numItems: 2,
+          activeItem: mainComp,
+          item: (idx: number) => (idx === 1 ? mainComp : nestedComp),
+          renderQueue: {
+            numItems: rqItems.length,
+            item: (idx: number) => rqItems[idx - 1] ?? null,
+            items: {
+              add: () => {
+                throw new Error("preflight must not add RQ items");
+              },
+            },
+          },
+        },
+      },
+      CompItem,
+      TextLayer: function TextLayer() {},
+      ShapeLayer: function ShapeLayer() {},
+      AVLayer: function AVLayer() {},
+      CameraLayer: function CameraLayer() {},
+      LightLayer: function LightLayer() {},
+      PropertyType: { PROPERTY: 6212, INDEXED_GROUP: 6213, NAMED_GROUP: 6214 },
+      PropertyValueType: { NO_VALUE: 6412 },
+    });
+    vm.runInContext(bundle, vmCtx);
+    const dispatch = vmCtx.__pulseAeDispatch as (payload: string) => string;
+
+    const res = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.RENDER_OVERLAY,
+          params: {
+            mode: "preflight_render",
+            outputPath: "D:\\Renders\\Hero.mov",
+          },
+        }),
+      ),
+    ) as {
+      ok: boolean;
+      data: {
+        compName: string;
+        missingFootage: Array<{ layerName: string; itemName: string; path: string }>;
+        rqCollisions: Array<{
+          rqIndex: number;
+          status: number;
+          outputModuleIndex: number;
+          outputPath: string;
+        }>;
+      };
+    };
+
+    expect(res.ok).toBe(true);
+    expect(res.data).toEqual({
+      compName: "Main Preflight",
+      missingFootage: [
+        {
+          layerName: "Active Missing Logo",
+          itemName: "logo.png",
+          path: "D:\\Assets\\logo.png",
+        },
+        {
+          layerName: "Nested Missing Clip",
+          itemName: "gone.mov",
+          path: "D:\\Media\\gone.mov",
+        },
+      ],
+      rqCollisions: [
+        {
+          rqIndex: 2,
+          status: 3015,
+          outputModuleIndex: 1,
+          outputPath: "d:/renders/hero.mov",
+        },
+      ],
+    });
+  });
 });

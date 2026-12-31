@@ -15,18 +15,24 @@ interface AeFile {
 
 interface AeOutputModule {
   templates?: string[];
+  file?: AeFile | null;
 }
 
 interface AeRenderQueueItem {
+  status?: number;
+  numOutputModules?: number;
   outputModule(index: number): AeOutputModule;
   remove(): void;
 }
 
 interface AeRenderQueueItemCollection {
   add(comp: AeCompItem): AeRenderQueueItem;
+  [index: number]: AeRenderQueueItem | undefined;
 }
 
 interface AeRenderQueue {
+  numItems?: number;
+  item?(index: number): AeRenderQueueItem | null;
   items: AeRenderQueueItemCollection;
 }
 
@@ -132,8 +138,12 @@ interface AeSourceItem {
   id?: number;
   name?: string;
   file?: AeFile | null;
+  footageMissing?: boolean;
+  numLayers?: number;
+  layer?(index: number): AeLayer;
   mainSource?: {
     color?: number[];
+    file?: AeFile | null;
   };
 }
 
@@ -387,6 +397,16 @@ declare const FontCapsOption: {
   FONT_ALL_CAPS: number;
   FONT_ALL_SMALL_CAPS: number;
   FONT_SMALL_CAPS: number;
+};
+declare const RQItemStatus: {
+  WILL_CONTINUE?: number;
+  NEEDS_OUTPUT?: number;
+  UNQUEUED?: number;
+  QUEUED?: number;
+  RENDERING?: number;
+  USER_STOPPED?: number;
+  ERR_STOPPED?: number;
+  DONE?: number;
 };
 
 declare let __pulseAeDispatchImpl: ((jsonPayload: string) => string) | undefined;
