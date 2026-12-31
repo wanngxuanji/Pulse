@@ -257,10 +257,10 @@ function findExistingEffect(
     }
     var mn = String(eff.matchName || "").toLowerCase();
     var dn = String(eff.name || "").toLowerCase();
-    if (
-      (targetMatch.length > 0 && mn === targetMatch) ||
-      (targetDisplay.length > 0 && (dn === targetDisplay || mn === targetDisplay))
-    ) {
+    var matchedByMatchName = targetMatch.length > 0 && mn === targetMatch;
+    var matchedByDisplay =
+      targetDisplay.length > 0 && (dn === targetDisplay || mn === targetDisplay);
+    if (matchedByMatchName || matchedByDisplay) {
       return eff;
     }
   }

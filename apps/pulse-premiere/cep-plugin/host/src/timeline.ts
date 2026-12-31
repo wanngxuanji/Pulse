@@ -30,10 +30,11 @@ import {
 
 function hasUnsupportedSubtitleExt(filePath: string): boolean {
   var lower = filePath.toLowerCase();
-  return (
-    (lower.length >= 4 && lower.slice(lower.length - 4) === ".ass") ||
-    (lower.length >= 4 && lower.slice(lower.length - 4) === ".ssa")
-  );
+  if (lower.length < 4) {
+    return false;
+  }
+  var ext = lower.slice(lower.length - 4);
+  return ext === ".ass" || ext === ".ssa";
 }
 
 function resolveOrCreateBin(root: PremiereProjectItem, binPath: string): PremiereProjectItem {

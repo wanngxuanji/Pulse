@@ -60,8 +60,106 @@ function stripCommentsAndStrings(source) {
   return out;
 }
 
+const REGEX_START_PREV_RE = /[=(,:![&|?;{}\n]/;
+
+function assertNoUnescapedSlashInRegexCharClass(stripped, bundleName) {
+  for (let i = 0; i < stripped.length; i += 1) {
+    if (stripped[i] !== "/") {
+      continue;
+    }
+    let prevIdx = i - 1;
+    while (prevIdx >= 0 && (stripped[prevIdx] === " " || stripped[prevIdx] === "\t")) {
+      prevIdx -= 1;
+    }
+    if (prevIdx >= 0 && !REGEX_START_PREV_RE.test(stripped[prevIdx])) {
+      continue;
+    }
+    let inClass = false;
+    let j = i + 1;
+    while (j < stripped.length && stripped[j] !== "\n" && stripped[j] !== "\r") {
+      const ch = stripped[j];
+      if (ch === "\\") {
+        j += 2;
+        continue;
+      }
+      if (ch === "[" && !inClass) {
+        inClass = true;
+        j += 1;
+        continue;
+      }
+      if (ch === "]" && inClass) {
+        inClass = false;
+        j += 1;
+        continue;
+      }
+      if (ch === "/") {
+        if (inClass) {
+          throw new Error(
+            `Strict ES3 audit failed for ${bundleName}: unescaped '/' inside regex character class breaks Adobe ExtendScript lexer`,
+          );
+        }
+        i = j;
+        break;
+      }
+      j += 1;
+    }
+  }
+}
+
+function assertNoUnparenthesizedMixedLogical(stripped, bundleName) {
+  const stack = [{ sawOr: false, sawAnd: false }];
+  let line = 1;
+  for (let i = 0; i < stripped.length; i += 1) {
+    const ch = stripped[i];
+    const next = stripped[i + 1];
+    if (ch === "\n") {
+      line += 1;
+      continue;
+    }
+    if (ch === "(") {
+      stack.push({ sawOr: false, sawAnd: false });
+      continue;
+    }
+    if (ch === ")") {
+      if (stack.length > 1) {
+        stack.pop();
+      }
+      continue;
+    }
+    if (ch === ";" || ch === "{" || ch === "}" || ch === "," || ch === "?" || ch === ":") {
+      const top = stack[stack.length - 1];
+      top.sawOr = false;
+      top.sawAnd = false;
+      continue;
+    }
+    if (ch === "|" && next === "|") {
+      const top = stack[stack.length - 1];
+      top.sawOr = true;
+      if (top.sawAnd) {
+        throw new Error(
+          `Strict ES3 audit failed for ${bundleName}: unparenthesized mix of '||' and '&&' near line ${line} (Adobe ExtendScript evaluates them left-to-right)`,
+        );
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === "&" && next === "&") {
+      const top = stack[stack.length - 1];
+      top.sawAnd = true;
+      if (top.sawOr) {
+        throw new Error(
+          `Strict ES3 audit failed for ${bundleName}: unparenthesized mix of '||' and '&&' near line ${line} (Adobe ExtendScript evaluates them left-to-right)`,
+        );
+      }
+      i += 1;
+    }
+  }
+}
+
 function assertStrictEs3(source) {
   const stripped = stripCommentsAndStrings(source);
+  assertNoUnescapedSlashInRegexCharClass(stripped, "pulse-premiere-host.jsx");
+  assertNoUnparenthesizedMixedLogical(stripped, "pulse-premiere-host.jsx");
   const forbidden = [
     {
       name: "ES6 keyword (const/let/class/import/export/async/await)",

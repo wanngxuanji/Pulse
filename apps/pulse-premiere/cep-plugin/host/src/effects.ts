@@ -498,10 +498,9 @@ function findMatchingDomComponent(clip: PremiereTrackItem, name: string): Premie
     } catch (mErr) {
       void mErr;
     }
-    if (
-      (disp.length > 0 && disp === foldedTarget) ||
-      (match.length > 0 && match === foldedTarget)
-    ) {
+    var dispMatched = disp.length > 0 && disp === foldedTarget;
+    var matchMatched = match.length > 0 && match === foldedTarget;
+    if (dispMatched || matchMatched) {
       return comp;
     }
   }
@@ -533,9 +532,9 @@ function isMatchingQeComponent(
   }
   var foldedName = foldString(rawName);
   var foldedMatch = foldString(rawMatch);
-  var matched =
-    (foldedName.length > 0 && foldedName === foldedTarget) ||
-    (foldedMatch.length > 0 && foldedMatch === foldedTarget);
+  var nameMatched = foldedName.length > 0 && foldedName === foldedTarget;
+  var matchNameMatched = foldedMatch.length > 0 && foldedMatch === foldedTarget;
+  var matched = nameMatched || matchNameMatched;
   if (
     !matched &&
     foldedTarget.slice(0, 9) !== "internal " &&
@@ -890,10 +889,12 @@ export function handleApplyEffectOrTransition(
         continue;
       }
       var trName = String(tr.name || tr.displayName || "");
-      var ticksMatch =
-        typeof params.startTicks !== "string" ||
-        params.startTicks.length === 0 ||
-        (tr.start && readTimeTicks(tr.start) === params.startTicks);
+      var ticksMatch = false;
+      if (typeof params.startTicks !== "string" || params.startTicks.length === 0) {
+        ticksMatch = true;
+      } else if (tr.start && readTimeTicks(tr.start) === params.startTicks) {
+        ticksMatch = true;
+      }
       if (ticksMatch && (foldString(trName) === targetFolded || targetFolded.length === 0)) {
         tr.remove(false, false);
         removed = true;
@@ -1821,7 +1822,9 @@ export function handlePlaceMogrt(params: Record<string, unknown>): Record<string
       }
       for (var ci = track.clips.numItems - 1; ci >= 0; ci -= 1) {
         var cand = track.clips[ci];
-        if (cand === placedClip || (cand && readTimeTicks(cand.start) === placedStartTicks)) {
+        var sameClipRef = cand === placedClip;
+        var sameStartTicks = Boolean(cand && readTimeTicks(cand.start) === placedStartTicks);
+        if (sameClipRef || sameStartTicks) {
           resolvedTrackIndex = tIdx;
           resolvedClipIndex = ci;
           break;
@@ -1895,11 +1898,12 @@ export function handlePlaceMogrt(params: Record<string, unknown>): Record<string
         }
       }
     }
-  } else if (
-    (params.textParams && typeof params.textParams === "object") ||
-    (params.params && typeof params.params === "object")
-  ) {
-    warnings.push("Placed MOGRT clip did not expose getMGTComponent() properties");
+  } else {
+    var hasTextParams = Boolean(params.textParams && typeof params.textParams === "object");
+    var hasOtherParams = Boolean(params.params && typeof params.params === "object");
+    if (hasTextParams || hasOtherParams) {
+      warnings.push("Placed MOGRT clip did not expose getMGTComponent() properties");
+    }
   }
 
   var result: Record<string, unknown> = {

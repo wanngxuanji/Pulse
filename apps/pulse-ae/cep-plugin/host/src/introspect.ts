@@ -725,9 +725,9 @@ function formatTimecode(seconds: number, frameRate: number): string {
 
 export function handleGetLiveContext(params: Record<string, unknown>): Record<string, unknown> {
   var safeParams: Record<string, unknown> = params && typeof params === "object" ? params : {};
-  var hasSelector =
-    typeof safeParams.compId === "number" ||
-    (typeof safeParams.compName === "string" && safeParams.compName.length > 0);
+  var hasCompId = typeof safeParams.compId === "number";
+  var hasCompName = typeof safeParams.compName === "string" && safeParams.compName.length > 0;
+  var hasSelector = hasCompId || hasCompName;
 
   if (!hasSelector && (typeof app === "undefined" || !app || !app.project)) {
     return {

@@ -16,8 +16,10 @@ function trimEs3(value: string): string {
 }
 
 function basenameFromPath(fsPath: string): string {
-  var parts = fsPath.split(/[\\/]/);
-  return parts.length > 0 ? String(parts[parts.length - 1] || "") : fsPath;
+  var idxSlash = fsPath.lastIndexOf("/");
+  var idxBack = fsPath.lastIndexOf("\\");
+  var idx = idxSlash > idxBack ? idxSlash : idxBack;
+  return idx >= 0 ? fsPath.slice(idx + 1) : fsPath;
 }
 
 function parentDirFromPath(fsPath: string): string {
@@ -28,7 +30,17 @@ function parentDirFromPath(fsPath: string): string {
 }
 
 function fallbackSafeCompTemplateName(rawName: string): string {
-  var cleaned = rawName.replace(/[\\/\0]/g, "_").replace(/\.\./g, "_");
+  var cleaned = "";
+  for (var i = 0; i < rawName.length; i += 1) {
+    var ch = rawName.charAt(i);
+    var code = rawName.charCodeAt(i);
+    if (ch === "\\" || ch === "/" || code === 0) {
+      cleaned += "_";
+    } else {
+      cleaned += ch;
+    }
+  }
+  cleaned = cleaned.replace(/\.\./g, "_");
   var trimmed = trimEs3(cleaned);
   return trimmed.length > 0 ? trimmed : "Template";
 }

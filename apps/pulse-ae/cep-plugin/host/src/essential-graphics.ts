@@ -9,6 +9,8 @@ import {
 } from "./introspect";
 import { type UndoGroupOptions } from "./pro-motion";
 
+var NUL_CHAR = String.fromCharCode(0);
+
 function trimEs3(value: string): string {
   return value.replace(/^\s+|\s+$/g, "");
 }
@@ -89,7 +91,7 @@ export function sanitizeTemplateName(raw: string): string {
   if (typeof raw !== "string") {
     throw makeHostError("ERR_INVALID_PARAMS", "templateName must be a string");
   }
-  if (raw.indexOf("\0") !== -1) {
+  if (raw.indexOf(NUL_CHAR) !== -1) {
     throw makeHostError("ERR_INVALID_PARAMS", "templateName must not contain NUL bytes");
   }
   var trimmed = trimEs3(raw);
@@ -113,7 +115,7 @@ function resolvePropertyPathNode(layer: AeLayer, pathRaw: unknown): AePropertyBa
   for (var i = 0; i < pathRaw.length; i += 1) {
     var segment = pathRaw[i];
     if (typeof segment === "string" && segment.length > 0) {
-      if (segment.indexOf("\0") !== -1) {
+      if (segment.indexOf(NUL_CHAR) !== -1) {
         throw makeHostError(
           "ERR_INVALID_PARAMS",
           "propertyPath segment must not contain NUL bytes",
@@ -251,7 +253,7 @@ export function handleEssentialGraphics(
         "controllerIndex out of range (1.." + String(countNow) + ")",
       );
     }
-    if (typeof params.newName !== "string" || params.newName.indexOf("\0") !== -1) {
+    if (typeof params.newName !== "string" || params.newName.indexOf(NUL_CHAR) !== -1) {
       throw makeHostError("ERR_INVALID_PARAMS", "newName must be a valid non-empty string");
     }
     var trimmedNewName = trimEs3(params.newName);
@@ -321,7 +323,7 @@ export function handleEssentialGraphics(
 
         var controllerName = "";
         if (typeof item.controllerName === "string") {
-          if (item.controllerName.indexOf("\0") !== -1) {
+          if (item.controllerName.indexOf(NUL_CHAR) !== -1) {
             throw makeHostError("ERR_INVALID_PARAMS", "controllerName must not contain NUL bytes");
           }
           controllerName = trimEs3(item.controllerName);

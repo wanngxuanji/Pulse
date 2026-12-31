@@ -484,10 +484,10 @@ export function handleModifyLayer(
   var method = "ae.modify_layer";
   var comp = resolveComp(params as CompSelector);
   var action = typeof params.action === "string" ? params.action : "update";
-  var hasLayerSelector =
-    typeof params.layerIndex === "number" ||
-    (typeof params.layerName === "string" && params.layerName.length > 0) ||
-    (comp.selectedLayers && comp.selectedLayers.length > 0);
+  var hasLayerIdx = typeof params.layerIndex === "number";
+  var hasLayerName = typeof params.layerName === "string" && params.layerName.length > 0;
+  var hasSelectedLayers = Boolean(comp.selectedLayers && comp.selectedLayers.length > 0);
+  var hasLayerSelector = hasLayerIdx || hasLayerName || hasSelectedLayers;
   var hasCompUpdates =
     typeof params.compMotionBlur === "boolean" ||
     typeof params.compShutterAngle === "number" ||
@@ -1258,10 +1258,10 @@ export function handleMaskAndMatte(
         result.matteLayerIndex = null;
       } else {
         var matteLayer: AeLayer;
-        if (
-          typeof matteSpec.matteLayerIndex === "number" ||
-          (typeof matteSpec.matteLayerName === "string" && matteSpec.matteLayerName.length > 0)
-        ) {
+        var hasMatteIdx = typeof matteSpec.matteLayerIndex === "number";
+        var hasMatteName =
+          typeof matteSpec.matteLayerName === "string" && matteSpec.matteLayerName.length > 0;
+        if (hasMatteIdx || hasMatteName) {
           matteLayer = resolveLayer(comp, {
             layerIndex:
               typeof matteSpec.matteLayerIndex === "number" ? matteSpec.matteLayerIndex : undefined,
