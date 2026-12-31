@@ -34,6 +34,8 @@ import {
   AeGetLiveContextResultSchema,
   AeHealthCheckResultSchema,
   AeLayerPropertiesResultSchema,
+  AeLayoutParamsSchema,
+  AeLayoutResultSchema,
   AeListEffectsParamsSchema,
   AeListEffectsResultSchema,
   AeMaskAndMatteParamsSchema,
@@ -372,6 +374,11 @@ const METHOD_CONTRACTS: Record<string, MethodContract> = {
     tier: "mutate",
     allowUndefinedParams: true,
   },
+  [AE_METHODS.LAYOUT]: {
+    paramsSchema: AeLayoutParamsSchema,
+    resultSchema: AeLayoutResultSchema,
+    tier: "mutate",
+  },
   [AE_METHODS.CREATE_COMP]: {
     paramsSchema: AeCreateCompParamsSchema,
     resultSchema: AeCreateCompResultSchema,
@@ -461,6 +468,14 @@ export function resolveAeMethodTier(method: string, params?: unknown): Permissio
   if (method === AE_METHODS.ESSENTIAL_GRAPHICS) {
     const rawAction = readOwnField(params, "action");
     if (rawAction === undefined || rawAction === "list") {
+      return "read";
+    }
+    return "mutate";
+  }
+
+  if (method === AE_METHODS.LAYOUT) {
+    const rawAction = readOwnField(params, "action");
+    if (rawAction === "get_bounds") {
       return "read";
     }
     return "mutate";

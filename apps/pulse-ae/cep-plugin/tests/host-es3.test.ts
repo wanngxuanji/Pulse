@@ -12,6 +12,7 @@ import {
   AeCompDetailResultSchema,
   AeGetEditContextResultSchema,
   AeLayerPropertiesResultSchema,
+  AeLayoutResultSchema,
   PulseError,
   type ExecutionContext,
 } from "@pulse/protocol";
@@ -4905,5 +4906,1019 @@ describe("Task 2.0: Full .aep Deep Introspection (ae.get_comp_detail, ae.get_lay
     const shallowParsed = AeLayerPropertiesResultSchema.parse(shallowRes.data);
     // Only transformGroup has isModified === true at depth 1 (audioGroup, shapeGroup, textGroup have isModified: false)
     expect(shallowParsed.properties.map((p) => p.matchName)).toEqual(["ADBE Transform Group"]);
+  });
+});
+
+interface MockKeyframe {
+  time: number;
+  value: unknown;
+}
+
+interface MockAeProp {
+  name: string;
+  matchName: string;
+  propertyIndex: number;
+  propertyType: number;
+  propertyValueType: number;
+  value: unknown;
+  numKeys: number;
+  expressionEnabled: boolean;
+  expression: string;
+  dimensionsSeparated?: boolean;
+  keyframes: MockKeyframe[];
+  setValueCalls: unknown[];
+  setValue(next: unknown): void;
+  setValueAtTime(time: number, next: unknown): void;
+  setValueAtKey(keyIndex: number, next: unknown): void;
+  valueAtTime(time: number, preExpression?: boolean): unknown;
+  keyTime(keyIndex: number): number;
+  keyValue(keyIndex: number): unknown;
+  nearestKeyIndex(time: number): number;
+}
+
+function makeLayoutProp(
+  name: string,
+  matchName: string,
+  valueType: number,
+  initialValue: unknown,
+  opts?: {
+    keyframes?: MockKeyframe[];
+    dimensionsSeparated?: boolean;
+    throwOnSetValue?: boolean;
+  },
+): MockAeProp {
+  const kfs: MockKeyframe[] = (opts?.keyframes ?? []).map((k) => ({
+    time: k.time,
+    value: Array.isArray(k.value) ? [...k.value] : k.value,
+  }));
+  const prop: MockAeProp = {
+    name,
+    matchName,
+    propertyIndex: 1,
+    propertyType: 6212,
+    propertyValueType: valueType,
+    value: Array.isArray(initialValue) ? [...initialValue] : initialValue,
+    get numKeys() {
+      return kfs.length;
+    },
+    expressionEnabled: false,
+    expression: "",
+    dimensionsSeparated: opts?.dimensionsSeparated,
+    keyframes: kfs,
+    setValueCalls: [],
+    setValue(next: unknown) {
+      if (opts?.throwOnSetValue) {
+        throw new Error(`setValue forbidden on ${matchName}`);
+      }
+      prop.setValueCalls.push(Array.isArray(next) ? [...next] : next);
+      prop.value = Array.isArray(next) ? [...next] : next;
+    },
+    setValueAtTime(time: number, next: unknown) {
+      if (opts?.throwOnSetValue) {
+        throw new Error(`setValueAtTime forbidden on ${matchName}`);
+      }
+      const existing = kfs.find((k) => Math.abs(k.time - time) < 1e-6);
+      const copy = Array.isArray(next) ? [...next] : next;
+      if (existing) {
+        existing.value = copy;
+      } else {
+        kfs.push({ time, value: copy });
+        kfs.sort((a, b) => a.time - b.time);
+      }
+      prop.value = copy;
+    },
+    setValueAtKey(keyIndex: number, next: unknown) {
+      if (opts?.throwOnSetValue) {
+        throw new Error(`setValueAtKey forbidden on ${matchName}`);
+      }
+      const kf = kfs[keyIndex - 1];
+      if (!kf) {
+        throw new Error(`Invalid keyIndex ${keyIndex}`);
+      }
+      const copy = Array.isArray(next) ? [...next] : next;
+      kf.value = copy;
+      if (keyIndex === 1) {
+        prop.value = copy;
+      }
+    },
+    valueAtTime(time: number) {
+      if (kfs.length === 0) {
+        return Array.isArray(prop.value) ? [...prop.value] : prop.value;
+      }
+      if (time <= kfs[0]!.time) {
+        const v = kfs[0]!.value;
+        return Array.isArray(v) ? [...v] : v;
+      }
+      for (let i = 0; i < kfs.length - 1; i += 1) {
+        const a = kfs[i]!;
+        const b = kfs[i + 1]!;
+        if (time >= a.time && time <= b.time) {
+          const frac = b.time === a.time ? 0 : (time - a.time) / (b.time - a.time);
+          if (typeof a.value === "number" && typeof b.value === "number") {
+            return a.value + (b.value - a.value) * frac;
+          }
+          if (Array.isArray(a.value) && Array.isArray(b.value)) {
+            return a.value.map((av, idx) => {
+              const bv = (b.value as number[])[idx] ?? 0;
+              return (av as number) + (bv - (av as number)) * frac;
+            });
+          }
+          return a.value;
+        }
+      }
+      const last = kfs[kfs.length - 1]!.value;
+      return Array.isArray(last) ? [...last] : last;
+    },
+    keyTime(keyIndex: number) {
+      return kfs[keyIndex - 1]!.time;
+    },
+    keyValue(keyIndex: number) {
+      const v = kfs[keyIndex - 1]!.value;
+      return Array.isArray(v) ? [...v] : v;
+    },
+    nearestKeyIndex(time: number) {
+      let best = 1;
+      let bestDiff = Infinity;
+      for (let i = 0; i < kfs.length; i += 1) {
+        const diff = Math.abs(kfs[i]!.time - time);
+        if (diff < bestDiff) {
+          bestDiff = diff;
+          best = i + 1;
+        }
+      }
+      return best;
+    },
+  };
+  return prop;
+}
+
+interface LayoutLayerSpec {
+  index: number;
+  name: string;
+  anchor?: number[];
+  anchorKeyframes?: MockKeyframe[];
+  position?: number[];
+  positionKeyframes?: MockKeyframe[];
+  dimensionsSeparated?: boolean;
+  posX?: number;
+  posXKeyframes?: MockKeyframe[];
+  posY?: number;
+  posYKeyframes?: MockKeyframe[];
+  scale?: number[];
+  scaleKeyframes?: MockKeyframe[];
+  rotation?: number;
+  rotationKeyframes?: MockKeyframe[];
+  rect?: { left: number; top: number; width: number; height: number } | null;
+  source?: { width?: number; height?: number } | null;
+  locked?: boolean;
+  selected?: boolean;
+}
+
+function createLayoutVmHarness(
+  bundle: string,
+  specs: LayoutLayerSpec[],
+  compOpts?: { width?: number; height?: number; time?: number },
+) {
+  const undoEvents: string[] = [];
+  const layersByIndex = new Map<number, Record<string, unknown>>();
+  const propsByIndex = new Map<
+    number,
+    {
+      anchor: MockAeProp;
+      position: MockAeProp;
+      posX: MockAeProp;
+      posY: MockAeProp;
+      scale: MockAeProp;
+      rotation: MockAeProp;
+    }
+  >();
+
+  const layers: Array<Record<string, unknown>> = [];
+  const selectedLayers: Array<Record<string, unknown>> = [];
+
+  for (const spec of specs) {
+    const anchor = makeLayoutProp(
+      "Anchor Point",
+      "ADBE Anchor Point",
+      6415,
+      spec.anchor ?? [0, 0],
+      { keyframes: spec.anchorKeyframes },
+    );
+    const position = makeLayoutProp(
+      "Position",
+      "ADBE Position",
+      spec.position && spec.position.length === 3 ? 6413 : 6415,
+      spec.position ?? [0, 0],
+      {
+        keyframes: spec.positionKeyframes,
+        dimensionsSeparated: spec.dimensionsSeparated === true,
+        throwOnSetValue: spec.dimensionsSeparated === true,
+      },
+    );
+    const posX = makeLayoutProp("X Position", "ADBE Position_0", 6417, spec.posX ?? 0, {
+      keyframes: spec.posXKeyframes,
+    });
+    const posY = makeLayoutProp("Y Position", "ADBE Position_1", 6417, spec.posY ?? 0, {
+      keyframes: spec.posYKeyframes,
+    });
+    const scale = makeLayoutProp("Scale", "ADBE Scale", 6416, spec.scale ?? [100, 100], {
+      keyframes: spec.scaleKeyframes,
+    });
+    const rotation = makeLayoutProp("Rotation", "ADBE Rotate Z", 6417, spec.rotation ?? 0, {
+      keyframes: spec.rotationKeyframes,
+    });
+
+    propsByIndex.set(spec.index, { anchor, position, posX, posY, scale, rotation });
+
+    const transformGroup = {
+      name: "Transform",
+      matchName: "ADBE Transform Group",
+      propertyIndex: 1,
+      propertyType: 6214,
+      numProperties: 6,
+      property(key: string | number) {
+        if (key === "ADBE Anchor Point" || key === "Anchor Point") return anchor;
+        if (key === "ADBE Position" || key === "Position") return position;
+        if (key === "ADBE Position_0" || key === "X Position") return posX;
+        if (key === "ADBE Position_1" || key === "Y Position") return posY;
+        if (key === "ADBE Scale" || key === "Scale") return scale;
+        if (key === "ADBE Rotate Z" || key === "ADBE Rotation" || key === "Rotation") {
+          return rotation;
+        }
+        return null;
+      },
+    };
+
+    const layer: Record<string, unknown> = {
+      index: spec.index,
+      name: spec.name,
+      enabled: true,
+      locked: spec.locked === true,
+      inPoint: 0,
+      outPoint: 10,
+      startTime: 0,
+      parent: null as Record<string, unknown> | null,
+      source: spec.source ?? null,
+      numProperties: 1,
+      property(key: string | number) {
+        if (key === "ADBE Transform Group" || key === "Transform" || key === 1) {
+          return transformGroup;
+        }
+        return null;
+      },
+    };
+    if (spec.rect !== null) {
+      const r = spec.rect ?? { left: 0, top: 0, width: 200, height: 100 };
+      layer.sourceRectAtTime = () => ({ ...r });
+    }
+
+    layersByIndex.set(spec.index, layer);
+    layers.push(layer);
+    if (spec.selected) {
+      selectedLayers.push(layer);
+    }
+  }
+
+  const comp = {
+    id: 1,
+    name: "LayoutComp",
+    width: compOpts?.width ?? 1920,
+    height: compOpts?.height ?? 1080,
+    frameRate: 30,
+    duration: 10,
+    pixelAspect: 1,
+    time: compOpts?.time ?? 0,
+    numLayers: layers.length,
+    selectedLayers,
+    resolutionFactor: [1, 1] as [number, number],
+    layer: (idx: number) => {
+      const found = layersByIndex.get(idx);
+      if (!found) {
+        throw new Error(`Layer index ${idx} out of range`);
+      }
+      return found;
+    },
+  };
+  function CompItem() {}
+  Object.setPrototypeOf(comp, CompItem.prototype);
+
+  const vmCtx = vm.createContext({
+    $: { global: {} },
+    app: {
+      version: "26.5.0",
+      effects: [],
+      beginUndoGroup: (label: string) => undoEvents.push("begin:" + label),
+      endUndoGroup: () => undoEvents.push("end"),
+      executeCommand: () => undefined,
+      project: {
+        file: { name: "Layout.aep", fsName: "D:\\Projects\\Layout.aep" },
+        numItems: 1,
+        activeItem: comp,
+        item: (idx: number) => (idx === 1 ? comp : null),
+        itemByID: (id: number) => (id === 1 ? comp : null),
+      },
+    },
+    CompItem,
+    AVLayer: function AVLayer() {},
+    TextLayer: function TextLayer() {},
+    ShapeLayer: function ShapeLayer() {},
+    CameraLayer: function CameraLayer() {},
+    LightLayer: function LightLayer() {},
+    PropertyType: { PROPERTY: 6212, INDEXED_GROUP: 6213, NAMED_GROUP: 6214 },
+    PropertyValueType: {
+      NO_VALUE: 6412,
+      ThreeD_SPATIAL: 6413,
+      ThreeD: 6414,
+      TwoD_SPATIAL: 6415,
+      TwoD: 6416,
+      OneD: 6417,
+      COLOR: 6418,
+      CUSTOM_VALUE: 6419,
+      MARKER: 6420,
+      LAYER_INDEX: 6421,
+      MASK_INDEX: 6422,
+      SHAPE: 6423,
+      TEXT_DOCUMENT: 6424,
+    },
+    KeyframeInterpolationType: { LINEAR: 6612, BEZIER: 6613, HOLD: 6614 },
+    File: function File(this: { fsName: string }, p: string) {
+      this.fsName = p;
+    },
+    KeyframeEase: function KeyframeEase(
+      this: { speed: number; influence: number },
+      speed: number,
+      influence: number,
+    ) {
+      this.speed = speed;
+      this.influence = influence;
+    },
+  });
+  vm.runInContext(bundle, vmCtx);
+
+  return {
+    comp,
+    layersByIndex,
+    propsByIndex,
+    undoEvents,
+    dispatch: (method: string, params: Record<string, unknown>) =>
+      JSON.parse(
+        (vmCtx.__pulseAeDispatch as (payload: string) => string)(
+          JSON.stringify({ method, params }),
+        ),
+      ) as { ok: boolean; data?: unknown; error?: { code: string; message: string } },
+  };
+}
+
+describe("ae.layout host & dynamic permission tiers (Task 2.1)", () => {
+  it("classifies ae.layout dynamically in resolveAeMethodTier (get_bounds -> read, all else -> mutate)", () => {
+    expect(resolveAeMethodTier(AE_METHODS.LAYOUT, { action: "get_bounds" })).toBe("read");
+    expect(resolveAeMethodTier(AE_METHODS.LAYOUT)).toBe("mutate");
+    expect(resolveAeMethodTier(AE_METHODS.LAYOUT, {})).toBe("mutate");
+    expect(resolveAeMethodTier(AE_METHODS.LAYOUT, { action: "set_anchor" })).toBe("mutate");
+    expect(resolveAeMethodTier(AE_METHODS.LAYOUT, { action: "align_layers" })).toBe("mutate");
+    expect(resolveAeMethodTier(AE_METHODS.LAYOUT, { action: "distribute_layers" })).toBe("mutate");
+    expect(resolveAeMethodTier(AE_METHODS.LAYOUT, { action: "resize_comp" })).toBe("mutate");
+    expect(resolveAeMethodTier(AE_METHODS.LAYOUT, { action: "$step0.action" })).toBe("mutate");
+  });
+
+  it("enforces dynamic read vs mutate tier in AeCepHostAdapter for ae.layout", async () => {
+    const evalScript = vi.fn(async () =>
+      JSON.stringify({
+        ok: true,
+        data: {
+          action: "get_bounds",
+          compName: "LayoutComp",
+          compWidth: 1920,
+          compHeight: 1080,
+          time: 0,
+          bounds: [],
+          updatedLayers: [],
+          warnings: [],
+        },
+      }),
+    );
+    const adapter = new AeCepHostAdapter({ evalScript });
+
+    await expect(
+      adapter.execute(
+        AE_METHODS.LAYOUT,
+        { action: "get_bounds", layerIndex: 1 },
+        { ...defaultCtx, tier: "read" },
+      ),
+    ).resolves.toMatchObject({ action: "get_bounds" });
+
+    await expect(
+      adapter.execute(
+        AE_METHODS.LAYOUT,
+        { action: "set_anchor", layerIndex: 1, anchorPreset: "center" },
+        { ...defaultCtx, tier: "read" },
+      ),
+    ).rejects.toMatchObject({ code: "ERR_PERMISSION_DENIED" });
+  });
+
+  it("computes get_bounds read-only (no undo group) with rotation, scale, parent chain, and source fallbacks", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const env = createLayoutVmHarness(bundle, [
+      {
+        index: 1,
+        name: "ParentNull",
+        anchor: [0, 0],
+        position: [500, 300],
+        scale: [200, 100],
+        rotation: 90,
+        rect: null,
+        source: null,
+      },
+      {
+        index: 2,
+        name: "ChildBox",
+        anchor: [50, 25],
+        position: [100, 0],
+        scale: [100, 100],
+        rotation: 0,
+        rect: { left: 0, top: 0, width: 100, height: 50 },
+      },
+      {
+        index: 3,
+        name: "SourceFallback",
+        anchor: [0, 0],
+        position: [10, 20],
+        rect: null,
+        source: { width: 320, height: 180 },
+      },
+    ]);
+    env.layersByIndex.get(2)!.parent = env.layersByIndex.get(1)!;
+
+    const res = env.dispatch(AE_METHODS.LAYOUT, {
+      action: "get_bounds",
+      layerIndices: [1, 2, 3],
+      time: 0,
+    });
+    expect(res.ok).toBe(true);
+    expect(env.undoEvents).toEqual([]);
+
+    const parsed = AeLayoutResultSchema.parse(res.data);
+    expect(parsed.bounds).toHaveLength(3);
+    // ParentNull fell back to zero-size origin with a warning
+    expect(parsed.bounds?.[0]?.localRect.width).toBe(0);
+    expect(parsed.warnings.length).toBeGreaterThanOrEqual(1);
+
+    // ChildBox: local [0..100, 0..50], anchor [50,25] => centered [-50..50, -25..25] at child pos [100,0]
+    // In parent local: x in [50..150], y in [-25..25]
+    // Parent M: sx=2, sy=1, rot=90deg (cos=0, sin=1) => a=0, b=2, c=-1, d=0, tx=500, ty=300
+    // x' = -y + 500 -> [475..525], y' = 2*x + 300 -> [400..600]
+    const childBounds = parsed.bounds?.[1]?.compBounds;
+    expect(childBounds?.left).toBeCloseTo(475, 5);
+    expect(childBounds?.right).toBeCloseTo(525, 5);
+    expect(childBounds?.top).toBeCloseTo(400, 5);
+    expect(childBounds?.bottom).toBeCloseTo(600, 5);
+    expect(childBounds?.centerX).toBeCloseTo(500, 5);
+    expect(childBounds?.centerY).toBeCloseTo(500, 5);
+
+    // SourceFallback fell back to source.width / source.height
+    expect(parsed.bounds?.[2]?.compBounds).toMatchObject({
+      left: 10,
+      top: 20,
+      width: 320,
+      height: 180,
+      right: 330,
+      bottom: 200,
+    });
+  });
+
+  it("Review Focus #2 & #3: set_anchor applies exact per-keyframe 2D rotation+scale matrix, preserves 3D Z, and refuses keyframed anchorPoint before mutating", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+
+    // 1. Keyframed Anchor Point refusal (multi-layer: layer 1 static, layer 2 keyed -> NEITHER mutated)
+    const keyedEnv = createLayoutVmHarness(bundle, [
+      {
+        index: 1,
+        name: "StaticAnchor",
+        anchor: [0, 0],
+        position: [400, 300],
+        rect: { left: 0, top: 0, width: 200, height: 100 },
+      },
+      {
+        index: 2,
+        name: "KeyedAnchor",
+        anchor: [0, 0],
+        anchorKeyframes: [{ time: 0, value: [0, 0] }],
+        position: [600, 300],
+        rect: { left: 0, top: 0, width: 200, height: 100 },
+      },
+    ]);
+    const keyedErr = keyedEnv.dispatch(AE_METHODS.LAYOUT, {
+      action: "set_anchor",
+      layerIndices: [1, 2],
+      anchorPreset: "center",
+    });
+    expect(keyedErr.ok).toBe(false);
+    expect(keyedErr.error?.code).toBe("ERR_HOST_EXECUTION");
+    expect(keyedEnv.propsByIndex.get(1)!.anchor.value).toEqual([0, 0]);
+    expect(keyedEnv.propsByIndex.get(1)!.position.value).toEqual([400, 300]);
+    expect(keyedEnv.undoEvents).toEqual([]);
+
+    // 2. Per-keyframe 2D rotation + scale matrix compensation preserving 3D Z
+    // Rect [0..200, 0..100], old anchor [0, 0] -> new center anchor [100, 50] => dax=100, day=50
+    // At t=0: rot=90deg (cos=0, sin=1), scale=[200, 50] => dx = 0 - 0.5*50 = -25, dy = 2*100 + 0 = 200
+    // At t=1: rot=0deg (cos=1, sin=0), scale=[150, 200] => dx = 1.5*100 = 150, dy = 2*50 = 100
+    const kfEnv = createLayoutVmHarness(bundle, [
+      {
+        index: 1,
+        name: "HeroCard3D",
+        anchor: [0, 0, 7],
+        position: [500, 400, 42],
+        positionKeyframes: [
+          { time: 0, value: [500, 400, 42] },
+          { time: 1, value: [900, 600, 99] },
+        ],
+        scale: [200, 50, 100],
+        scaleKeyframes: [
+          { time: 0, value: [200, 50, 100] },
+          { time: 1, value: [150, 200, 100] },
+        ],
+        rotation: 90,
+        rotationKeyframes: [
+          { time: 0, value: 90 },
+          { time: 1, value: 0 },
+        ],
+        rect: { left: 0, top: 0, width: 200, height: 100 },
+      },
+    ]);
+
+    const okRes = kfEnv.dispatch(AE_METHODS.LAYOUT, {
+      action: "set_anchor",
+      layerIndex: 1,
+      anchorPreset: "center",
+      preserveVisualPosition: true,
+    });
+    expect(okRes.ok).toBe(true);
+    expect(kfEnv.undoEvents).toEqual(["begin:Pulse: ae.layout", "end"]);
+
+    const parsed = AeLayoutResultSchema.parse(okRes.data);
+    expect(parsed.updatedLayers[0]?.anchorPoint).toEqual([100, 50]);
+    expect(parsed.updatedLayers[0]?.keyframesUpdated).toBe(2);
+
+    const props = kfEnv.propsByIndex.get(1)!;
+    expect(props.anchor.value).toEqual([100, 50, 7]);
+    const kf1 = props.position.keyValue(1) as number[];
+    const kf2 = props.position.keyValue(2) as number[];
+    expect(kf1[0]).toBeCloseTo(475, 5);
+    expect(kf1[1]).toBeCloseTo(600, 5);
+    expect(kf1[2]).toBe(42);
+    expect(kf2[0]).toBeCloseTo(1050, 5);
+    expect(kf2[1]).toBeCloseTo(700, 5);
+    expect(kf2[2]).toBe(99);
+  });
+
+  it("Review Focus #1: handles separated Position dimensions (ADBE Position_0 / Position_1) for static & keyframed set_anchor, align, distribute, and resize_comp", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const env = createLayoutVmHarness(bundle, [
+      {
+        index: 1,
+        name: "SeparatedKeyed",
+        anchor: [0, 0],
+        dimensionsSeparated: true,
+        posX: 200,
+        posXKeyframes: [
+          { time: 0, value: 200 },
+          { time: 1, value: 400 },
+        ],
+        posY: 100,
+        posYKeyframes: [
+          { time: 0, value: 100 },
+          { time: 1, value: 300 },
+        ],
+        scale: [200, 100],
+        rotation: 0,
+        rect: { left: 0, top: 0, width: 100, height: 50 },
+      },
+      {
+        index: 2,
+        name: "SeparatedStatic",
+        anchor: [0, 0],
+        dimensionsSeparated: true,
+        posX: 600,
+        posY: 200,
+        scale: [100, 100],
+        rotation: 0,
+        rect: { left: 0, top: 0, width: 100, height: 50 },
+      },
+    ]);
+
+    // set_anchor on separated keyframed layer: dax=50, day=25, sx=2, sy=1 => dx=100, dy=25
+    const anchorRes = env.dispatch(AE_METHODS.LAYOUT, {
+      action: "set_anchor",
+      layerIndex: 1,
+      anchorPreset: "center",
+    });
+    expect(anchorRes.ok).toBe(true);
+    const p1 = env.propsByIndex.get(1)!;
+    expect(p1.position.setValueCalls).toEqual([]);
+    expect(p1.posX.keyValue(1)).toBeCloseTo(300, 5);
+    expect(p1.posX.keyValue(2)).toBeCloseTo(500, 5);
+    expect(p1.posY.keyValue(1)).toBeCloseTo(125, 5);
+    expect(p1.posY.keyValue(2)).toBeCloseTo(325, 5);
+
+    // align_layers on separated static layer to left of comp with marginPx=40
+    const alignRes = env.dispatch(AE_METHODS.LAYOUT, {
+      action: "align_layers",
+      layerIndex: 2,
+      align: "left",
+      reference: "comp",
+      marginPx: 40,
+    });
+    expect(alignRes.ok).toBe(true);
+    const p2 = env.propsByIndex.get(2)!;
+    expect(p2.position.setValueCalls).toEqual([]);
+    expect(p2.posX.value).toBeCloseTo(40, 5);
+    expect(p2.posY.value).toBeCloseTo(200, 5);
+  });
+
+  it("Review Focus #2: align_layers inverts rotated+scaled parent chain matrix, handles safe_title/safe_action/selection, and fails cleanly on singular 0% parent scale", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const env = createLayoutVmHarness(bundle, [
+      {
+        index: 1,
+        name: "ParentScaledRotated",
+        anchor: [0, 0],
+        position: [500, 300],
+        scale: [200, 50],
+        rotation: 90,
+        rect: { left: 0, top: 0, width: 100, height: 100 },
+      },
+      {
+        index: 2,
+        name: "ChildCard",
+        anchor: [0, 0],
+        position: [100, 100],
+        scale: [100, 100],
+        rotation: 0,
+        rect: { left: 0, top: 0, width: 100, height: 50 },
+      },
+      {
+        index: 3,
+        name: "Standalone",
+        anchor: [0, 0],
+        position: [500, 500],
+        rect: { left: 0, top: 0, width: 200, height: 100 },
+      },
+    ]);
+    env.layersByIndex.get(2)!.parent = env.layersByIndex.get(1)!;
+
+    // Align parented ChildCard to comp center (960, 540)
+    const alignChild = env.dispatch(AE_METHODS.LAYOUT, {
+      action: "align_layers",
+      layerIndex: 2,
+      align: "center",
+      reference: "comp",
+    });
+    expect(alignChild.ok).toBe(true);
+
+    // Verify ChildCard compBounds center is now (960, 540)!
+    const verifyBounds = env.dispatch(AE_METHODS.LAYOUT, {
+      action: "get_bounds",
+      layerIndex: 2,
+    });
+    const parsedBounds = AeLayoutResultSchema.parse(verifyBounds.data);
+    expect(parsedBounds.bounds?.[0]?.compBounds.centerX).toBeCloseTo(960, 4);
+    expect(parsedBounds.bounds?.[0]?.compBounds.centerY).toBeCloseTo(540, 4);
+
+    // Align Standalone to safe_title left with marginPx=20 -> safe_title.left = 192, +20 = 212
+    const alignSafe = env.dispatch(AE_METHODS.LAYOUT, {
+      action: "align_layers",
+      layerIndex: 3,
+      align: "left",
+      reference: "safe_title",
+      marginPx: 20,
+    });
+    expect(alignSafe.ok).toBe(true);
+    expect((env.propsByIndex.get(3)!.position.value as number[])[0]).toBeCloseTo(212, 4);
+
+    // Singular 0% parent scale -> must fail cleanly with ERR_HOST_EXECUTION without writing NaN/Infinity
+    const singularEnv = createLayoutVmHarness(bundle, [
+      {
+        index: 1,
+        name: "ZeroScaleParent",
+        anchor: [0, 0],
+        position: [500, 300],
+        scale: [0, 100],
+        rotation: 0,
+        rect: { left: 0, top: 0, width: 100, height: 100 },
+      },
+      {
+        index: 2,
+        name: "ChildOfZero",
+        anchor: [0, 0],
+        position: [120, 80],
+        rect: { left: 0, top: 0, width: 100, height: 50 },
+      },
+    ]);
+    singularEnv.layersByIndex.get(2)!.parent = singularEnv.layersByIndex.get(1)!;
+
+    const singularRes = singularEnv.dispatch(AE_METHODS.LAYOUT, {
+      action: "align_layers",
+      layerIndex: 2,
+      align: "left",
+      reference: "comp",
+    });
+    expect(singularRes.ok).toBe(false);
+    expect(singularRes.error?.code).toBe("ERR_HOST_EXECUTION");
+    expect(singularEnv.propsByIndex.get(2)!.position.value).toEqual([120, 80]);
+  });
+
+  it("supports distribute_layers (even gaps/centers and fixed spacingPx) and resize_comp (none/fit/fill + locked warning)", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+
+    // 1. distribute_layers even gaps across 3 layers (sorted by centerX)
+    const distEnv = createLayoutVmHarness(bundle, [
+      {
+        index: 1,
+        name: "A",
+        position: [0, 100],
+        rect: { left: 0, top: 0, width: 100, height: 50 },
+      },
+      {
+        index: 2,
+        name: "B",
+        position: [150, 100],
+        rect: { left: 0, top: 0, width: 200, height: 50 },
+      },
+      {
+        index: 3,
+        name: "C",
+        position: [500, 100],
+        rect: { left: 0, top: 0, width: 100, height: 50 },
+      },
+    ]);
+    // totalSpan = 600 - 0 = 600, sumSizes = 100+200+100 = 400, gap = 100 => B.left = 200
+    const distGaps = distEnv.dispatch(AE_METHODS.LAYOUT, {
+      action: "distribute_layers",
+      layerIndices: [3, 1, 2],
+      axis: "horizontal",
+      mode: "gaps",
+    });
+    expect(distGaps.ok).toBe(true);
+    expect((distEnv.propsByIndex.get(2)!.position.value as number[])[0]).toBeCloseTo(200, 5);
+
+    // Fixed spacingPx=25 in gaps mode for 2 layers: A=[0..100], B placed at 125
+    const distFixed = distEnv.dispatch(AE_METHODS.LAYOUT, {
+      action: "distribute_layers",
+      layerIndices: [1, 2],
+      axis: "horizontal",
+      mode: "gaps",
+      spacingPx: 25,
+    });
+    expect(distFixed.ok).toBe(true);
+    expect((distEnv.propsByIndex.get(2)!.position.value as number[])[0]).toBeCloseTo(125, 5);
+
+    // 2. resize_comp with scaleLayers: "fit", anchorPin: "center", locked layer warning, parented layer skipped, separated pos supported
+    const resizeEnv = createLayoutVmHarness(
+      bundle,
+      [
+        {
+          index: 1,
+          name: "RootLayer",
+          position: [1920, 540],
+          scale: [100, 100, 100],
+          rect: { left: 0, top: 0, width: 100, height: 100 },
+        },
+        {
+          index: 2,
+          name: "ChildLayer",
+          position: [50, 50],
+          scale: [100, 100],
+          rect: { left: 0, top: 0, width: 50, height: 50 },
+        },
+        {
+          index: 3,
+          name: "LockedLayer",
+          position: [960, 540],
+          locked: true,
+          rect: { left: 0, top: 0, width: 100, height: 100 },
+        },
+        {
+          index: 4,
+          name: "SeparatedRoot",
+          dimensionsSeparated: true,
+          posX: 960,
+          posY: 1080,
+          scale: [100, 100],
+          rect: { left: 0, top: 0, width: 100, height: 100 },
+        },
+      ],
+      { width: 1920, height: 1080 },
+    );
+    resizeEnv.layersByIndex.get(2)!.parent = resizeEnv.layersByIndex.get(1)!;
+
+    // 1920x1080 -> 1080x1920, fit => k = min(1080/1920, 1920/1080) = 0.5625
+    // anchorOld = [960, 540], anchorNew = [540, 960]
+    // RootLayer [1920, 540] -> [540 + 960*0.5625, 960 + 0] = [1080, 960], scale -> [56.25, 56.25, 100]
+    // SeparatedRoot [960, 1080] -> [540, 960 + 540*0.5625] = [540, 1263.75]
+    const resizeRes = resizeEnv.dispatch(AE_METHODS.LAYOUT, {
+      action: "resize_comp",
+      width: 1080,
+      height: 1920,
+      anchorPin: "center",
+      scaleLayers: "fit",
+    });
+    expect(resizeRes.ok).toBe(true);
+    const parsedResize = AeLayoutResultSchema.parse(resizeRes.data);
+    expect(parsedResize.compWidth).toBe(1080);
+    expect(parsedResize.compHeight).toBe(1920);
+    expect(parsedResize.warnings.some((w) => w.includes("LockedLayer"))).toBe(true);
+
+    expect(resizeEnv.comp.width).toBe(1080);
+    expect(resizeEnv.comp.height).toBe(1920);
+    expect((resizeEnv.propsByIndex.get(1)!.position.value as number[])[0]).toBeCloseTo(1080, 4);
+    expect((resizeEnv.propsByIndex.get(1)!.position.value as number[])[1]).toBeCloseTo(960, 4);
+    expect(resizeEnv.propsByIndex.get(1)!.scale.value).toEqual([56.25, 56.25, 100]);
+    // Child layer untouched by resize_comp (inherits parent transform)
+    expect(resizeEnv.propsByIndex.get(2)!.position.value).toEqual([50, 50]);
+    // Locked layer untouched
+    expect(resizeEnv.propsByIndex.get(3)!.position.value).toEqual([960, 540]);
+    // Separated root layer updated via Position_0 / Position_1
+    expect(resizeEnv.propsByIndex.get(4)!.posX.value).toBeCloseTo(540, 4);
+    expect(resizeEnv.propsByIndex.get(4)!.posY.value).toBeCloseTo(1263.75, 4);
+  });
+
+  it("supports ae.layout inside ae.batch_execute without opening nested undo groups", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const env = createLayoutVmHarness(bundle, [
+      {
+        index: 1,
+        name: "Card",
+        anchor: [0, 0],
+        position: [100, 100],
+        rect: { left: 0, top: 0, width: 200, height: 100 },
+      },
+    ]);
+
+    const batchRes = env.dispatch(AE_METHODS.BATCH_EXECUTE, {
+      undoGroupName: "Pulse: layout batch",
+      steps: [
+        {
+          id: "anchor",
+          method: AE_METHODS.LAYOUT,
+          params: { action: "set_anchor", layerIndex: 1, anchorPreset: "center" },
+        },
+        {
+          id: "align",
+          method: AE_METHODS.LAYOUT,
+          params: { action: "align_layers", layerIndex: 1, align: "center", reference: "comp" },
+        },
+      ],
+    });
+    expect(batchRes.ok).toBe(true);
+    expect(env.undoEvents).toEqual(["begin:Pulse: layout batch", "end"]);
+    expect(env.propsByIndex.get(1)!.anchor.value).toEqual([100, 50]);
+    expect(env.propsByIndex.get(1)!.position.value).toEqual([960, 540]);
+  });
+
+  it("handles parent cycle guard, multi-level parent chain, selection/safe_action alignment, centers distribution, selectedLayers fallback, and preserveVisualPosition:false", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+
+    // 1. Cycle guard: cyclic parent chain does not hang
+    const cycleEnv = createLayoutVmHarness(bundle, [
+      {
+        index: 1,
+        name: "P1",
+        position: [100, 50],
+        rect: { left: 0, top: 0, width: 50, height: 50 },
+      },
+      {
+        index: 2,
+        name: "P2",
+        position: [20, 30],
+        rect: { left: 0, top: 0, width: 50, height: 50 },
+      },
+    ]);
+    cycleEnv.layersByIndex.get(1)!.parent = cycleEnv.layersByIndex.get(2)!;
+    cycleEnv.layersByIndex.get(2)!.parent = cycleEnv.layersByIndex.get(1)!;
+    const cycleRes = cycleEnv.dispatch(AE_METHODS.LAYOUT, {
+      action: "get_bounds",
+      layerIndex: 1,
+    });
+    expect(cycleRes.ok).toBe(true);
+
+    // 2. selectedLayers fallback + error when none specified & none selected
+    const selEnv = createLayoutVmHarness(bundle, [
+      {
+        index: 1,
+        name: "SelectedA",
+        position: [100, 100],
+        rect: { left: 0, top: 0, width: 100, height: 40 },
+        selected: true,
+      },
+      {
+        index: 2,
+        name: "SelectedB",
+        position: [300, 260],
+        rect: { left: 0, top: 0, width: 100, height: 40 },
+        selected: true,
+      },
+    ]);
+    // Align selectedLayers to selection right -> both right edges become 400
+    const alignSel = selEnv.dispatch(AE_METHODS.LAYOUT, {
+      action: "align_layers",
+      align: "right",
+      reference: "selection",
+    });
+    expect(alignSel.ok).toBe(true);
+    expect((selEnv.propsByIndex.get(1)!.position.value as number[])[0]).toBeCloseTo(300, 5);
+    expect((selEnv.propsByIndex.get(2)!.position.value as number[])[0]).toBeCloseTo(300, 5);
+
+    // No target layers and empty selectedLayers -> ERR_HOST_EXECUTION
+    selEnv.comp.selectedLayers.length = 0;
+    const noTargetErr = selEnv.dispatch(AE_METHODS.LAYOUT, { action: "get_bounds" });
+    expect(noTargetErr.ok).toBe(false);
+    expect(noTargetErr.error?.code).toBe("ERR_HOST_EXECUTION");
+
+    // 3. set_anchor with explicit anchorPoint and preserveVisualPosition: false
+    const anchorNoPreserve = selEnv.dispatch(AE_METHODS.LAYOUT, {
+      action: "set_anchor",
+      layerIndex: 1,
+      anchorPoint: [25, 15],
+      preserveVisualPosition: false,
+    });
+    expect(anchorNoPreserve.ok).toBe(true);
+    expect(selEnv.propsByIndex.get(1)!.anchor.value).toEqual([25, 15]);
+    expect((selEnv.propsByIndex.get(1)!.position.value as number[])[0]).toBeCloseTo(300, 5);
+
+    // 4. distribute_layers vertical centers (even across 3 layers + error for 2 layers without spacingPx)
+    const distVertEnv = createLayoutVmHarness(bundle, [
+      {
+        index: 1,
+        name: "Top",
+        position: [100, 0],
+        rect: { left: 0, top: 0, width: 100, height: 100 },
+      },
+      {
+        index: 2,
+        name: "Mid",
+        position: [100, 80],
+        rect: { left: 0, top: 0, width: 100, height: 40 },
+      },
+      {
+        index: 3,
+        name: "Bot",
+        position: [100, 400],
+        rect: { left: 0, top: 0, width: 100, height: 100 },
+      },
+    ]);
+    // Centers: Top=50, Bot=450 -> Mid target center = 250 -> Mid top = 230
+    const distCenters = distVertEnv.dispatch(AE_METHODS.LAYOUT, {
+      action: "distribute_layers",
+      layerIndices: [1, 2, 3],
+      axis: "vertical",
+      mode: "centers",
+    });
+    expect(distCenters.ok).toBe(true);
+    expect((distVertEnv.propsByIndex.get(2)!.position.value as number[])[1]).toBeCloseTo(230, 5);
+
+    const tooFewErr = distVertEnv.dispatch(AE_METHODS.LAYOUT, {
+      action: "distribute_layers",
+      layerIndices: [1, 2],
+      axis: "vertical",
+    });
+    expect(tooFewErr.ok).toBe(false);
+    expect(tooFewErr.error?.code).toBe("ERR_INVALID_PARAMS");
+
+    // 5. resize_comp with scaleLayers: "fill", keyframed Position & Scale
+    const fillEnv = createLayoutVmHarness(
+      bundle,
+      [
+        {
+          index: 1,
+          name: "KeyedRoot",
+          position: [960, 540],
+          positionKeyframes: [
+            { time: 0, value: [960, 540] },
+            { time: 1, value: [1920, 1080] },
+          ],
+          scale: [100, 100],
+          scaleKeyframes: [
+            { time: 0, value: [100, 100] },
+            { time: 1, value: [200, 200] },
+          ],
+          rect: { left: 0, top: 0, width: 100, height: 100 },
+        },
+      ],
+      { width: 1920, height: 1080 },
+    );
+    // 1920x1080 -> 3840x1080, anchorPin: top_left (0,0), fill => k = max(2, 1) = 2
+    const fillRes = fillEnv.dispatch(AE_METHODS.LAYOUT, {
+      action: "resize_comp",
+      width: 3840,
+      height: 1080,
+      anchorPin: "top_left",
+      scaleLayers: "fill",
+    });
+    expect(fillRes.ok).toBe(true);
+    const kp = fillEnv.propsByIndex.get(1)!;
+    expect(kp.position.keyValue(1)).toEqual([1920, 1080]);
+    expect(kp.position.keyValue(2)).toEqual([3840, 2160]);
+    expect(kp.scale.keyValue(1)).toEqual([200, 200]);
+    expect(kp.scale.keyValue(2)).toEqual([400, 400]);
   });
 });

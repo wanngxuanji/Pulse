@@ -23,6 +23,18 @@ import {
   AeKeyframeInterpNameSchema,
   AeLayerPropertiesResultSchema,
   AeLayerSummarySchema,
+  AeLayoutActionSchema,
+  AeLayoutAlignTargetSchema,
+  AeLayoutAnchorPresetSchema,
+  AeLayoutDistributeAxisSchema,
+  AeLayoutDistributeModeSchema,
+  AeLayoutLayerBoundsSchema,
+  AeLayoutParamsSchema,
+  AeLayoutRectSchema,
+  AeLayoutReferenceSchema,
+  AeLayoutResultSchema,
+  AeLayoutScaleLayersModeSchema,
+  AeLayoutUpdatedLayerSchema,
   AeListEffectsParamsSchema,
   AeListEffectsResultSchema,
   AeModifyLayerParamsSchema,
@@ -44,6 +56,9 @@ import {
   type AeEssentialGraphicsPropertyInput,
   type AeEssentialGraphicsResult,
   type AeKeyframeInterpName,
+  type AeLayoutAction,
+  type AeLayoutParams,
+  type AeLayoutResult,
   type AePropertyKeyframe,
   type AePropertyNode,
   type AeShapeValue,
@@ -456,7 +471,8 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
   describe("v1.3 AE contract extensions (EGP, MOGRT overlay, audioEnabled, vector materials, text units)", () => {
     it("exposes ESSENTIAL_GRAPHICS in AE_METHODS", () => {
       expect(AE_METHODS.ESSENTIAL_GRAPHICS).toBe("ae.essential_graphics");
-      expect(Object.keys(AE_METHODS)).toHaveLength(22);
+      expect(AE_METHODS.LAYOUT).toBe("ae.layout");
+      expect(Object.keys(AE_METHODS)).toHaveLength(23);
     });
 
     it("validates AeEssentialGraphicsPropertyInputSchema rules, defaults, NUL rejection, and .strict()", () => {
@@ -1026,6 +1042,212 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
         AeGetLayerPropertiesParamsSchema.parse({ maxKeyframesPerProperty: 201 }),
       ).toThrow();
       expect(() => AeGetLayerPropertiesParamsSchema.parse({ maxDepth: 13 })).toThrow();
+    });
+  });
+
+  describe("v1.4 AE auto-layout schemas (ae.layout)", () => {
+    it("validates enum schemas for ae.layout", () => {
+      const actions: AeLayoutAction[] = [
+        "get_bounds",
+        "set_anchor",
+        "align_layers",
+        "distribute_layers",
+        "resize_comp",
+      ];
+      for (const action of actions) {
+        expect(AeLayoutActionSchema.parse(action)).toBe(action);
+      }
+      expect(() => AeLayoutActionSchema.parse("crop")).toThrow();
+
+      expect(AeLayoutAnchorPresetSchema.parse("top_left")).toBe("top_left");
+      expect(AeLayoutAnchorPresetSchema.parse("middle_right")).toBe("middle_right");
+      expect(AeLayoutAnchorPresetSchema.parse("bottom_center")).toBe("bottom_center");
+      expect(() => AeLayoutAnchorPresetSchema.parse("center_left")).toThrow();
+
+      expect(AeLayoutAlignTargetSchema.parse("center_x")).toBe("center_x");
+      expect(AeLayoutAlignTargetSchema.parse("center")).toBe("center");
+      expect(() => AeLayoutAlignTargetSchema.parse("middle")).toThrow();
+
+      expect(AeLayoutReferenceSchema.parse("safe_title")).toBe("safe_title");
+      expect(AeLayoutReferenceSchema.parse("safe_action")).toBe("safe_action");
+      expect(() => AeLayoutReferenceSchema.parse("parent")).toThrow();
+
+      expect(AeLayoutDistributeAxisSchema.parse("horizontal")).toBe("horizontal");
+      expect(AeLayoutDistributeAxisSchema.parse("vertical")).toBe("vertical");
+      expect(AeLayoutDistributeModeSchema.parse("gaps")).toBe("gaps");
+      expect(AeLayoutDistributeModeSchema.parse("centers")).toBe("centers");
+      expect(AeLayoutScaleLayersModeSchema.parse("none")).toBe("none");
+      expect(AeLayoutScaleLayersModeSchema.parse("fit")).toBe("fit");
+      expect(AeLayoutScaleLayersModeSchema.parse("fill")).toBe("fill");
+    });
+
+    it("validates AeLayoutParamsSchema defaults, strictness, NUL guards, and action-specific rules", () => {
+      const getBounds: AeLayoutParams = AeLayoutParamsSchema.parse({
+        action: "get_bounds",
+        layerIndex: 1,
+      });
+      expect(getBounds).toEqual({
+        action: "get_bounds",
+        layerIndex: 1,
+        includeExtents: true,
+        preserveVisualPosition: true,
+        reference: "comp",
+        marginPx: 0,
+        mode: "gaps",
+        anchorPin: "center",
+        scaleLayers: "none",
+      });
+
+      const setAnchor = AeLayoutParamsSchema.parse({
+        action: "set_anchor",
+        layerName: "Headline",
+        anchorPreset: "center",
+        anchorPoint: [100, 50],
+        preserveVisualPosition: false,
+      });
+      expect(setAnchor.anchorPoint).toEqual([100, 50]);
+      expect(setAnchor.preserveVisualPosition).toBe(false);
+
+      const alignOk = AeLayoutParamsSchema.parse({
+        action: "align_layers",
+        layerIndices: [1, 2],
+        align: "left",
+        reference: "safe_title",
+        marginPx: 24,
+      });
+      expect(alignOk.marginPx).toBe(24);
+
+      const missingAlign = AeLayoutParamsSchema.safeParse({
+        action: "align_layers",
+        layerIndex: 1,
+      });
+      expect(missingAlign.success).toBe(false);
+      if (!missingAlign.success) {
+        expect(missingAlign.error.issues[0]?.path).toEqual(["align"]);
+      }
+
+      const distOk = AeLayoutParamsSchema.parse({
+        action: "distribute_layers",
+        layerIndices: [1, 2, 3],
+        axis: "horizontal",
+        mode: "centers",
+        spacingPx: 40,
+      });
+      expect(distOk.spacingPx).toBe(40);
+
+      const missingAxis = AeLayoutParamsSchema.safeParse({
+        action: "distribute_layers",
+        layerIndices: [1, 2],
+      });
+      expect(missingAxis.success).toBe(false);
+      if (!missingAxis.success) {
+        expect(missingAxis.error.issues[0]?.path).toEqual(["axis"]);
+      }
+
+      const singleLayerDist = AeLayoutParamsSchema.safeParse({
+        action: "distribute_layers",
+        layerIndices: [1],
+        axis: "vertical",
+      });
+      expect(singleLayerDist.success).toBe(false);
+      if (!singleLayerDist.success) {
+        expect(singleLayerDist.error.issues[0]?.path).toEqual(["layerIndices"]);
+        expect(singleLayerDist.error.issues[0]?.message).toContain("at least 2 layers");
+      }
+
+      const resizeOk = AeLayoutParamsSchema.parse({
+        action: "resize_comp",
+        width: 1080,
+        height: 1920,
+        anchorPin: "top_center",
+        scaleLayers: "fit",
+      });
+      expect(resizeOk.width).toBe(1080);
+      expect(resizeOk.height).toBe(1920);
+
+      const missingResizeDims = AeLayoutParamsSchema.safeParse({
+        action: "resize_comp",
+      });
+      expect(missingResizeDims.success).toBe(false);
+      if (!missingResizeDims.success) {
+        expect(missingResizeDims.error.issues.map((i) => i.path)).toEqual([["width"], ["height"]]);
+      }
+
+      // NUL byte rejection on compName and layerName
+      const nulComp = AeLayoutParamsSchema.safeParse({
+        action: "get_bounds",
+        compName: "Main\0Comp",
+      });
+      expect(nulComp.success).toBe(false);
+      if (!nulComp.success) {
+        expect(nulComp.error.issues[0]?.path).toEqual(["compName"]);
+      }
+
+      const nulLayer = AeLayoutParamsSchema.safeParse({
+        action: "get_bounds",
+        layerName: "Bad\0Layer",
+      });
+      expect(nulLayer.success).toBe(false);
+      if (!nulLayer.success) {
+        expect(nulLayer.error.issues[0]?.path).toEqual(["layerName"]);
+      }
+
+      // Reject non-2D anchorPoint, negative marginPx, and extra keys (.strict())
+      expect(() =>
+        AeLayoutParamsSchema.parse({ action: "set_anchor", anchorPoint: [10, 20, 30] }),
+      ).toThrow();
+      expect(() =>
+        AeLayoutParamsSchema.parse({ action: "align_layers", align: "left", marginPx: -1 }),
+      ).toThrow();
+      expect(() =>
+        AeLayoutParamsSchema.parse({ action: "get_bounds", extraUnknown: true }),
+      ).toThrow();
+    });
+
+    it("validates AeLayoutRectSchema, LayerBounds, UpdatedLayer, and AeLayoutResultSchema", () => {
+      const rect = AeLayoutRectSchema.parse({
+        left: 100,
+        top: 50,
+        width: 400,
+        height: 200,
+        right: 500,
+        bottom: 250,
+        centerX: 300,
+        centerY: 150,
+      });
+      expect(rect.centerX).toBe(300);
+      expect(() => AeLayoutRectSchema.parse({ ...rect, width: -5 })).toThrow();
+      expect(() => AeLayoutRectSchema.parse({ ...rect, extra: 1 })).toThrow();
+
+      const layerBounds = AeLayoutLayerBoundsSchema.parse({
+        layerIndex: 1,
+        layerName: "Title",
+        time: 1.5,
+        localRect: rect,
+        compBounds: rect,
+      });
+      expect(layerBounds.layerName).toBe("Title");
+
+      const updated = AeLayoutUpdatedLayerSchema.parse({
+        layerIndex: 1,
+        layerName: "Title",
+        anchorPoint: [200, 100],
+        deltaPosition: [50, -25],
+        keyframesUpdated: 3,
+      });
+      expect(updated.keyframesUpdated).toBe(3);
+
+      const res: AeLayoutResult = AeLayoutResultSchema.parse({
+        action: "get_bounds",
+        compName: "Main",
+        compWidth: 1920,
+        compHeight: 1080,
+        time: 0,
+        bounds: [layerBounds],
+      });
+      expect(res.updatedLayers).toEqual([]);
+      expect(res.warnings).toEqual([]);
+      expect(() => AeLayoutResultSchema.parse({ ...res, extra: "nope" })).toThrow();
     });
   });
 });

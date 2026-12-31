@@ -120,6 +120,8 @@ interface AeProperty extends AePropertyBase {
   maxValue?: number;
   setValue(newValue: unknown): void;
   setValueAtTime(time: number, newValue: unknown): void;
+  setValueAtKey?(keyIndex: number, newValue: unknown): void;
+  valueAtTime?(time: number, preExpression: boolean): unknown;
   nearestKeyIndex(time: number): number;
   keyTime?(keyIndex: number): number;
   keyValue?(keyIndex: number): unknown;
@@ -141,6 +143,8 @@ interface AeProperty extends AePropertyBase {
 interface AeSourceItem {
   id?: number;
   name?: string;
+  width?: number;
+  height?: number;
   file?: AeFile | null;
   footageMissing?: boolean;
   numLayers?: number;

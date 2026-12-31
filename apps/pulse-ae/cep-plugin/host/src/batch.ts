@@ -15,6 +15,7 @@ import {
   type CompSelector,
   type HostError,
 } from "./introspect";
+import { handleLayout } from "./layout";
 import { handleAddLayer, handleApplyEffect, handleCreateComp, handleSetProperty } from "./mutate";
 import {
   handleMaskAndMatte,
@@ -224,6 +225,8 @@ function resolveBatchHandler(method: string): AeBatchHandler | null {
       return handleMaskAndMatte;
     case "ae.essential_graphics":
       return handleEssentialGraphics;
+    case "ae.layout":
+      return handleLayout;
     case "ae.health_check":
       return function () {
         return handleHealthCheck();

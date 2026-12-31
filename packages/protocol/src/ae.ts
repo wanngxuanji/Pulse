@@ -50,6 +50,7 @@ export const AE_METHODS = {
   GET_EDIT_CONTEXT: "ae.get_edit_context",
   RENDER_OVERLAY: "ae.render_overlay",
   ESSENTIAL_GRAPHICS: "ae.essential_graphics",
+  LAYOUT: "ae.layout",
 } as const;
 
 export type AeMethod = (typeof AE_METHODS)[keyof typeof AE_METHODS];
@@ -1258,3 +1259,180 @@ export const AeRenderOverlayResultSchema = z
   })
   .strict();
 export type AeRenderOverlayResult = z.infer<typeof AeRenderOverlayResultSchema>;
+
+export const AeLayoutActionSchema = z.enum([
+  "get_bounds",
+  "set_anchor",
+  "align_layers",
+  "distribute_layers",
+  "resize_comp",
+]);
+export type AeLayoutAction = z.infer<typeof AeLayoutActionSchema>;
+
+export const AeLayoutAnchorPresetSchema = z.enum([
+  "top_left",
+  "top_center",
+  "top_right",
+  "middle_left",
+  "center",
+  "middle_right",
+  "bottom_left",
+  "bottom_center",
+  "bottom_right",
+]);
+export type AeLayoutAnchorPreset = z.infer<typeof AeLayoutAnchorPresetSchema>;
+
+export const AeLayoutAlignTargetSchema = z.enum([
+  "left",
+  "center_x",
+  "right",
+  "top",
+  "center_y",
+  "bottom",
+  "center",
+]);
+export type AeLayoutAlignTarget = z.infer<typeof AeLayoutAlignTargetSchema>;
+
+export const AeLayoutReferenceSchema = z.enum(["comp", "selection", "safe_title", "safe_action"]);
+export type AeLayoutReference = z.infer<typeof AeLayoutReferenceSchema>;
+
+export const AeLayoutDistributeAxisSchema = z.enum(["horizontal", "vertical"]);
+export type AeLayoutDistributeAxis = z.infer<typeof AeLayoutDistributeAxisSchema>;
+
+export const AeLayoutDistributeModeSchema = z.enum(["gaps", "centers"]);
+export type AeLayoutDistributeMode = z.infer<typeof AeLayoutDistributeModeSchema>;
+
+export const AeLayoutScaleLayersModeSchema = z.enum(["none", "fit", "fill"]);
+export type AeLayoutScaleLayersMode = z.infer<typeof AeLayoutScaleLayersModeSchema>;
+
+export const AeLayoutRectSchema = z
+  .object({
+    left: z.number().finite(),
+    top: z.number().finite(),
+    width: z.number().finite().nonnegative(),
+    height: z.number().finite().nonnegative(),
+    right: z.number().finite(),
+    bottom: z.number().finite(),
+    centerX: z.number().finite(),
+    centerY: z.number().finite(),
+  })
+  .strict();
+export type AeLayoutRect = z.infer<typeof AeLayoutRectSchema>;
+
+export const AeLayoutLayerBoundsSchema = z
+  .object({
+    layerIndex: z.number().int().positive(),
+    layerName: z.string(),
+    time: z.number().finite(),
+    localRect: AeLayoutRectSchema,
+    compBounds: AeLayoutRectSchema,
+  })
+  .strict();
+export type AeLayoutLayerBounds = z.infer<typeof AeLayoutLayerBoundsSchema>;
+
+export const AeLayoutUpdatedLayerSchema = z
+  .object({
+    layerIndex: z.number().int().positive(),
+    layerName: z.string(),
+    anchorPoint: AeVec2Schema.optional(),
+    deltaPosition: AeVec2Schema.optional(),
+    keyframesUpdated: z.number().int().nonnegative().optional(),
+  })
+  .strict();
+export type AeLayoutUpdatedLayer = z.infer<typeof AeLayoutUpdatedLayerSchema>;
+
+export const AeLayoutParamsSchema = z
+  .object({
+    compId: z.number().int().positive().optional(),
+    compName: z.string().min(1).optional(),
+    action: AeLayoutActionSchema,
+    layerIndex: z.number().int().positive().optional(),
+    layerName: z.string().min(1).optional(),
+    layerIndices: z.array(z.number().int().positive()).min(1).optional(),
+    time: z.number().finite().optional(),
+    includeExtents: z.boolean().default(true),
+    anchorPreset: AeLayoutAnchorPresetSchema.optional(),
+    anchorPoint: AeVec2Schema.optional(),
+    preserveVisualPosition: z.boolean().default(true),
+    align: AeLayoutAlignTargetSchema.optional(),
+    reference: AeLayoutReferenceSchema.default("comp"),
+    marginPx: z.number().finite().nonnegative().default(0),
+    axis: AeLayoutDistributeAxisSchema.optional(),
+    mode: AeLayoutDistributeModeSchema.default("gaps"),
+    spacingPx: z.number().finite().optional(),
+    width: z.number().int().positive().optional(),
+    height: z.number().int().positive().optional(),
+    anchorPin: AeLayoutAnchorPresetSchema.default("center"),
+    scaleLayers: AeLayoutScaleLayersModeSchema.default("none"),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    if (val.compName !== undefined && val.compName.includes("\0")) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["compName"],
+        message: "compName must not contain NUL bytes",
+      });
+    }
+    if (val.layerName !== undefined && val.layerName.includes("\0")) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["layerName"],
+        message: "layerName must not contain NUL bytes",
+      });
+    }
+    if (val.action === "align_layers" && val.align === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["align"],
+        message: "align is required when action is 'align_layers'",
+      });
+    }
+    if (val.action === "distribute_layers") {
+      if (val.axis === undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["axis"],
+          message: "axis is required when action is 'distribute_layers'",
+        });
+      }
+      if (val.layerIndices !== undefined && val.layerIndices.length < 2) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["layerIndices"],
+          message: "distribute_layers requires at least 2 layers",
+        });
+      }
+    }
+    if (val.action === "resize_comp") {
+      if (val.width === undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["width"],
+          message: "width is required when action is 'resize_comp'",
+        });
+      }
+      if (val.height === undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["height"],
+          message: "height is required when action is 'resize_comp'",
+        });
+      }
+    }
+  });
+export type AeLayoutParams = z.infer<typeof AeLayoutParamsSchema>;
+
+export const AeLayoutResultSchema = z
+  .object({
+    action: AeLayoutActionSchema,
+    compName: z.string().min(1),
+    compWidth: z.number().int().positive(),
+    compHeight: z.number().int().positive(),
+    time: z.number().finite(),
+    bounds: z.array(AeLayoutLayerBoundsSchema).optional(),
+    updatedLayers: z.array(AeLayoutUpdatedLayerSchema).default([]),
+    warnings: z.array(z.string()).default([]),
+  })
+  .strict();
+export type AeLayoutResult = z.infer<typeof AeLayoutResultSchema>;

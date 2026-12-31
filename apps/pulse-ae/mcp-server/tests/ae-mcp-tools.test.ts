@@ -50,6 +50,7 @@ const EXPECTED_TOOL_NAMES = [
   "ae_batch_execute",
   "ae_render_overlay",
   "ae_essential_graphics",
+  "ae_layout",
   "ae_extract_project_style",
 ] as const;
 
@@ -142,13 +143,13 @@ function getTextBlock(content: ToolResultContent): string {
 }
 
 describe("@pulse/ae-mcp tools", () => {
-  it("lists all 23 exact AE tools with descriptions and JSON schemas", async () => {
+  it("lists all 24 exact AE tools with descriptions and JSON schemas", async () => {
     const { client } = await createHarness();
     const { tools } = await client.listTools();
 
     const names = tools.map((t) => t.name).sort();
     expect(names).toEqual([...EXPECTED_TOOL_NAMES].sort());
-    expect(tools).toHaveLength(23);
+    expect(tools).toHaveLength(24);
 
     for (const tool of tools) {
       expect(typeof tool.description).toBe("string");
@@ -347,6 +348,33 @@ describe("@pulse/ae-mcp tools", () => {
       "newName",
       "properties",
       "templateName",
+    ]);
+
+    const layoutTool = tools.find((t) => t.name === "ae_layout");
+    expect(layoutTool?.annotations?.readOnlyHint).toBe(false);
+    expect(layoutTool?.annotations?.destructiveHint).toBe(false);
+    expect(Object.keys(layoutTool?.inputSchema.properties ?? {}).sort()).toEqual([
+      "action",
+      "align",
+      "anchorPin",
+      "anchorPoint",
+      "anchorPreset",
+      "axis",
+      "compId",
+      "compName",
+      "height",
+      "includeExtents",
+      "layerIndex",
+      "layerIndices",
+      "layerName",
+      "marginPx",
+      "mode",
+      "preserveVisualPosition",
+      "reference",
+      "scaleLayers",
+      "spacingPx",
+      "time",
+      "width",
     ]);
   });
 
@@ -1773,7 +1801,7 @@ describe("@pulse/ae-mcp tools", () => {
   it("emits tuple-free JSON Schemas (no prefixItems or array-typed items) for full Gemini/Antigravity MCP compatibility", async () => {
     const { client } = await createHarness();
     const { tools } = await client.listTools();
-    expect(tools).toHaveLength(23);
+    expect(tools).toHaveLength(24);
 
     const hasTupleSchema = (node: unknown): boolean => {
       if (node === null || typeof node !== "object") return false;
@@ -2371,5 +2399,120 @@ describe("@pulse/ae-mcp tools", () => {
       { tier: "read", timeoutMs: 30_000 },
     );
     expect(JSON.parse(getTextBlock(propsRes.content as ToolResultContent))).toEqual(richLayerProps);
+  });
+
+  it("registers ae_layout with lockstep dynamic permission tier (get_bounds -> read, all else -> mutate)", async () => {
+    expect(resolveAeToolTier(AE_METHODS.LAYOUT, { action: "get_bounds" })).toBe("read");
+    expect(resolveAeToolTier(AE_METHODS.LAYOUT)).toBe("mutate");
+    expect(resolveAeToolTier(AE_METHODS.LAYOUT, {})).toBe("mutate");
+    expect(resolveAeToolTier(AE_METHODS.LAYOUT, { action: "set_anchor" })).toBe("mutate");
+    expect(resolveAeToolTier(AE_METHODS.LAYOUT, { action: "align_layers" })).toBe("mutate");
+    expect(resolveAeToolTier(AE_METHODS.LAYOUT, { action: "distribute_layers" })).toBe("mutate");
+    expect(resolveAeToolTier(AE_METHODS.LAYOUT, { action: "resize_comp" })).toBe("mutate");
+    expect(resolveAeToolTier(AE_METHODS.LAYOUT, { action: "$step0.action" })).toBe("mutate");
+
+    const layoutBoundsPayload = {
+      action: "get_bounds" as const,
+      compName: "Main",
+      compWidth: 1920,
+      compHeight: 1080,
+      time: 0,
+      bounds: [
+        {
+          layerIndex: 1,
+          layerName: "Card",
+          time: 0,
+          localRect: {
+            left: 0,
+            top: 0,
+            width: 200,
+            height: 100,
+            right: 200,
+            bottom: 100,
+            centerX: 100,
+            centerY: 50,
+          },
+          compBounds: {
+            left: 860,
+            top: 490,
+            width: 200,
+            height: 100,
+            right: 1060,
+            bottom: 590,
+            centerX: 960,
+            centerY: 540,
+          },
+        },
+      ],
+      updatedLayers: [],
+      warnings: [],
+    };
+    const alignPayload = {
+      action: "align_layers" as const,
+      compName: "Main",
+      compWidth: 1920,
+      compHeight: 1080,
+      time: 0,
+      updatedLayers: [{ layerIndex: 1, layerName: "Card", deltaPosition: [100, 0] }],
+      warnings: [],
+    };
+
+    const { client, invokeMock } = await createHarness(async (_method, params) => {
+      if ((params as { action?: string }).action === "get_bounds") {
+        return layoutBoundsPayload;
+      }
+      return alignPayload;
+    });
+
+    const boundsRes = await client.callTool({
+      name: "ae_layout",
+      arguments: { action: "get_bounds", layerIndex: 1 },
+    });
+    expect(boundsRes.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      AE_METHODS.LAYOUT,
+      {
+        action: "get_bounds",
+        layerIndex: 1,
+        includeExtents: true,
+        preserveVisualPosition: true,
+        reference: "comp",
+        marginPx: 0,
+        mode: "gaps",
+        anchorPin: "center",
+        scaleLayers: "none",
+      },
+      { tier: "read", timeoutMs: 30_000 },
+    );
+
+    const alignRes = await client.callTool({
+      name: "ae_layout",
+      arguments: { action: "align_layers", layerIndex: 1, align: "center" },
+    });
+    expect(alignRes.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      AE_METHODS.LAYOUT,
+      {
+        action: "align_layers",
+        layerIndex: 1,
+        align: "center",
+        includeExtents: true,
+        preserveVisualPosition: true,
+        reference: "comp",
+        marginPx: 0,
+        mode: "gaps",
+        anchorPin: "center",
+        scaleLayers: "none",
+      },
+      { tier: "mutate", timeoutMs: 75_000 },
+    );
+
+    // Invalid params (align_layers missing align) must fail without invoking host
+    const invalidRes = await client.callTool({
+      name: "ae_layout",
+      arguments: { action: "align_layers", layerIndex: 1 },
+    });
+    expect(invalidRes.isError).toBe(true);
+    expect(invokeMock).toHaveBeenCalledTimes(2);
   });
 });

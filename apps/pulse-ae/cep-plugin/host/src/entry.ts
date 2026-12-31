@@ -15,6 +15,7 @@ import {
   type HostError,
 } from "./introspect";
 import { jsonParse, jsonStringify } from "./json-es3";
+import { handleLayout } from "./layout";
 import {
   handleAddLayer,
   handleApplyEffect,
@@ -145,6 +146,9 @@ function dispatch(jsonPayload: string): string {
           break;
         case "ae.essential_graphics":
           data = handleEssentialGraphics(params);
+          break;
+        case "ae.layout":
+          data = handleLayout(params);
           break;
         case "ae.modify_layer":
           data = handleModifyLayer(params);

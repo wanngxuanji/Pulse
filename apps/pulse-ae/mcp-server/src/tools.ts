@@ -25,6 +25,8 @@ import {
   AeGetLiveContextResultSchema,
   AeHealthCheckResultSchema,
   AeLayerPropertiesResultSchema,
+  AeLayoutParamsSchema,
+  AeLayoutResultSchema,
   AeListEffectsParamsSchema,
   AeListEffectsResultSchema,
   AeMaskAndMatteParamsSchema,
@@ -148,6 +150,14 @@ export function resolveAeToolTier(method: AeMethod, params?: unknown): Permissio
   if (method === AE_METHODS.ESSENTIAL_GRAPHICS) {
     const rawAction = readOwnField(params, "action");
     if (rawAction === undefined || rawAction === "list") {
+      return "read";
+    }
+    return "mutate";
+  }
+
+  if (method === AE_METHODS.LAYOUT) {
+    const rawAction = readOwnField(params, "action");
+    if (rawAction === "get_bounds") {
       return "read";
     }
     return "mutate";
@@ -420,7 +430,7 @@ export interface RegisterAeToolsOptions {
   visionHandoffDir?: string;
 }
 
-/** Registers all 23 dedicated After Effects MCP tools on the provided `McpServer`. */
+/** Registers all 24 dedicated After Effects MCP tools on the provided `McpServer`. */
 export function registerAeTools(
   server: McpServer,
   invoker: AeRpcInvoker,
@@ -796,6 +806,17 @@ export function registerAeTools(
     advertisedSchema: (unwrapEffectsSchema(AeEssentialGraphicsParamsSchema) as z.AnyZodObject)
       .shape,
     resultSchema: AeEssentialGraphicsResultSchema,
+  });
+
+  registerJsonTool(server, invoker, {
+    name: "ae_layout",
+    description:
+      "Auto-layout and geometry helpers for After Effects compositions: inspect layer local/comp bounds (get_bounds, read tier), recenter anchor points with exact 2D affine visual preservation (set_anchor), align layers to comp/selection/safe zones (align_layers), distribute gaps or centers (distribute_layers), and resize compositions with optional layer pinning/scaling (resize_comp).",
+    method: AE_METHODS.LAYOUT,
+    annotations: MUTATE_ANNOTATIONS,
+    inputSchema: AeLayoutParamsSchema,
+    advertisedSchema: (unwrapEffectsSchema(AeLayoutParamsSchema) as z.AnyZodObject).shape,
+    resultSchema: AeLayoutResultSchema,
   });
 
   server.registerTool(
