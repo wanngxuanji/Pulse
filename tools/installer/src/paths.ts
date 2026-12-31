@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -55,6 +56,27 @@ export interface AdobeDiscoveryExecFn {
     options?: { windowsHide?: boolean; timeout?: number },
   ): Promise<{ stdout: string; stderr: string }>;
 }
+
+const defaultAdobeDiscoveryExec: AdobeDiscoveryExecFn = (file, args, options = {}) =>
+  new Promise((resolve, reject) => {
+    execFile(
+      file,
+      [...args],
+      {
+        shell: false,
+        windowsHide: options.windowsHide ?? true,
+        timeout: options.timeout ?? 10_000,
+        encoding: "utf8",
+      },
+      (err, stdout, stderr) => {
+        if (err !== null) {
+          reject(err);
+          return;
+        }
+        resolve({ stdout: stdout ?? "", stderr: stderr ?? "" });
+      },
+    );
+  });
 
 export interface DiscoverAdobeInstallPathsOptions {
   platform?: NodeJS.Platform;
@@ -343,19 +365,12 @@ export async function discoverAdobeInstallPaths(
     }
 
     // Layer 2: Windows Registry (App Paths + HKLM\SOFTWARE\Adobe\...)
-    if (options.execFileImpl) {
-      for (const candidate of await discoverWindowsRegistryAdobePaths(
-        options.execFileImpl,
-        "premiere",
-      )) {
-        addUniqueCandidate(premiere, seenPremiere, candidate, platform);
-      }
-      for (const candidate of await discoverWindowsRegistryAdobePaths(
-        options.execFileImpl,
-        "after-effects",
-      )) {
-        addUniqueCandidate(afterEffects, seenAe, candidate, platform);
-      }
+    const execImpl = options.execFileImpl ?? defaultAdobeDiscoveryExec;
+    for (const candidate of await discoverWindowsRegistryAdobePaths(execImpl, "premiere")) {
+      addUniqueCandidate(premiere, seenPremiere, candidate, platform);
+    }
+    for (const candidate of await discoverWindowsRegistryAdobePaths(execImpl, "after-effects")) {
+      addUniqueCandidate(afterEffects, seenAe, candidate, platform);
     }
 
     // Layer 3: Common secondary drives and custom roots

@@ -62,6 +62,7 @@ export interface DoctorReport {
 const DEFAULT_MAX_CEP_LOG_FILES = 20;
 const DEFAULT_MAX_CEP_LOG_BYTES = 256 * 1024;
 const CEP_LOG_FILE_PATTERN = /^(?:CEP|CSXS).*\.log$/i;
+const CEP_HOST_LOG_PATTERN = /^(?:CEP|CSXS)\d+-.*\.log$/i;
 const SIGNATURE_FAILURE_PATTERN =
   /(?:signature verification failed|is not properly signed|invalid signature)/i;
 const PULSE_EXTENSION_ID_PATTERN = /\b(com\.pulse\.(?:premiere|ae)(?:\.uxp)?)\b/i;
@@ -199,7 +200,7 @@ export async function scanCepSignatureFailureLogs(
   const maxFiles = Math.max(0, options.maxFiles ?? DEFAULT_MAX_CEP_LOG_FILES);
   const maxBytesPerFile = Math.max(1024, options.maxBytesPerFile ?? DEFAULT_MAX_CEP_LOG_BYTES);
 
-  const candidates: Array<{ filePath: string; mtimeMs: number }> = [];
+  const candidates: Array<{ filePath: string; mtimeMs: number; isHostLog: boolean }> = [];
   for (const dir of scannedDirs) {
     let entries: string[];
     try {
@@ -215,7 +216,11 @@ export async function scanCepSignatureFailureLogs(
       try {
         const info = await fs.stat(filePath);
         if (info.isFile()) {
-          candidates.push({ filePath, mtimeMs: info.mtimeMs });
+          candidates.push({
+            filePath,
+            mtimeMs: info.mtimeMs,
+            isHostLog: CEP_HOST_LOG_PATTERN.test(entry),
+          });
         }
       } catch {
         // Ignore unreadable or vanishing log files.
@@ -223,7 +228,12 @@ export async function scanCepSignatureFailureLogs(
     }
   }
 
-  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  candidates.sort((a, b) => {
+    if (a.isHostLog !== b.isHostLog) {
+      return a.isHostLog ? -1 : 1;
+    }
+    return b.mtimeMs - a.mtimeMs;
+  });
   const selectedFiles = candidates.slice(0, maxFiles);
   const scannedFiles: string[] = [];
   const failures: CepSignatureFailureHit[] = [];

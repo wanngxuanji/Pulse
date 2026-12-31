@@ -551,6 +551,90 @@ describe("runDoctor (strictly read-only, winget FFmpeg hint, zero secret leakage
     expect(logCheck?.hint).toContain("REG_SZ");
   });
 
+  it("prioritizes host CEP startup logs over >20 newer CEPHtmlEngine logs in scanCepSignatureFailureLogs", async () => {
+    const root = await makeTempDir("pulse-doctor-log-priority-");
+    const logDir = path.join(root, "win-temp");
+    await fs.mkdir(logDir, { recursive: true });
+
+    const hostLog = path.join(logDir, "CEP12-PPRO.log");
+    await fs.writeFile(
+      hostLog,
+      "2026-01-01 ERROR Signature verification failed for extension com.pulse.premiere\n",
+      "utf8",
+    );
+    const oldTime = new Date("2026-01-01T00:00:00Z");
+    await fs.utimes(hostLog, oldTime, oldTime);
+
+    // Create 25 newer CEPHtmlEngine per-panel logs that would otherwise evict CEP12-PPRO.log
+    for (let i = 0; i < 25; i += 1) {
+      const panelLog = path.join(logDir, `CEPHtmlEngine12-PPRO-com.pulse.premiere-${i}.log`);
+      await fs.writeFile(panelLog, "2026-01-02 INFO panel ok\n", "utf8");
+      const newerTime = new Date(Date.UTC(2026, 0, 2, 0, i, 0));
+      await fs.utimes(panelLog, newerTime, newerTime);
+    }
+
+    const scan = await scanCepSignatureFailureLogs({
+      platform: "win32",
+      logDirs: [logDir],
+      maxFiles: 20,
+    });
+
+    expect(scan.scannedFiles).toHaveLength(20);
+    expect(scan.scannedFiles[0]).toBe(hostLog);
+    expect(scan.failures).toHaveLength(1);
+    expect(scan.failures[0]?.extensionId).toBe("com.pulse.premiere");
+  });
+
+  it("runs Windows Registry discovery (Layer 2) via default shell:false execFile when discoverAdobeInstallPaths is called without execFileImpl", async () => {
+    const root = await makeTempDir("pulse-adobe-default-exec-");
+    const regPproPath = "C:\\DefaultExec\\Adobe Premiere Pro 2026\\Adobe Premiere Pro.exe";
+    const capturedOpts: Array<Record<string, unknown> | undefined> = [];
+    const execFileSpy = vi.fn(
+      (
+        file: string,
+        args: readonly string[],
+        options: Record<string, unknown> | undefined,
+        callback: (err: Error | null, stdout: string, stderr: string) => void,
+      ) => {
+        capturedOpts.push(options);
+        if (file === "reg.exe" && args.join(" ").includes("App Paths\\Adobe Premiere Pro.exe")) {
+          callback(null, `    (Default)    REG_SZ    ${regPproPath}\r\n`, "");
+          return;
+        }
+        callback(new Error("not found"), "", "");
+      },
+    );
+
+    vi.resetModules();
+    vi.doMock("node:child_process", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("node:child_process")>();
+      return {
+        ...actual,
+        execFile: execFileSpy,
+      };
+    });
+
+    try {
+      const isolatedPaths = await import("../src/paths.js");
+      const discovered = await isolatedPaths.discoverAdobeInstallPaths({
+        platform: "win32",
+        env: {
+          ProgramFiles: path.join(root, "pf"),
+          "ProgramFiles(x86)": path.join(root, "pf86"),
+        },
+        secondaryAdobeRoots: [],
+      });
+
+      expect(execFileSpy).toHaveBeenCalled();
+      expect(capturedOpts.length).toBeGreaterThan(0);
+      expect(capturedOpts.every((opt) => opt?.shell === false)).toBe(true);
+      expect(discovered.premiere).toContain(regPproPath);
+    } finally {
+      vi.doUnmock("node:child_process");
+      vi.resetModules();
+    }
+  });
+
   it("discovers Windows Adobe installations across 4 layers (Program Files, Registry, secondary drives, PATH/env) while respecting adobeSearchDirs override", async () => {
     const root = await makeTempDir("pulse-adobe-win4-");
     const pfDir = path.join(root, "pf");
