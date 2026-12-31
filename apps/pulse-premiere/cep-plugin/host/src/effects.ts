@@ -1094,35 +1094,18 @@ function readMediaEndSeconds(clip: PremiereTrackItem, clipOutSec: number | null)
   if (!item) {
     return null;
   }
-  var rawEnd: PremiereTime | undefined;
-  if (typeof item.getOutPoint === "function") {
-    try {
-      rawEnd = item.getOutPoint(4);
-    } catch (outErr1) {
-      void outErr1;
-      rawEnd = undefined;
-    }
-    if (!rawEnd) {
-      try {
-        rawEnd = item.getOutPoint();
-      } catch (outErr2) {
-        void outErr2;
-        rawEnd = undefined;
+  // Only trust authoritative physical duration metadata (item.duration).
+  // projectItem.getOutPoint() returns the Source Monitor Out mark rather than physical file end,
+  // so trusting it without confirmed media duration can false-reject valid edits/trims.
+  if (item.duration) {
+    var durSec = readOptionalTimeSeconds(item.duration);
+    if (durSec !== null && durSec > 0) {
+      if (clipOutSec === null || durSec >= clipOutSec - 0.001) {
+        return durSec;
       }
     }
   }
-  if (!rawEnd && item.duration) {
-    rawEnd = item.duration;
-  }
-  var endSec = readOptionalTimeSeconds(rawEnd);
-  if (endSec === null || endSec <= 0) {
-    return null;
-  }
-  // Ignore stale Source Monitor out-marks smaller than the clip's placed outPoint
-  if (clipOutSec !== null && endSec < clipOutSec - 0.001) {
-    return null;
-  }
-  return endSec;
+  return null;
 }
 
 function findTransitionAtCut(

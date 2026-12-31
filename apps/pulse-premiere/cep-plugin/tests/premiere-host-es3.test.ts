@@ -265,6 +265,8 @@ function createMockPremiereVm(
     clip0InPointSec?: number;
     clip0OutPointSec?: number;
     clip0ProjectItemOutPointSec?: number;
+    clip0ProjectItemOutPointTime?: { seconds: number; ticks: string };
+    clip0ProjectItemDurationSec?: number;
     qeComponentRemoveNoop?: boolean;
     qeComponentAccessSupported?: boolean;
     qeMissingNumComponents?: boolean;
@@ -290,6 +292,8 @@ function createMockPremiereVm(
       inPointSec?: number;
       outPointSec?: number;
       projectItemOutPointSec?: number;
+      projectItemOutPointTime?: { seconds: number; ticks: string };
+      projectItemDurationSec?: number;
       selected?: boolean;
     }>;
     extraAudioClips?: Array<{
@@ -407,6 +411,8 @@ function createMockPremiereVm(
     inPointSec?: number;
     outPointSec?: number;
     projectItemOutPointSec?: number;
+    projectItemOutPointTime?: { seconds: number; ticks: string };
+    projectItemDurationSec?: number;
     selected?: boolean;
     extraComponents?: Array<{
       displayName: string;
@@ -483,8 +489,13 @@ function createMockPremiereVm(
         name: opts.name,
         type: 1,
         getMediaPath: () => opts.mediaPath,
-        ...(typeof opts.projectItemOutPointSec === "number"
-          ? { getOutPoint: () => makeTime(opts.projectItemOutPointSec!) }
+        ...(opts.projectItemOutPointTime
+          ? { getOutPoint: () => opts.projectItemOutPointTime }
+          : typeof opts.projectItemOutPointSec === "number"
+            ? { getOutPoint: () => makeTime(opts.projectItemOutPointSec!) }
+            : {}),
+        ...(typeof opts.projectItemDurationSec === "number"
+          ? { duration: makeTime(opts.projectItemDurationSec) }
           : {}),
       },
       get start() {
@@ -543,6 +554,8 @@ function createMockPremiereVm(
       inPointSec: options?.clip0InPointSec ?? 1.5,
       outPointSec: options?.clip0OutPointSec,
       projectItemOutPointSec: options?.clip0ProjectItemOutPointSec,
+      projectItemOutPointTime: options?.clip0ProjectItemOutPointTime,
+      projectItemDurationSec: options?.clip0ProjectItemDurationSec,
       selected: options?.clip0Selected ?? false,
       extraComponents: options?.extraClip0Components,
     }),
@@ -3551,11 +3564,11 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     }
     expect(occCenterEnv.qeTransitionCalls).toHaveLength(0);
 
-    // 3. Two-sided abutting cut: outgoing ClipA tail handle 0.2s < 0.5s (for 1.0s centered dissolve) -> REJECT before QE
+    // 3. Two-sided abutting cut: outgoing ClipA tail handle 0.2s < 0.5s (authoritative item.duration = 5.2s) -> REJECT before QE
     const shortTailEnv = createMockPremiereVm(bundle, {
       clip0InPointSec: 1.0,
       clip0OutPointSec: 5.0,
-      clip0ProjectItemOutPointSec: 5.2,
+      clip0ProjectItemDurationSec: 5.2,
       extraVideoClips: [
         {
           name: "ClipB.mp4",
@@ -3565,7 +3578,7 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
           endSec: 10,
           inPointSec: 1.5,
           outPointSec: 5.5,
-          projectItemOutPointSec: 10,
+          projectItemDurationSec: 10,
         },
       ],
     });
@@ -3600,7 +3613,7 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     const shortHeadEnv = createMockPremiereVm(bundle, {
       clip0InPointSec: 1.0,
       clip0OutPointSec: 5.0,
-      clip0ProjectItemOutPointSec: 8.0,
+      clip0ProjectItemDurationSec: 8.0,
       extraVideoClips: [
         {
           name: "ClipB.mp4",
@@ -3610,7 +3623,7 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
           endSec: 10,
           inPointSec: 0.2,
           outPointSec: 4.2,
-          projectItemOutPointSec: 8.0,
+          projectItemDurationSec: 8.0,
         },
       ],
     });
@@ -3640,7 +3653,7 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     const exactEnv = createMockPremiereVm(bundle, {
       clip0InPointSec: 1.0,
       clip0OutPointSec: 5.0,
-      clip0ProjectItemOutPointSec: 5.5,
+      clip0ProjectItemDurationSec: 5.5,
       extraVideoClips: [
         {
           name: "ClipB.mp4",
@@ -3650,7 +3663,7 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
           endSec: 10,
           inPointSec: 0.5,
           outPointSec: 4.5,
-          projectItemOutPointSec: 8.0,
+          projectItemDurationSec: 8.0,
         },
       ],
     });
@@ -3714,7 +3727,7 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     const loneEnv = createMockPremiereVm(bundle, {
       clip0InPointSec: 0,
       clip0OutPointSec: 4,
-      clip0ProjectItemOutPointSec: 4,
+      clip0ProjectItemDurationSec: 4,
     });
     const loneOkRaw = JSON.parse(
       loneEnv.dispatch(
@@ -3756,6 +3769,205 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(loneTooLongRaw.ok).toBe(false);
     expect(loneTooLongRaw.error?.code).toBe("ERR_INVALID_PARAMS");
     expect(loneEnv.qeTransitionCalls).toHaveLength(1);
+
+    // 8. 3-point edit where getOutPoint(4) === clip.outPoint (5.0s) with longer item.duration (10.0s) -> ALLOWED
+    const markEqEnv = createMockPremiereVm(bundle, {
+      clip0InPointSec: 1.0,
+      clip0OutPointSec: 5.0,
+      clip0ProjectItemOutPointSec: 5.0,
+      clip0ProjectItemDurationSec: 10.0,
+      extraVideoClips: [
+        {
+          name: "ClipB.mp4",
+          nodeId: "item-2",
+          mediaPath: "C:\\media\\ClipB.mp4",
+          startSec: 6,
+          endSec: 10,
+          inPointSec: 1.5,
+          outPointSec: 5.5,
+          projectItemDurationSec: 10.0,
+        },
+      ],
+    });
+    const markEqRaw = JSON.parse(
+      markEqEnv.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
+          params: {
+            kind: "transition",
+            action: "apply",
+            mediaType: "video",
+            trackIndex: 0,
+            clipIndex: 0,
+            name: "Cross Dissolve",
+            edge: "end",
+            durationSec: 1.0,
+          },
+        }),
+      ),
+    ) as { ok: boolean; error?: { code: string; message: string } };
+    expect(markEqRaw.ok).toBe(true);
+    expect(markEqEnv.qeTransitionCalls).toHaveLength(1);
+
+    // 9. Zero/cleared Time { seconds: 0, ticks: "0" } from getOutPoint(4) falls back to longer item.duration (10.0s) -> ALLOWED
+    const zeroTimeAllowEnv = createMockPremiereVm(bundle, {
+      clip0InPointSec: 1.0,
+      clip0OutPointSec: 5.0,
+      clip0ProjectItemOutPointTime: { seconds: 0, ticks: "0" },
+      clip0ProjectItemDurationSec: 10.0,
+      extraVideoClips: [
+        {
+          name: "ClipB.mp4",
+          nodeId: "item-2",
+          mediaPath: "C:\\media\\ClipB.mp4",
+          startSec: 6,
+          endSec: 10,
+          inPointSec: 1.5,
+          outPointSec: 5.5,
+          projectItemDurationSec: 10.0,
+        },
+      ],
+    });
+    const zeroTimeAllowRaw = JSON.parse(
+      zeroTimeAllowEnv.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
+          params: {
+            kind: "transition",
+            action: "apply",
+            mediaType: "video",
+            trackIndex: 0,
+            clipIndex: 0,
+            name: "Cross Dissolve",
+            edge: "end",
+            durationSec: 1.0,
+          },
+        }),
+      ),
+    ) as { ok: boolean; error?: { code: string; message: string } };
+    expect(zeroTimeAllowRaw.ok).toBe(true);
+    expect(zeroTimeAllowEnv.qeTransitionCalls).toHaveLength(1);
+
+    // 10. Zero/cleared Time { seconds: 0, ticks: "0" } from getOutPoint(4) falls back to short item.duration (5.2s) -> REJECT before QE
+    const zeroTimeRejectEnv = createMockPremiereVm(bundle, {
+      clip0InPointSec: 1.0,
+      clip0OutPointSec: 5.0,
+      clip0ProjectItemOutPointTime: { seconds: 0, ticks: "0" },
+      clip0ProjectItemDurationSec: 5.2,
+      extraVideoClips: [
+        {
+          name: "ClipB.mp4",
+          nodeId: "item-2",
+          mediaPath: "C:\\media\\ClipB.mp4",
+          startSec: 6,
+          endSec: 10,
+          inPointSec: 1.5,
+          outPointSec: 5.5,
+          projectItemDurationSec: 10.0,
+        },
+      ],
+    });
+    const zeroTimeRejectRaw = JSON.parse(
+      zeroTimeRejectEnv.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
+          params: {
+            kind: "transition",
+            action: "apply",
+            mediaType: "video",
+            trackIndex: 0,
+            clipIndex: 0,
+            name: "Cross Dissolve",
+            edge: "end",
+            durationSec: 1.0,
+          },
+        }),
+      ),
+    ) as { ok: boolean; error?: { code: string; message: string } };
+    expect(zeroTimeRejectRaw.ok).toBe(false);
+    expect(zeroTimeRejectRaw.error?.code).toBe("ERR_INVALID_PARAMS");
+    expect(zeroTimeRejectRaw.error?.message.toLowerCase()).toContain("handle");
+    expect(zeroTimeRejectEnv.qeTransitionCalls).toHaveLength(0);
+
+    // 11. Stale getOutPoint(4) mark < clip.outPoint (3.0s < 5.0s) still falls back to short item.duration (5.2s) -> REJECT before QE
+    const staleMarkRejectEnv = createMockPremiereVm(bundle, {
+      clip0InPointSec: 1.0,
+      clip0OutPointSec: 5.0,
+      clip0ProjectItemOutPointSec: 3.0,
+      clip0ProjectItemDurationSec: 5.2,
+      extraVideoClips: [
+        {
+          name: "ClipB.mp4",
+          nodeId: "item-2",
+          mediaPath: "C:\\media\\ClipB.mp4",
+          startSec: 6,
+          endSec: 10,
+          inPointSec: 1.5,
+          outPointSec: 5.5,
+          projectItemDurationSec: 10.0,
+        },
+      ],
+    });
+    const staleMarkRejectRaw = JSON.parse(
+      staleMarkRejectEnv.dispatch(
+        JSON.stringify({
+          method: PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
+          params: {
+            kind: "transition",
+            action: "apply",
+            mediaType: "video",
+            trackIndex: 0,
+            clipIndex: 0,
+            name: "Cross Dissolve",
+            edge: "end",
+            durationSec: 1.0,
+          },
+        }),
+      ),
+    ) as { ok: boolean; error?: { code: string; message: string } };
+    expect(staleMarkRejectRaw.ok).toBe(false);
+    expect(staleMarkRejectRaw.error?.code).toBe("ERR_INVALID_PARAMS");
+    expect(staleMarkRejectRaw.error?.message.toLowerCase()).toContain("handle");
+    expect(staleMarkRejectEnv.qeTransitionCalls).toHaveLength(0);
+
+    // 12. Source Monitor Out marks WITHOUT item.duration (equal 5.0s or trimmed 5.2s) must NOT false-reject
+    for (const outMark of [5.0, 5.2]) {
+      const markOnlyEnv = createMockPremiereVm(bundle, {
+        clip0InPointSec: 1.0,
+        clip0OutPointSec: 5.0,
+        clip0ProjectItemOutPointSec: outMark,
+        extraVideoClips: [
+          {
+            name: "ClipB.mp4",
+            nodeId: "item-2",
+            mediaPath: "C:\\media\\ClipB.mp4",
+            startSec: 6,
+            endSec: 10,
+            inPointSec: 1.5,
+            outPointSec: 5.5,
+          },
+        ],
+      });
+      const markOnlyRaw = JSON.parse(
+        markOnlyEnv.dispatch(
+          JSON.stringify({
+            method: PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
+            params: {
+              kind: "transition",
+              action: "apply",
+              mediaType: "video",
+              trackIndex: 0,
+              clipIndex: 0,
+              name: "Cross Dissolve",
+              edge: "end",
+              durationSec: 1.0,
+            },
+          }),
+        ),
+      ) as { ok: boolean; error?: { code: string; message: string } };
+      expect(markOnlyRaw.ok, `outMark=${outMark} without item.duration must not reject`).toBe(true);
+      expect(markOnlyEnv.qeTransitionCalls).toHaveLength(1);
+    }
   });
 
   it("refuses findQeSequence() getActiveSequence() fallback when active.guid mismatches targetId or is missing", async () => {
