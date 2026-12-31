@@ -1490,4 +1490,81 @@ describe("AeCepHostAdapter ae.get_live_context & ae.capture_clip", () => {
     });
     expect(aerenderRunner).not.toHaveBeenCalled();
   });
+
+  it("preserves a pre-existing caller-supplied outputPath when temp .aep copy fails before aerender spawns", async () => {
+    const dir = await makeTempDir();
+    const existingOutput = path.join(dir, "keep-existing-clip.mp4");
+    const originalBytes = Buffer.from("existing-user-clip-must-survive");
+    await fs.writeFile(existingOutput, originalBytes);
+
+    const missingProjectPath = path.join(dir, "MissingLiveProject.aep");
+    const evalScript = vi.fn(async (script: string) => {
+      const { method, params } = parseAeDispatchScript(script);
+      if (method === AE_METHODS.GET_LIVE_CONTEXT) {
+        return JSON.stringify({
+          ok: true,
+          data: {
+            hasActiveComp: true,
+            comp: {
+              id: 31,
+              name: "Copy Fail Comp",
+              width: 1920,
+              height: 1080,
+              frameRate: 30,
+              duration: 5,
+              numLayers: 1,
+            },
+            projectPath: missingProjectPath,
+            playheadSec: 0,
+            timecode: "00:00:00:00",
+            workAreaStartSec: 0,
+            workAreaDurationSec: 5,
+            selectedLayers: [],
+          },
+        });
+      }
+      if (method === AE_METHODS.RENDER_OVERLAY && params.mode === "preflight_render") {
+        return JSON.stringify({
+          ok: true,
+          data: { compName: "Copy Fail Comp", missingFootage: [], rqCollisions: [] },
+        });
+      }
+      throw new Error(`Unexpected method ${method}`);
+    });
+
+    const spawnImpl = vi.fn();
+    const adapter = new AeCepHostAdapter({
+      evalScript,
+      tempDir: dir,
+      findAerenderImpl: async () => "/usr/bin/aerender",
+      aerenderRunner: (opts) =>
+        runAerenderClip({
+          ...opts,
+          useTempProjectCopy: true,
+          copyProjectImpl: async () => {
+            throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+          },
+          spawnImpl,
+        }),
+    });
+
+    await expect(
+      adapter.execute(
+        AE_METHODS.CAPTURE_CLIP,
+        {
+          startSec: 0,
+          endSec: 2,
+          outputPath: existingOutput,
+          allowFilmstripFallback: false,
+        },
+        readCtx,
+      ),
+    ).rejects.toMatchObject({
+      code: "ERR_HOST_EXECUTION",
+      message: expect.stringMatching(/copy After Effects project to private temp path/i),
+    });
+
+    expect(spawnImpl).not.toHaveBeenCalled();
+    expect(await fs.readFile(existingOutput)).toEqual(originalBytes);
+  });
 });

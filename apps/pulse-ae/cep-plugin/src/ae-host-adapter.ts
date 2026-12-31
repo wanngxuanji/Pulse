@@ -1555,6 +1555,15 @@ export class AeCepHostAdapter implements HostAdapter {
           ctx.signal,
         );
         await fs.mkdir(path.dirname(targetOutputPath), { recursive: true });
+        let preExisting: ExistingFileFingerprint | null = null;
+        try {
+          const existingStat = await fs.stat(targetOutputPath);
+          if (existingStat.isFile()) {
+            preExisting = { size: existingStat.size, mtimeMs: existingStat.mtimeMs };
+          }
+        } catch {
+          preExisting = null;
+        }
         try {
           const runResult = await this.aerenderRunner({
             aerenderPath: aerenderBinary,
@@ -1643,15 +1652,10 @@ export class AeCepHostAdapter implements HostAdapter {
           }
           return validated.data;
         } catch (err) {
-          // Review Focus #2: Always delete any partial temp file cleanly on failure,
-          // but preserve a pre-existing caller-supplied outputPath when aerenderRunner
-          // rejected before spawning (e.g., ENOENT / ERR_DEPENDENCY_MISSING or invalid params).
-          const isPreInvocationRejection =
-            err instanceof PulseError &&
-            (err.code === "ERR_DEPENDENCY_MISSING" || err.code === "ERR_INVALID_PARAMS");
-          if (!isPreInvocationRejection) {
-            await fs.unlink(targetOutputPath).catch(() => undefined);
-          }
+          // Review Focus #2: Always delete any partial/newly written temp file on failure,
+          // while preserving an unmodified pre-existing caller-supplied outputPath
+          // (including pre-spawn failures such as temp .aep copy errors or ENOENT).
+          await cleanupPartialOutput(targetOutputPath, preExisting, err);
           if (ctx.signal?.aborted) {
             throw err;
           }
