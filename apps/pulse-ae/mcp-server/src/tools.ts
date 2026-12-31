@@ -459,7 +459,7 @@ export function registerAeTools(
   registerJsonTool(server, invoker, {
     name: "ae_get_comp_detail",
     description:
-      "Inspect a composition and paginate through its layer summaries (index, type, timing, parent, applied effects).",
+      "Inspect a composition and paginate through its layer summaries (index, type, timing, parent, applied effects, blendMode, trackMatteType/matteLayerIndex, 3D/motionBlur/solo/shy/locked flags, and precomp sourceCompId/sourceName).",
     method: AE_METHODS.GET_COMP_DETAIL,
     annotations: READ_ANNOTATIONS,
     inputSchema: AeGetCompDetailParamsSchema,
@@ -469,7 +469,7 @@ export function registerAeTools(
   registerJsonTool(server, invoker, {
     name: "ae_get_layer_properties",
     description:
-      "Read a layer's property tree (transform, effects, values, keyframe counts, and expressions) up to maxDepth.",
+      "Read a layer's property tree (transform, effects, values, keyframe counts, expressions, and isModified) up to maxDepth (1–12), with optional includeKeyframes (capped by maxKeyframesPerProperty), includeShapePaths (Bezier paths and TextDocument typography), and nonDefaultOnly filtering.",
     method: AE_METHODS.GET_LAYER_PROPERTIES,
     annotations: READ_ANNOTATIONS,
     inputSchema: AeGetLayerPropertiesParamsSchema,

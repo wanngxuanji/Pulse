@@ -9,7 +9,9 @@ import { deflateSync, inflateSync } from "node:zlib";
 import {
   AE_METHODS,
   AeCaptureFrameResultSchema,
+  AeCompDetailResultSchema,
   AeGetEditContextResultSchema,
+  AeLayerPropertiesResultSchema,
   PulseError,
   type ExecutionContext,
 } from "@pulse/protocol";
@@ -2445,7 +2447,7 @@ describe("AE host DOM, audio switch, and introspection hardening", () => {
       },
     });
 
-    return { vmCtx, appObj, CompItem, AVLayer, ShapeLayer };
+    return { vmCtx, appObj, CompItem, AVLayer, TextLayer, ShapeLayer };
   }
 
   it("toggles audioEnabled independently of enabled, refuses audioEnabled:true when hasAudio is false, and summarizes audioEnabled/hasAudio/hasVideo", async () => {
@@ -4147,5 +4149,761 @@ describe("Task 1.5: AE Typography, TextAnimator, Expression, Keyframe & Matte Fi
         },
       ],
     });
+  });
+});
+
+describe("Task 2.0: Full .aep Deep Introspection (ae.get_comp_detail, ae.get_layer_properties)", () => {
+  beforeAll(() => {
+    execFileSync(process.execPath, [hostBuildScript], { cwd: pluginRoot, stdio: "pipe" });
+  });
+
+  it("extracts layer metadata (blendMode, AE 23+ & legacy trackMatte, flags, precomp sourceCompId) safely without throwing on Solid/Camera/Light/missing footage", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    function CompItem() {}
+    function AVLayer() {}
+    function CameraLayer() {}
+    function LightLayer() {}
+
+    const nestedComp = { id: 42, name: "Card Precomp", numLayers: 2 };
+    Object.setPrototypeOf(nestedComp, CompItem.prototype);
+
+    const BlendingMode = {
+      NORMAL: 5212,
+      DISSOLVE: 5213,
+      DARKEN: 5214,
+      MULTIPLY: 5215,
+      COLOR_BURN: 5216,
+      LINEAR_BURN: 5217,
+      LIGHTEN: 5218,
+      SCREEN: 5219,
+      COLOR_DODGE: 5220,
+      LINEAR_DODGE: 5221,
+      ADD: 5222,
+      OVERLAY: 5223,
+      SOFT_LIGHT: 5224,
+      HARD_LIGHT: 5225,
+      VIVID_LIGHT: 5226,
+      LINEAR_LIGHT: 5227,
+      DIFFERENCE: 5228,
+      EXCLUSION: 5229,
+      HUE: 5230,
+      SATURATION: 5231,
+      COLOR: 5232,
+      LUMINOSITY: 5233,
+    };
+    const TrackMatteType = {
+      NO_TRACK_MATTE: 5012,
+      ALPHA: 5013,
+      ALPHA_INVERTED: 5014,
+      LUMA: 5015,
+      LUMA_INVERTED: 5016,
+    };
+
+    // Layer 1: Top layer with legacy matte (no trackMatteLayer, index=1 -> matteLayerIndex: null) + Solid source
+    const solidLayer = {
+      index: 1,
+      name: "BG Solid",
+      enabled: true,
+      inPoint: 0,
+      outPoint: 10,
+      startTime: 0,
+      parent: null,
+      blendingMode: BlendingMode.NORMAL,
+      trackMatteType: TrackMatteType.ALPHA,
+      motionBlur: false,
+      threeDLayer: false,
+      collapseTransformation: false,
+      solo: false,
+      shy: true,
+      locked: true,
+      source: { id: 10, name: "Dark Solid", mainSource: { color: [0, 0, 0] } },
+      numProperties: 0,
+      property: () => null,
+    };
+    Object.setPrototypeOf(solidLayer, AVLayer.prototype);
+
+    // Layer 2: AE 23+ precomp layer with explicit non-adjacent trackMatteLayer (index 5)
+    const precompLayer = {
+      index: 2,
+      name: "Hero Card",
+      enabled: true,
+      inPoint: 0,
+      outPoint: 6,
+      startTime: 0,
+      parent: { index: 1 },
+      blendingMode: BlendingMode.SCREEN,
+      trackMatteType: TrackMatteType.ALPHA_INVERTED,
+      trackMatteLayer: { index: 5 },
+      motionBlur: true,
+      threeDLayer: true,
+      collapseTransformation: true,
+      solo: true,
+      shy: false,
+      locked: false,
+      source: nestedComp,
+      numProperties: 0,
+      property: () => null,
+    };
+    Object.setPrototypeOf(precompLayer, AVLayer.prototype);
+
+    // Layer 3: Legacy AE (<23) track matte without trackMatteLayer -> falls back to layer.index - 1 = 2
+    const legacyMatteLayer = {
+      index: 3,
+      name: "Legacy Luma Masked",
+      enabled: true,
+      inPoint: 0,
+      outPoint: 6,
+      startTime: 0,
+      parent: null,
+      blendingMode: BlendingMode.ADD,
+      trackMatteType: TrackMatteType.LUMA,
+      source: { id: 77, name: "clip.mov", footageMissing: true },
+      numProperties: 0,
+      property: () => null,
+    };
+    Object.setPrototypeOf(legacyMatteLayer, AVLayer.prototype);
+
+    // Layer 4: Camera layer with throwing source/blendingMode/trackMatteType getters
+    const cameraLayer: Record<string, unknown> = {
+      index: 4,
+      name: "Main Camera",
+      enabled: true,
+      inPoint: 0,
+      outPoint: 10,
+      startTime: 0,
+      parent: null,
+      threeDLayer: true,
+      numProperties: 0,
+      property: () => null,
+      get source() {
+        throw new Error("Camera has no source");
+      },
+      get blendingMode() {
+        throw new Error("Camera has no blendingMode");
+      },
+      get trackMatteType() {
+        throw new Error("Camera has no trackMatteType");
+      },
+    };
+    Object.setPrototypeOf(cameraLayer, CameraLayer.prototype);
+
+    // Layer 5: Light layer with NO_TRACK_MATTE and null source
+    const lightLayer = {
+      index: 5,
+      name: "Key Light",
+      enabled: true,
+      inPoint: 0,
+      outPoint: 10,
+      startTime: 0,
+      parent: null,
+      trackMatteType: TrackMatteType.NO_TRACK_MATTE,
+      source: null,
+      numProperties: 0,
+      property: () => null,
+    };
+    Object.setPrototypeOf(lightLayer, LightLayer.prototype);
+
+    const allLayers = [solidLayer, precompLayer, legacyMatteLayer, cameraLayer, lightLayer];
+    const comp = {
+      id: 1,
+      name: "Deep Comp",
+      width: 1920,
+      height: 1080,
+      frameRate: 30,
+      duration: 10,
+      pixelAspect: 1,
+      time: 0,
+      numLayers: allLayers.length,
+      selectedLayers: [],
+      resolutionFactor: [1, 1],
+      layer: (idx: number) => allLayers[idx - 1],
+    };
+    Object.setPrototypeOf(comp, CompItem.prototype);
+
+    const vmCtx = vm.createContext({
+      $: { global: {} },
+      app: {
+        version: "25.1.0",
+        effects: [],
+        project: {
+          file: { name: "Deep.aep", fsName: "D:\\Projects\\Deep.aep" },
+          numItems: 2,
+          activeItem: comp,
+          item: (idx: number) => (idx === 1 ? comp : nestedComp),
+        },
+      },
+      CompItem,
+      AVLayer,
+      TextLayer: function TextLayer() {},
+      ShapeLayer: function ShapeLayer() {},
+      CameraLayer,
+      LightLayer,
+      BlendingMode,
+      TrackMatteType,
+      PropertyType: { PROPERTY: 6212, INDEXED_GROUP: 6213, NAMED_GROUP: 6214 },
+      PropertyValueType: { NO_VALUE: 6412 },
+    });
+    vm.runInContext(bundle, vmCtx);
+    const dispatch = vmCtx.__pulseAeDispatch as (payload: string) => string;
+
+    const res = JSON.parse(
+      dispatch(JSON.stringify({ method: AE_METHODS.GET_COMP_DETAIL, params: {} })),
+    ) as { ok: boolean; data: unknown };
+    expect(res.ok).toBe(true);
+    const parsed = AeCompDetailResultSchema.parse(res.data);
+    expect(parsed.layers).toHaveLength(5);
+
+    // Layer 1: Solid, index 1 legacy matte -> matteLayerIndex null, no sourceCompId
+    expect(parsed.layers[0]).toMatchObject({
+      index: 1,
+      layerType: "solid",
+      blendMode: "normal",
+      trackMatteType: "alpha",
+      matteLayerIndex: null,
+      motionBlur: false,
+      threeD: false,
+      collapseTransformation: false,
+      solo: false,
+      shy: true,
+      locked: true,
+      sourceName: "Dark Solid",
+    });
+    expect(parsed.layers[0]?.sourceCompId).toBeUndefined();
+
+    // Layer 2: Precomp with AE 23+ trackMatteLayer.index = 5
+    expect(parsed.layers[1]).toMatchObject({
+      index: 2,
+      blendMode: "screen",
+      trackMatteType: "alpha_inverted",
+      matteLayerIndex: 5,
+      motionBlur: true,
+      threeD: true,
+      collapseTransformation: true,
+      solo: true,
+      shy: false,
+      locked: false,
+      sourceCompId: 42,
+      sourceName: "Card Precomp",
+    });
+
+    // Layer 3: Legacy matte fallback (index 3 -> 2), missing footage does not throw
+    expect(parsed.layers[2]).toMatchObject({
+      index: 3,
+      blendMode: "add",
+      trackMatteType: "luma",
+      matteLayerIndex: 2,
+      sourceName: "clip.mov",
+    });
+    expect(parsed.layers[2]?.sourceCompId).toBeUndefined();
+
+    // Layer 4: Camera with throwing getters handled cleanly
+    expect(parsed.layers[3]).toMatchObject({
+      index: 4,
+      layerType: "camera",
+      threeD: true,
+    });
+    expect(parsed.layers[3]?.blendMode).toBeUndefined();
+    expect(parsed.layers[3]?.trackMatteType).toBeUndefined();
+    expect(parsed.layers[3]?.sourceCompId).toBeUndefined();
+    expect(parsed.layers[3]?.sourceName).toBeUndefined();
+
+    // Layer 5: Light with NO_TRACK_MATTE -> none / null
+    expect(parsed.layers[4]).toMatchObject({
+      index: 5,
+      layerType: "light",
+      trackMatteType: "none",
+      matteLayerIndex: null,
+    });
+    expect(parsed.layers[4]?.sourceCompId).toBeUndefined();
+  });
+
+  it("extracts bounded keyframes, temporal/spatial ease, Bezier shapes, TextDocument typography, and applies nonDefaultOnly filtering in get_layer_properties", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const PropertyValueType = {
+      NO_VALUE: 6412,
+      ThreeD_SPATIAL: 6413,
+      ThreeD: 6414,
+      TwoD_SPATIAL: 6415,
+      TwoD: 6416,
+      OneD: 6417,
+      COLOR: 6418,
+      CUSTOM_VALUE: 6419,
+      MARKER: 6420,
+      LAYER_INDEX: 6421,
+      MASK_INDEX: 6422,
+      SHAPE: 6423,
+      TEXT_DOCUMENT: 6424,
+    };
+    const KeyframeInterpolationType = {
+      LINEAR: 6612,
+      BEZIER: 6613,
+      HOLD: 6614,
+    };
+    const ParagraphJustification = {
+      LEFT_JUSTIFY: 7413,
+      RIGHT_JUSTIFY: 7414,
+      CENTER_JUSTIFY: 7415,
+      FULL_JUSTIFY_LASTLINE_LEFT: 7416,
+      FULL_JUSTIFY_LASTLINE_RIGHT: 7417,
+      FULL_JUSTIFY_LASTLINE_CENTER: 7418,
+      FULL_JUSTIFY_LASTLINE_FULL: 7419,
+    };
+    const FontCapsOption = {
+      FONT_NORMAL_CAPS: 1,
+      FONT_ALL_CAPS: 2,
+      FONT_ALL_SMALL_CAPS: 3,
+      FONT_SMALL_CAPS: 4,
+    };
+
+    // Animated spatial Position with 5 keyframes (to test maxKeyframesPerProperty truncation + Hold ease throw)
+    const positionProp = {
+      name: "Position",
+      matchName: "ADBE Position",
+      propertyType: 6212,
+      propertyValueType: PropertyValueType.ThreeD_SPATIAL,
+      value: [960, 540, 0],
+      numKeys: 5,
+      isModified: true,
+      expressionEnabled: false,
+      keyTime: (k: number) => (k - 1) * 0.5,
+      keyValue: (k: number) => [100 * k, 200 * k, 0],
+      keyInInterpolationType: (k: number) =>
+        k === 2 ? KeyframeInterpolationType.HOLD : KeyframeInterpolationType.BEZIER,
+      keyOutInterpolationType: (k: number) =>
+        k === 1 ? KeyframeInterpolationType.LINEAR : KeyframeInterpolationType.BEZIER,
+      keyInTemporalEase: (k: number) => {
+        if (k === 2) {
+          throw new Error("Hold keyframe has no temporal ease");
+        }
+        return [{ speed: 0, influence: 0.01 }]; // should clamp to 0.1
+      },
+      keyOutTemporalEase: (k: number) => {
+        if (k === 2) {
+          throw new Error("Hold keyframe has no temporal ease");
+        }
+        return [{ speed: 250, influence: 150 }]; // should clamp to 100
+      },
+      keyInSpatialTangent: (k: number) => {
+        if (k === 2) {
+          throw new Error("Spatial tangent unavailable");
+        }
+        return [-40, 0, 0];
+      },
+      keyOutSpatialTangent: () => [40, 0, 0],
+    };
+
+    // Unmodified Opacity (should be pruned by nonDefaultOnly)
+    const unmodifiedOpacity = {
+      name: "Opacity",
+      matchName: "ADBE Opacity",
+      propertyType: 6212,
+      propertyValueType: PropertyValueType.OneD,
+      value: 100,
+      numKeys: 0,
+      isModified: false,
+      expressionEnabled: false,
+    };
+
+    // Expression-bearing Rotation (not marked isModified, 0 keys, but expressionEnabled: true -> retained!)
+    const exprRotation = {
+      name: "Rotation",
+      matchName: "ADBE Rotate Z",
+      propertyType: 6212,
+      propertyValueType: PropertyValueType.OneD,
+      value: 0,
+      numKeys: 0,
+      isModified: false,
+      canSetExpression: true,
+      expressionEnabled: true,
+      expression: "time * 30",
+    };
+
+    // Non-spatial keyed Scale (isModified: false, expressionEnabled: false, numKeys: 1 -> retained, no spatial tangents!)
+    const keyedScale = {
+      name: "Scale",
+      matchName: "ADBE Scale",
+      propertyType: 6212,
+      propertyValueType: PropertyValueType.TwoD,
+      value: [100, 100],
+      numKeys: 1,
+      isModified: false,
+      expressionEnabled: false,
+      keyTime: () => 0,
+      keyValue: () => [100, 100],
+      keyInInterpolationType: () => KeyframeInterpolationType.LINEAR,
+      keyOutInterpolationType: () => KeyframeInterpolationType.LINEAR,
+      keyInSpatialTangent: () => [99, 99], // must NOT be emitted on TwoD (non-spatial)
+      keyOutSpatialTangent: () => [99, 99],
+    };
+
+    const transformGroup = {
+      name: "Transform",
+      matchName: "ADBE Transform Group",
+      propertyType: 6214,
+      isModified: true,
+      numProperties: 4,
+      property: (idx: number) =>
+        idx === 1
+          ? positionProp
+          : idx === 2
+            ? unmodifiedOpacity
+            : idx === 3
+              ? exprRotation
+              : idx === 4
+                ? keyedScale
+                : null,
+    };
+
+    // Unmodified group (all children unmodified -> pruned by nonDefaultOnly)
+    const audioLevels = {
+      name: "Audio Levels",
+      matchName: "ADBE Audio Levels",
+      propertyType: 6212,
+      propertyValueType: PropertyValueType.TwoD,
+      value: [0, 0],
+      numKeys: 0,
+      isModified: false,
+      expressionEnabled: false,
+    };
+    const audioGroup = {
+      name: "Audio",
+      matchName: "ADBE Audio Group",
+      propertyType: 6214,
+      isModified: false,
+      numProperties: 1,
+      property: (idx: number) => (idx === 1 ? audioLevels : null),
+    };
+
+    // SHAPE path property (animated with 2 keys)
+    const shapeProp = {
+      name: "Path",
+      matchName: "ADBE Vector Shape",
+      propertyType: 6212,
+      propertyValueType: PropertyValueType.SHAPE,
+      value: {
+        vertices: [
+          [0, 0],
+          [100, 0],
+          [100, 50],
+        ],
+        inTangents: [
+          [0, 0],
+          [-10, 0],
+          [0, -10],
+        ],
+        outTangents: [
+          [10, 0],
+          [0, 10],
+          [-10, 0],
+        ],
+        closed: true,
+      },
+      numKeys: 2,
+      isModified: false,
+      expressionEnabled: false,
+      keyTime: (k: number) => k - 1,
+      keyValue: (k: number) => ({
+        vertices: [
+          [0, 0],
+          [100 * k, 0],
+        ],
+        inTangents: [],
+        outTangents: [],
+        closed: false,
+      }),
+      keyInInterpolationType: () => KeyframeInterpolationType.LINEAR,
+      keyOutInterpolationType: () => KeyframeInterpolationType.LINEAR,
+    };
+    const shapeGroup = {
+      name: "Contents",
+      matchName: "ADBE Root Vectors Group",
+      propertyType: 6214,
+      isModified: false,
+      numProperties: 1,
+      property: (idx: number) => (idx === 1 ? shapeProp : null),
+    };
+
+    // TEXT_DOCUMENT property where fillColor throws when applyFill === false
+    const textDocObj = {
+      text: "HELLO PULSE",
+      font: "Inter-Bold",
+      fontSize: 64,
+      applyFill: false,
+      get fillColor() {
+        throw new Error("fillColor unreadable when applyFill is false");
+      },
+      applyStroke: true,
+      strokeColor: [1.5, -0.2, 0.5], // should clamp to [1, 0, 0.5]
+      strokeWidth: 3,
+      strokeOverFill: true,
+      tracking: 25,
+      leading: 72,
+      autoLeading: false,
+      justification: ParagraphJustification.CENTER_JUSTIFY,
+      horizontalScale: 1,
+      verticalScale: 1.1,
+      baselineShift: -2,
+      fontCapsOption: FontCapsOption.FONT_ALL_CAPS,
+      fauxBold: false,
+      fauxItalic: true,
+    };
+    const sourceTextProp = {
+      name: "Source Text",
+      matchName: "ADBE Text Document",
+      propertyType: 6212,
+      propertyValueType: PropertyValueType.TEXT_DOCUMENT,
+      value: textDocObj,
+      numKeys: 0,
+      isModified: false,
+      expressionEnabled: false,
+    };
+    const textGroup = {
+      name: "Text",
+      matchName: "ADBE Text Properties",
+      propertyType: 6214,
+      isModified: false,
+      numProperties: 1,
+      property: (idx: number) => (idx === 1 ? sourceTextProp : null),
+    };
+
+    const testLayer = {
+      index: 1,
+      name: "Hero Layer",
+      numProperties: 4,
+      property: (idx: number) =>
+        idx === 1
+          ? transformGroup
+          : idx === 2
+            ? audioGroup
+            : idx === 3
+              ? shapeGroup
+              : idx === 4
+                ? textGroup
+                : null,
+    };
+    const comp = {
+      id: 1,
+      name: "Introspect Comp",
+      width: 1920,
+      height: 1080,
+      frameRate: 30,
+      duration: 5,
+      pixelAspect: 1,
+      time: 0,
+      numLayers: 1,
+      selectedLayers: [],
+      resolutionFactor: [1, 1],
+      layer: () => testLayer,
+    };
+
+    function CompItem() {}
+    function TextLayer() {}
+    Object.setPrototypeOf(comp, CompItem.prototype);
+    Object.setPrototypeOf(testLayer, TextLayer.prototype);
+
+    const vmCtx = vm.createContext({
+      $: { global: {} },
+      app: {
+        version: "26.5.0",
+        effects: [],
+        project: {
+          file: { name: "Introspect.aep", fsName: "D:\\Projects\\Introspect.aep" },
+          numItems: 1,
+          activeItem: comp,
+          item: (idx: number) => (idx === 1 ? comp : null),
+          itemByID: (id: number) => (id === 1 ? comp : null),
+        },
+      },
+      CompItem,
+      AVLayer: function AVLayer() {},
+      TextLayer,
+      ShapeLayer: function ShapeLayer() {},
+      CameraLayer: function CameraLayer() {},
+      LightLayer: function LightLayer() {},
+      PropertyType: { PROPERTY: 6212, INDEXED_GROUP: 6213, NAMED_GROUP: 6214 },
+      PropertyValueType,
+      KeyframeInterpolationType,
+      ParagraphJustification,
+      FontCapsOption,
+      File: function File(this: { fsName: string }, p: string) {
+        this.fsName = p;
+      },
+      KeyframeEase: function KeyframeEase(
+        this: { speed: number; influence: number },
+        speed: number,
+        influence: number,
+      ) {
+        this.speed = speed;
+        this.influence = influence;
+      },
+    });
+    vm.runInContext(bundle, vmCtx);
+    const dispatch = vmCtx.__pulseAeDispatch as (payload: string) => string;
+
+    // 1. Default call: backward compatible — no keyframes, no shape value, no textDocument, all groups present
+    const defaultRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.GET_LAYER_PROPERTIES,
+          params: { layerIndex: 1 },
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+    expect(defaultRes.ok).toBe(true);
+    const defaultParsed = AeLayerPropertiesResultSchema.parse(defaultRes.data);
+    expect(defaultParsed.properties.map((p) => p.matchName)).toEqual([
+      "ADBE Transform Group",
+      "ADBE Audio Group",
+      "ADBE Root Vectors Group",
+      "ADBE Text Properties",
+    ]);
+    const defaultPos = defaultParsed.properties[0]?.children?.[0];
+    expect(defaultPos?.isModified).toBe(true);
+    expect(defaultPos?.keyframes).toBeUndefined();
+    expect(defaultPos?.keyframesTruncated).toBeUndefined();
+    const defaultShape = defaultParsed.properties[2]?.children?.[0];
+    expect(defaultShape?.value).toBeUndefined();
+    const defaultText = defaultParsed.properties[3]?.children?.[0];
+    expect(defaultText?.value).toBe("HELLO PULSE");
+    expect(defaultText?.textDocument).toBeUndefined();
+
+    // 2. Deep introspection call: includeKeyframes + includeShapePaths + nonDefaultOnly + maxKeyframesPerProperty: 3
+    const deepRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.GET_LAYER_PROPERTIES,
+          params: {
+            layerIndex: 1,
+            maxDepth: 12,
+            includeKeyframes: true,
+            includeShapePaths: true,
+            nonDefaultOnly: true,
+            maxKeyframesPerProperty: 3,
+          },
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+    expect(deepRes.ok).toBe(true);
+    const deepParsed = AeLayerPropertiesResultSchema.parse(deepRes.data);
+
+    // Audio group pruned because all children unmodified; Transform, Contents (SHAPE), Text retained
+    expect(deepParsed.properties.map((p) => p.matchName)).toEqual([
+      "ADBE Transform Group",
+      "ADBE Root Vectors Group",
+      "ADBE Text Properties",
+    ]);
+
+    // Transform: Opacity pruned; Position (keyframed + modified), Rotation (expressionEnabled only), and Scale (keyed non-spatial) retained
+    const transformChildren = deepParsed.properties[0]?.children ?? [];
+    expect(transformChildren.map((c) => c.matchName)).toEqual([
+      "ADBE Position",
+      "ADBE Rotate Z",
+      "ADBE Scale",
+    ]);
+
+    // Non-spatial TwoD Scale must NOT include inSpatialTangent / outSpatialTangent
+    const scaleNode = transformChildren[2];
+    expect(scaleNode?.keyframes?.[0]?.inSpatialTangent).toBeUndefined();
+    expect(scaleNode?.keyframes?.[0]?.outSpatialTangent).toBeUndefined();
+
+    const posNode = transformChildren[0];
+    expect(posNode?.numKeys).toBe(5);
+    expect(posNode?.keyframesTruncated).toBe(true);
+    expect(posNode?.keyframes).toHaveLength(3);
+    expect(posNode?.keyframes?.[0]).toEqual({
+      index: 1,
+      time: 0,
+      value: [100, 200, 0],
+      inInterpolation: "bezier",
+      outInterpolation: "linear",
+      inEase: [{ speed: 0, influence: 0.1 }],
+      outEase: [{ speed: 250, influence: 100 }],
+      inSpatialTangent: [-40, 0, 0],
+      outSpatialTangent: [40, 0, 0],
+    });
+    // Keyframe 2: Hold keyframe whose ease + inSpatialTangent throw -> no crash, graceful omission
+    expect(posNode?.keyframes?.[1]).toEqual({
+      index: 2,
+      time: 0.5,
+      value: [200, 400, 0],
+      inInterpolation: "hold",
+      outInterpolation: "bezier",
+      outSpatialTangent: [40, 0, 0],
+    });
+
+    // Shape node: serialized value + 2 keyframes (not truncated)
+    const shapeNode = deepParsed.properties[1]?.children?.[0];
+    expect(shapeNode?.value).toEqual({
+      vertices: [
+        [0, 0],
+        [100, 0],
+        [100, 50],
+      ],
+      inTangents: [
+        [0, 0],
+        [-10, 0],
+        [0, -10],
+      ],
+      outTangents: [
+        [10, 0],
+        [0, 10],
+        [-10, 0],
+      ],
+      closed: true,
+    });
+    expect(shapeNode?.keyframesTruncated).toBeUndefined();
+    expect(shapeNode?.keyframes).toHaveLength(2);
+    expect(shapeNode?.keyframes?.[1]?.value).toEqual({
+      vertices: [
+        [0, 0],
+        [200, 0],
+      ],
+      inTangents: [],
+      outTangents: [],
+      closed: false,
+    });
+
+    // Text node: value stays string AND textDocument has typography (with throwing fillColor omitted, strokeColor clamped)
+    const textNode = deepParsed.properties[2]?.children?.[0];
+    expect(textNode?.value).toBe("HELLO PULSE");
+    expect(textNode?.textDocument).toEqual({
+      text: "HELLO PULSE",
+      font: "Inter-Bold",
+      fontSize: 64,
+      applyFill: false,
+      strokeColor: [1, 0, 0.5],
+      strokeWidth: 3,
+      applyStroke: true,
+      strokeOverFill: true,
+      tracking: 25,
+      leading: 72,
+      autoLeading: false,
+      justification: "center",
+      horizontalScale: 1,
+      verticalScale: 1.1,
+      baselineShift: -2,
+      allCaps: true,
+      smallCaps: false,
+      fauxBold: false,
+      fauxItalic: true,
+    });
+
+    // 3. Depth cap + nonDefaultOnly: at depth === maxDepth, keep modified group and prune unmodified group
+    const shallowRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.GET_LAYER_PROPERTIES,
+          params: {
+            layerIndex: 1,
+            maxDepth: 1,
+            nonDefaultOnly: true,
+          },
+        }),
+      ),
+    ) as { ok: boolean; data: unknown };
+    expect(shallowRes.ok).toBe(true);
+    const shallowParsed = AeLayerPropertiesResultSchema.parse(shallowRes.data);
+    // Only transformGroup has isModified === true at depth 1 (audioGroup, shapeGroup, textGroup have isModified: false)
+    expect(shallowParsed.properties.map((p) => p.matchName)).toEqual(["ADBE Transform Group"]);
   });
 });

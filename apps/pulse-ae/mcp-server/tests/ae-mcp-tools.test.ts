@@ -485,7 +485,16 @@ describe("@pulse/ae-mcp tools", () => {
     expect(invokeMock).toHaveBeenNthCalledWith(
       4,
       AE_METHODS.GET_LAYER_PROPERTIES,
-      { compName: "Main", layerIndex: 1, maxDepth: 3, includeVectorMaterials: false },
+      {
+        compName: "Main",
+        layerIndex: 1,
+        maxDepth: 3,
+        includeVectorMaterials: false,
+        includeKeyframes: false,
+        includeShapePaths: false,
+        nonDefaultOnly: false,
+        maxKeyframesPerProperty: 50,
+      },
       { tier: "read", timeoutMs: 30_000 },
     );
   });
@@ -2210,5 +2219,157 @@ describe("@pulse/ae-mcp tools", () => {
       },
       { tier: "mutate", timeoutMs: 75_000 },
     );
+  });
+
+  it("advertises and validates v1.4 deep introspection params and rich comp/layer responses", async () => {
+    const richCompDetail = {
+      comp: {
+        id: 1,
+        name: "Main",
+        width: 1920,
+        height: 1080,
+        frameRate: 30,
+        duration: 10,
+        numLayers: 1,
+      },
+      layers: [
+        {
+          index: 1,
+          name: "Card Precomp",
+          layerType: "av",
+          enabled: true,
+          inPoint: 0,
+          outPoint: 6,
+          startTime: 0,
+          parentIndex: null,
+          effectMatchNames: ["ADBE Glow2"],
+          blendMode: "screen",
+          trackMatteType: "alpha_inverted",
+          matteLayerIndex: 2,
+          motionBlur: true,
+          threeD: true,
+          collapseTransformation: true,
+          solo: false,
+          shy: false,
+          locked: false,
+          sourceCompId: 42,
+          sourceName: "Card Inner",
+        },
+      ],
+      totalLayers: 1,
+      nextOffset: null,
+    };
+
+    const richLayerProps = {
+      compName: "Main",
+      layerIndex: 1,
+      layerName: "Headline",
+      properties: [
+        {
+          name: "Text",
+          matchName: "ADBE Text Properties",
+          propertyValueType: "GROUP",
+          numKeys: 0,
+          expressionEnabled: false,
+          children: [
+            {
+              name: "Source Text",
+              matchName: "ADBE Text Document",
+              propertyValueType: "TEXT_DOCUMENT",
+              value: "PULSE",
+              numKeys: 1,
+              expressionEnabled: false,
+              isModified: true,
+              keyframes: [
+                {
+                  index: 1,
+                  time: 0,
+                  value: "PULSE",
+                  inInterpolation: "hold",
+                  outInterpolation: "hold",
+                },
+              ],
+              textDocument: {
+                text: "PULSE",
+                font: "Inter-Bold",
+                fontSize: 72,
+                justification: "center",
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    const { client, invokeMock } = await createHarness(async (method) => {
+      if (method === AE_METHODS.GET_COMP_DETAIL) {
+        return richCompDetail;
+      }
+      if (method === AE_METHODS.GET_LAYER_PROPERTIES) {
+        return richLayerProps;
+      }
+      return {};
+    });
+
+    const { tools } = await client.listTools();
+    const getLayerProps = tools.find((t) => t.name === "ae_get_layer_properties");
+    expect(getLayerProps?.description).toContain("includeKeyframes");
+    expect(getLayerProps?.description).toContain("includeShapePaths");
+    expect(getLayerProps?.description).toContain("nonDefaultOnly");
+    expect(Object.keys(getLayerProps?.inputSchema.properties ?? {}).sort()).toEqual([
+      "compId",
+      "compName",
+      "includeEffects",
+      "includeKeyframes",
+      "includeShapePaths",
+      "includeTransform",
+      "includeVectorMaterials",
+      "layerIndex",
+      "layerName",
+      "maxDepth",
+      "maxKeyframesPerProperty",
+      "nonDefaultOnly",
+    ]);
+
+    const getCompDetail = tools.find((t) => t.name === "ae_get_comp_detail");
+    expect(getCompDetail?.description).toContain("blendMode");
+    expect(getCompDetail?.description).toContain("trackMatte");
+    expect(getCompDetail?.description).toContain("sourceCompId");
+
+    const compRes = await client.callTool({
+      name: "ae_get_comp_detail",
+      arguments: { compName: "Main" },
+    });
+    expect(compRes.isError).toBeFalsy();
+    expect(JSON.parse(getTextBlock(compRes.content as ToolResultContent))).toEqual(richCompDetail);
+
+    const propsRes = await client.callTool({
+      name: "ae_get_layer_properties",
+      arguments: {
+        compName: "Main",
+        layerIndex: 1,
+        maxDepth: 12,
+        includeKeyframes: true,
+        includeShapePaths: true,
+        nonDefaultOnly: true,
+        maxKeyframesPerProperty: 25,
+      },
+    });
+    expect(propsRes.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      AE_METHODS.GET_LAYER_PROPERTIES,
+      {
+        compName: "Main",
+        layerIndex: 1,
+        maxDepth: 12,
+        includeVectorMaterials: false,
+        includeKeyframes: true,
+        includeShapePaths: true,
+        nonDefaultOnly: true,
+        maxKeyframesPerProperty: 25,
+      },
+      { tier: "read", timeoutMs: 30_000 },
+    );
+    expect(JSON.parse(getTextBlock(propsRes.content as ToolResultContent))).toEqual(richLayerProps);
   });
 });

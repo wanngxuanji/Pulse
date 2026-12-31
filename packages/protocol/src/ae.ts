@@ -130,6 +130,95 @@ export const AeEffectInfoSchema = z.object({
 });
 export type AeEffectInfo = z.infer<typeof AeEffectInfoSchema>;
 
+export const AeKeyframeEaseSchema = z.object({
+  speed: z.number().finite(),
+  influence: z.number().finite().min(0.1).max(100),
+});
+export type AeKeyframeEase = z.infer<typeof AeKeyframeEaseSchema>;
+
+export const AeKeyframeInterpNameSchema = z.enum(["linear", "bezier", "hold", "unknown"]);
+export type AeKeyframeInterpName = z.infer<typeof AeKeyframeInterpNameSchema>;
+
+export const AePropertyKeyframeSchema = z.object({
+  index: z.number().int().positive(),
+  time: z.number().finite(),
+  value: z.unknown().optional(),
+  inInterpolation: AeKeyframeInterpNameSchema.optional(),
+  outInterpolation: AeKeyframeInterpNameSchema.optional(),
+  inEase: z.array(AeKeyframeEaseSchema).optional(),
+  outEase: z.array(AeKeyframeEaseSchema).optional(),
+  inSpatialTangent: AeVec2Or3Schema.optional(),
+  outSpatialTangent: AeVec2Or3Schema.optional(),
+});
+export type AePropertyKeyframe = z.infer<typeof AePropertyKeyframeSchema>;
+
+export const AeShapeValueSchema = z.object({
+  vertices: z.array(AeVec2Schema),
+  inTangents: z.array(AeVec2Schema),
+  outTangents: z.array(AeVec2Schema),
+  closed: z.boolean(),
+});
+export type AeShapeValue = z.infer<typeof AeShapeValueSchema>;
+
+export const AeTextDocumentSummarySchema = z.object({
+  text: z.string(),
+  font: z.string().optional(),
+  fontSize: z.number().finite().positive().optional(),
+  fillColor: AeColorRgbSchema.optional(),
+  applyFill: z.boolean().optional(),
+  strokeColor: AeColorRgbSchema.optional(),
+  strokeWidth: z.number().finite().nonnegative().optional(),
+  applyStroke: z.boolean().optional(),
+  strokeOverFill: z.boolean().optional(),
+  tracking: z.number().finite().optional(),
+  leading: z.number().finite().positive().optional(),
+  autoLeading: z.boolean().optional(),
+  justification: AeTextJustificationSchema.optional(),
+  horizontalScale: z.number().finite().positive().optional(),
+  verticalScale: z.number().finite().positive().optional(),
+  baselineShift: z.number().finite().optional(),
+  allCaps: z.boolean().optional(),
+  smallCaps: z.boolean().optional(),
+  fauxBold: z.boolean().optional(),
+  fauxItalic: z.boolean().optional(),
+});
+export type AeTextDocumentSummary = z.infer<typeof AeTextDocumentSummarySchema>;
+
+export const AeBlendModeSchema = z.enum([
+  "normal",
+  "dissolve",
+  "darken",
+  "multiply",
+  "color_burn",
+  "linear_burn",
+  "lighten",
+  "screen",
+  "color_dodge",
+  "linear_dodge",
+  "add",
+  "overlay",
+  "soft_light",
+  "hard_light",
+  "vivid_light",
+  "linear_light",
+  "difference",
+  "exclusion",
+  "hue",
+  "saturation",
+  "color",
+  "luminosity",
+]);
+export type AeBlendMode = z.infer<typeof AeBlendModeSchema>;
+
+export const AeTrackMatteTypeSchema = z.enum([
+  "none",
+  "alpha",
+  "alpha_inverted",
+  "luma",
+  "luma_inverted",
+]);
+export type AeTrackMatteType = z.infer<typeof AeTrackMatteTypeSchema>;
+
 export interface AePropertyNode {
   name: string;
   matchName: string;
@@ -140,6 +229,10 @@ export interface AePropertyNode {
   expression?: string;
   minValue?: number;
   maxValue?: number;
+  keyframes?: AePropertyKeyframe[];
+  keyframesTruncated?: boolean;
+  textDocument?: AeTextDocumentSummary;
+  isModified?: boolean;
   children?: AePropertyNode[];
 }
 
@@ -154,6 +247,10 @@ export const AePropertyNodeSchema: z.ZodType<AePropertyNode> = z.lazy(() =>
     expression: z.string().optional(),
     minValue: z.number().finite().optional(),
     maxValue: z.number().finite().optional(),
+    keyframes: z.array(AePropertyKeyframeSchema).optional(),
+    keyframesTruncated: z.boolean().optional(),
+    textDocument: AeTextDocumentSummarySchema.optional(),
+    isModified: z.boolean().optional(),
     children: z.array(AePropertyNodeSchema).optional(),
   }),
 );
@@ -182,6 +279,17 @@ export const AeLayerSummarySchema = z.object({
   audioEnabled: z.boolean().optional(),
   hasAudio: z.boolean().optional(),
   hasVideo: z.boolean().optional(),
+  blendMode: AeBlendModeSchema.optional(),
+  trackMatteType: AeTrackMatteTypeSchema.optional(),
+  matteLayerIndex: z.number().int().positive().nullable().optional(),
+  motionBlur: z.boolean().optional(),
+  threeD: z.boolean().optional(),
+  collapseTransformation: z.boolean().optional(),
+  solo: z.boolean().optional(),
+  shy: z.boolean().optional(),
+  locked: z.boolean().optional(),
+  sourceCompId: z.number().int().positive().optional(),
+  sourceName: z.string().optional(),
 });
 export type AeLayerSummary = z.infer<typeof AeLayerSummarySchema>;
 
@@ -236,10 +344,14 @@ export const AeGetLayerPropertiesParamsSchema = z.object({
   compName: z.string().min(1).optional(),
   layerIndex: z.number().int().positive().optional(),
   layerName: z.string().min(1).optional(),
-  maxDepth: z.number().int().min(1).max(8).default(4),
+  maxDepth: z.number().int().min(1).max(12).default(4),
   includeTransform: z.boolean().optional(),
   includeEffects: z.boolean().optional(),
   includeVectorMaterials: z.boolean().default(false),
+  includeKeyframes: z.boolean().default(false),
+  includeShapePaths: z.boolean().default(false),
+  nonDefaultOnly: z.boolean().default(false),
+  maxKeyframesPerProperty: z.number().int().min(1).max(200).default(50),
 });
 export type AeGetLayerPropertiesParams = z.infer<typeof AeGetLayerPropertiesParamsSchema>;
 
@@ -378,12 +490,6 @@ export const AeApplyEffectResultSchema = z.object({
 });
 export type AeApplyEffectResult = z.infer<typeof AeApplyEffectResultSchema>;
 
-export const AeKeyframeEaseSchema = z.object({
-  speed: z.number().finite(),
-  influence: z.number().finite().min(0.1).max(100),
-});
-export type AeKeyframeEase = z.infer<typeof AeKeyframeEaseSchema>;
-
 export const AePropertyInterpSchema = z.enum(["linear", "bezier", "hold", "spring", "bounce"]);
 export type AePropertyInterp = z.infer<typeof AePropertyInterpSchema>;
 
@@ -510,32 +616,6 @@ export const AeCaptureFrameResultSchema = z
     }
   });
 export type AeCaptureFrameResult = z.infer<typeof AeCaptureFrameResultSchema>;
-
-export const AeBlendModeSchema = z.enum([
-  "normal",
-  "dissolve",
-  "darken",
-  "multiply",
-  "color_burn",
-  "linear_burn",
-  "lighten",
-  "screen",
-  "color_dodge",
-  "linear_dodge",
-  "add",
-  "overlay",
-  "soft_light",
-  "hard_light",
-  "vivid_light",
-  "linear_light",
-  "difference",
-  "exclusion",
-  "hue",
-  "saturation",
-  "color",
-  "luminosity",
-]);
-export type AeBlendMode = z.infer<typeof AeBlendModeSchema>;
 
 export const AeModifyLayerParamsSchema = z
   .object({
@@ -716,15 +796,6 @@ export const AeMaskShapeSchema = z.object({
   closed: z.boolean().default(true),
 });
 export type AeMaskShape = z.infer<typeof AeMaskShapeSchema>;
-
-export const AeTrackMatteTypeSchema = z.enum([
-  "none",
-  "alpha",
-  "alpha_inverted",
-  "luma",
-  "luma_inverted",
-]);
-export type AeTrackMatteType = z.infer<typeof AeTrackMatteTypeSchema>;
 
 export const AeMaskAndMatteParamsSchema = z
   .object({

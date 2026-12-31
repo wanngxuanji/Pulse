@@ -89,6 +89,7 @@ interface AePropertyBase {
   propertyIndex: number;
   propertyType: number;
   enabled?: boolean;
+  isModified?: boolean;
   remove?(): void;
   property(indexOrName: number | string): AePropertyBase | null;
   canAddToMotionGraphicsTemplate?(comp: AeCompItem): boolean;
@@ -121,11 +122,14 @@ interface AeProperty extends AePropertyBase {
   setValueAtTime(time: number, newValue: unknown): void;
   nearestKeyIndex(time: number): number;
   keyTime?(keyIndex: number): number;
+  keyValue?(keyIndex: number): unknown;
   keyInInterpolationType?(keyIndex: number): number;
   keyOutInterpolationType?(keyIndex: number): number;
   setInterpolationTypeAtKey?(keyIndex: number, inType: number, outType?: number): void;
   keyInTemporalEase?(keyIndex: number): AeKeyframeEaseInstance[];
   keyOutTemporalEase?(keyIndex: number): AeKeyframeEaseInstance[];
+  keyInSpatialTangent?(keyIndex: number): number[];
+  keyOutSpatialTangent?(keyIndex: number): number[];
   setTemporalEaseAtKey(
     keyIndex: number,
     inTemporalEase: AeKeyframeEaseInstance[],
@@ -176,6 +180,7 @@ interface AeLayer {
   nullLayer?: boolean;
   lightType?: number;
   trackMatteType?: number;
+  trackMatteLayer?: AeLayer | null;
   source?: AeSourceItem | null;
   audioLevels?: AeProperty;
   timeRemap?: AeProperty;

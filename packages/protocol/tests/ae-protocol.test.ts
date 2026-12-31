@@ -20,18 +20,22 @@ import {
   AeGetLayerPropertiesParamsSchema,
   AeHealthCheckResultSchema,
   AeKeyframeInputSchema,
+  AeKeyframeInterpNameSchema,
   AeLayerPropertiesResultSchema,
   AeLayerSummarySchema,
   AeListEffectsParamsSchema,
   AeListEffectsResultSchema,
   AeModifyLayerParamsSchema,
   AeProjectStateSchema,
+  AePropertyKeyframeSchema,
   AePropertyNodeSchema,
   AeRenderOverlayParamsSchema,
   AeRenderOverlayResultSchema,
   AeSetPropertyParamsSchema,
   AeSetPropertyResultSchema,
+  AeShapeValueSchema,
   AeTextAnimateParamsSchema,
+  AeTextDocumentSummarySchema,
   AeUndoLastResultSchema,
   ApprovalDecisionSchema,
   ApprovalRequestSchema,
@@ -39,7 +43,11 @@ import {
   type AeEssentialGraphicsParams,
   type AeEssentialGraphicsPropertyInput,
   type AeEssentialGraphicsResult,
+  type AeKeyframeInterpName,
+  type AePropertyKeyframe,
   type AePropertyNode,
+  type AeShapeValue,
+  type AeTextDocumentSummary,
 } from "../src/index.js";
 
 describe("@pulse/protocol AE domain and approval schemas", () => {
@@ -341,8 +349,13 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
       expect(AeGetLayerPropertiesParamsSchema.parse({})).toEqual({
         maxDepth: 4,
         includeVectorMaterials: false,
+        includeKeyframes: false,
+        includeShapePaths: false,
+        nonDefaultOnly: false,
+        maxKeyframesPerProperty: 50,
       });
-      expect(() => AeGetLayerPropertiesParamsSchema.parse({ maxDepth: 9 })).toThrow();
+      expect(AeGetLayerPropertiesParamsSchema.parse({ maxDepth: 12 }).maxDepth).toBe(12);
+      expect(() => AeGetLayerPropertiesParamsSchema.parse({ maxDepth: 13 })).toThrow();
       expect(
         AeLayerPropertiesResultSchema.parse({
           compName: "Main",
@@ -775,6 +788,244 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
       expect(indexTextAnim.units).toBe("index");
 
       expect(() => AeTextAnimateParamsSchema.parse({ units: "pixels" })).toThrow();
+    });
+  });
+
+  describe("v1.4 AE deep introspection schemas", () => {
+    it("validates AeKeyframeInterpNameSchema and AePropertyKeyframeSchema", () => {
+      const interps: AeKeyframeInterpName[] = ["linear", "bezier", "hold", "unknown"];
+      for (const interp of interps) {
+        expect(AeKeyframeInterpNameSchema.parse(interp)).toBe(interp);
+      }
+      expect(() => AeKeyframeInterpNameSchema.parse("spring")).toThrow();
+
+      const kf: AePropertyKeyframe = AePropertyKeyframeSchema.parse({
+        index: 1,
+        time: 0.5,
+        value: [960, 540, 0],
+        inInterpolation: "bezier",
+        outInterpolation: "bezier",
+        inEase: [{ speed: 0, influence: 75 }],
+        outEase: [{ speed: 120, influence: 33.33 }],
+        inSpatialTangent: [0, -100, 0],
+        outSpatialTangent: [0, 100, 0],
+      });
+      expect(kf.index).toBe(1);
+      expect(kf.inSpatialTangent).toEqual([0, -100, 0]);
+
+      expect(AePropertyKeyframeSchema.parse({ index: 2, time: 1.0 }).value).toBeUndefined();
+      expect(() => AePropertyKeyframeSchema.parse({ index: 0, time: 0 })).toThrow();
+      expect(() => AePropertyKeyframeSchema.parse({ index: 1, time: Number.NaN })).toThrow();
+      expect(() =>
+        AePropertyKeyframeSchema.parse({
+          index: 1,
+          time: 0,
+          inEase: [{ speed: 0, influence: 0 }],
+        }),
+      ).toThrow();
+      expect(() =>
+        AePropertyKeyframeSchema.parse({
+          index: 1,
+          time: 0,
+          inSpatialTangent: [10],
+        }),
+      ).toThrow();
+      expect(() =>
+        AePropertyKeyframeSchema.parse({
+          index: 1,
+          time: 0,
+          outSpatialTangent: [1, 2, 3, 4],
+        }),
+      ).toThrow();
+    });
+
+    it("validates AeShapeValueSchema and rejects invalid 2D points", () => {
+      const shape: AeShapeValue = AeShapeValueSchema.parse({
+        vertices: [
+          [0, 0],
+          [100, 0],
+          [100, 100],
+        ],
+        inTangents: [
+          [0, 0],
+          [-20, 0],
+          [0, -20],
+        ],
+        outTangents: [
+          [20, 0],
+          [0, 20],
+          [-20, 0],
+        ],
+        closed: true,
+      });
+      expect(shape.vertices).toHaveLength(3);
+      expect(shape.closed).toBe(true);
+
+      expect(() =>
+        AeShapeValueSchema.parse({
+          vertices: [[0, 0, 0]],
+          inTangents: [],
+          outTangents: [],
+          closed: false,
+        }),
+      ).toThrow();
+    });
+
+    it("validates AeTextDocumentSummarySchema with minimal and full typography fields", () => {
+      const minimal: AeTextDocumentSummary = AeTextDocumentSummarySchema.parse({ text: "" });
+      expect(minimal.text).toBe("");
+
+      const full: AeTextDocumentSummary = AeTextDocumentSummarySchema.parse({
+        text: "PULSE STUDIO",
+        font: "Inter-Bold",
+        fontSize: 72,
+        fillColor: [1, 1, 1],
+        applyFill: true,
+        strokeColor: [0, 0.5, 1],
+        strokeWidth: 2,
+        applyStroke: true,
+        strokeOverFill: false,
+        tracking: 40,
+        leading: 84,
+        autoLeading: false,
+        justification: "center",
+        horizontalScale: 1,
+        verticalScale: 1.05,
+        baselineShift: -4,
+        allCaps: true,
+        smallCaps: false,
+        fauxBold: false,
+        fauxItalic: false,
+      });
+      expect(full.font).toBe("Inter-Bold");
+      expect(full.justification).toBe("center");
+
+      expect(() => AeTextDocumentSummarySchema.parse({ text: "Hi", fontSize: 0 })).toThrow();
+      expect(() => AeTextDocumentSummarySchema.parse({ text: "Hi", strokeWidth: -1 })).toThrow();
+      expect(() =>
+        AeTextDocumentSummarySchema.parse({ text: "Hi", fillColor: [1.5, 0, 0] }),
+      ).toThrow();
+    });
+
+    it("extends AePropertyNodeSchema with keyframes, keyframesTruncated, textDocument, and isModified", () => {
+      const node: AePropertyNode = AePropertyNodeSchema.parse({
+        name: "Source Text",
+        matchName: "ADBE Text Document",
+        propertyValueType: "TEXT_DOCUMENT",
+        value: "Hello",
+        numKeys: 60,
+        expressionEnabled: false,
+        isModified: true,
+        keyframesTruncated: true,
+        keyframes: [
+          {
+            index: 1,
+            time: 0,
+            value: "Hello",
+            inInterpolation: "hold",
+            outInterpolation: "hold",
+          },
+        ],
+        textDocument: {
+          text: "Hello",
+          font: "Inter-Bold",
+          fontSize: 64,
+        },
+      });
+      expect(node.isModified).toBe(true);
+      expect(node.keyframesTruncated).toBe(true);
+      expect(node.keyframes).toHaveLength(1);
+      expect(node.textDocument?.fontSize).toBe(64);
+    });
+
+    it("extends AeLayerSummarySchema with blendMode, trackMatte, flags, and precomp/source metadata", () => {
+      const layer = AeLayerSummarySchema.parse({
+        index: 2,
+        name: "Card Precomp",
+        layerType: "av",
+        enabled: true,
+        inPoint: 0,
+        outPoint: 6,
+        startTime: 0,
+        parentIndex: 1,
+        effectMatchNames: ["ADBE Glow2"],
+        blendMode: "screen",
+        trackMatteType: "alpha_inverted",
+        matteLayerIndex: 1,
+        motionBlur: true,
+        threeD: true,
+        collapseTransformation: true,
+        solo: false,
+        shy: true,
+        locked: false,
+        sourceCompId: 42,
+        sourceName: "Card Inner Comp",
+      });
+      expect(layer.blendMode).toBe("screen");
+      expect(layer.trackMatteType).toBe("alpha_inverted");
+      expect(layer.matteLayerIndex).toBe(1);
+      expect(layer.sourceCompId).toBe(42);
+      expect(layer.sourceName).toBe("Card Inner Comp");
+
+      const noneMatte = AeLayerSummarySchema.parse({
+        index: 1,
+        name: "BG",
+        layerType: "solid",
+        enabled: true,
+        inPoint: 0,
+        outPoint: 6,
+        startTime: 0,
+        effectMatchNames: [],
+        trackMatteType: "none",
+        matteLayerIndex: null,
+      });
+      expect(noneMatte.matteLayerIndex).toBeNull();
+
+      expect(() =>
+        AeLayerSummarySchema.parse({
+          index: 1,
+          name: "Bad",
+          layerType: "av",
+          enabled: true,
+          inPoint: 0,
+          outPoint: 5,
+          startTime: 0,
+          effectMatchNames: [],
+          blendMode: "invalid_mode",
+        }),
+      ).toThrow();
+    });
+
+    it("validates AeGetLayerPropertiesParamsSchema deep introspection options and bounds", () => {
+      const parsed = AeGetLayerPropertiesParamsSchema.parse({
+        layerIndex: 1,
+        maxDepth: 12,
+        includeKeyframes: true,
+        includeShapePaths: true,
+        nonDefaultOnly: true,
+        maxKeyframesPerProperty: 200,
+      });
+      expect(parsed).toEqual({
+        layerIndex: 1,
+        maxDepth: 12,
+        includeVectorMaterials: false,
+        includeKeyframes: true,
+        includeShapePaths: true,
+        nonDefaultOnly: true,
+        maxKeyframesPerProperty: 200,
+      });
+
+      expect(
+        AeGetLayerPropertiesParamsSchema.parse({ maxKeyframesPerProperty: 1 })
+          .maxKeyframesPerProperty,
+      ).toBe(1);
+      expect(() =>
+        AeGetLayerPropertiesParamsSchema.parse({ maxKeyframesPerProperty: 0 }),
+      ).toThrow();
+      expect(() =>
+        AeGetLayerPropertiesParamsSchema.parse({ maxKeyframesPerProperty: 201 }),
+      ).toThrow();
+      expect(() => AeGetLayerPropertiesParamsSchema.parse({ maxDepth: 13 })).toThrow();
     });
   });
 });
