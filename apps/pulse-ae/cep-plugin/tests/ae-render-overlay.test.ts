@@ -6,6 +6,7 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
+import { deflateRawSync, deflateSync, inflateRawSync } from "node:zlib";
 import { FfmpegRunner } from "@pulse/media-engine";
 import { AE_METHODS, PulseError, type ExecutionContext } from "@pulse/protocol";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -96,6 +97,124 @@ function createFakeChildProcess(opts: {
   }, opts.delayMs ?? 5);
 
   return child as unknown as ChildProcess;
+}
+
+const PNG_SIG_TEST = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+function testCrc32(buf: Buffer): number {
+  let crc = 0xffffffff;
+  for (let i = 0; i < buf.length; i += 1) {
+    crc ^= buf[i]!;
+    for (let b = 0; b < 8; b += 1) {
+      crc = (crc & 1) !== 0 ? 0xedb88320 ^ (crc >>> 1) : crc >>> 1;
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function makeSolidRgbaPng(
+  width: number,
+  height: number,
+  rgba: [number, number, number, number],
+): Buffer {
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  const stride = width * 4;
+  const raw = Buffer.alloc(height * (1 + stride));
+  for (let y = 0; y < height; y += 1) {
+    const row = y * (1 + stride);
+    raw[row] = 0;
+    for (let x = 0; x < width; x += 1) {
+      raw[row + 1 + x * 4] = rgba[0];
+      raw[row + 2 + x * 4] = rgba[1];
+      raw[row + 3 + x * 4] = rgba[2];
+      raw[row + 4 + x * 4] = rgba[3];
+    }
+  }
+  const chunk = (type: string, data: Buffer): Buffer => {
+    const t = Buffer.from(type, "ascii");
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length, 0);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(testCrc32(Buffer.concat([t, data])), 0);
+    return Buffer.concat([len, t, data, crc]);
+  };
+  return Buffer.concat([
+    PNG_SIG_TEST,
+    chunk("IHDR", ihdr),
+    chunk("IDAT", deflateSync(raw)),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+function makeSimpleMogrtZip(entries: Array<{ name: string; data: Buffer }>): Buffer {
+  const locals: Buffer[] = [];
+  const cds: Buffer[] = [];
+  let off = 0;
+  for (const e of entries) {
+    const nameBuf = Buffer.from(e.name, "utf8");
+    const comp = deflateRawSync(e.data);
+    const crc = testCrc32(e.data);
+    const lfh = Buffer.alloc(30);
+    lfh.writeUInt32LE(0x04034b50, 0);
+    lfh.writeUInt16LE(20, 4);
+    lfh.writeUInt16LE(0x0800, 6);
+    lfh.writeUInt16LE(8, 8);
+    lfh.writeUInt32LE(crc, 14);
+    lfh.writeUInt32LE(comp.length, 18);
+    lfh.writeUInt32LE(e.data.length, 22);
+    lfh.writeUInt16LE(nameBuf.length, 26);
+    locals.push(lfh, nameBuf, comp);
+
+    const cdh = Buffer.alloc(46);
+    cdh.writeUInt32LE(0x02014b50, 0);
+    cdh.writeUInt16LE(20, 4);
+    cdh.writeUInt16LE(20, 6);
+    cdh.writeUInt16LE(0x0800, 8);
+    cdh.writeUInt16LE(8, 10);
+    cdh.writeUInt32LE(crc, 16);
+    cdh.writeUInt32LE(comp.length, 20);
+    cdh.writeUInt32LE(e.data.length, 24);
+    cdh.writeUInt16LE(nameBuf.length, 28);
+    cdh.writeUInt32LE(off, 42);
+    cds.push(cdh, nameBuf);
+    off += lfh.length + nameBuf.length + comp.length;
+  }
+  const cdBuf = Buffer.concat(cds);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cdBuf.length, 12);
+  eocd.writeUInt32LE(off, 16);
+  return Buffer.concat([...locals, cdBuf, eocd]);
+}
+
+function extractZipEntry(zip: Buffer, targetName: string): Buffer | undefined {
+  const eocdOff = zip.length - 22;
+  const count = zip.readUInt16LE(eocdOff + 10);
+  let pos = zip.readUInt32LE(eocdOff + 16);
+  for (let i = 0; i < count; i += 1) {
+    const method = zip.readUInt16LE(pos + 10);
+    const compSize = zip.readUInt32LE(pos + 20);
+    const nameLen = zip.readUInt16LE(pos + 28);
+    const extraLen = zip.readUInt16LE(pos + 30);
+    const commentLen = zip.readUInt16LE(pos + 32);
+    const localOff = zip.readUInt32LE(pos + 42);
+    const name = zip.subarray(pos + 46, pos + 46 + nameLen).toString("utf8");
+    if (name === targetName) {
+      const lNameLen = zip.readUInt16LE(localOff + 26);
+      const lExtraLen = zip.readUInt16LE(localOff + 28);
+      const start = localOff + 30 + lNameLen + lExtraLen;
+      const raw = zip.subarray(start, start + compSize);
+      return method === 8 ? inflateRawSync(raw) : Buffer.from(raw);
+    }
+    pos += 46 + nameLen + extraLen + commentLen;
+  }
+  return undefined;
 }
 
 function parseAeDispatchScript(script: string): {
@@ -934,7 +1053,7 @@ describe("AeCepHostAdapter ae.render_overlay", () => {
     expect((res.warnings as string[]).some((w) => /fell back to PNG alpha/i.test(w))).toBe(true);
   });
 
-  it("exports format:'mogrt' via ES3 host, forwards templateName & essentialProperties, rejects unsaved project, warns on posterTimeSec, and checks mtime freshness", async () => {
+  it("exports format:'mogrt' via ES3 host, forwards templateName & essentialProperties, rejects unsaved project, captures & patches posterTimeSec before export, and checks mtime freshness", async () => {
     const dir = await makeTempDir();
     const outDir = path.join(dir, "Mogrts");
     const outPath = path.join(outDir, "LowerThird.mogrt");
@@ -943,10 +1062,18 @@ describe("AeCepHostAdapter ae.render_overlay", () => {
     let failUnsupported = false;
     let skipWriteOnOverwrite = false;
     let lastHostParams: Record<string, unknown> | null = null;
+    const callOrder: string[] = [];
+    const oldThumbPng = makeSolidRgbaPng(2, 2, [0, 0, 0, 255]);
+    const capturedPosterPng = makeSolidRgbaPng(4, 4, [200, 40, 80, 255]);
+    const unpatchedMogrtBytes = makeSimpleMogrtZip([
+      { name: "definition.json", data: Buffer.from('{"ok":true}') },
+      { name: "thumb.png", data: oldThumbPng },
+    ]);
 
     const evalScript = vi.fn(async (script: string) => {
       const { method, params } = parseAeDispatchScript(script);
       if (method === AE_METHODS.GET_LIVE_CONTEXT) {
+        callOrder.push("get_live_context");
         return JSON.stringify({
           ok: true,
           data: {
@@ -969,7 +1096,21 @@ describe("AeCepHostAdapter ae.render_overlay", () => {
           },
         });
       }
+      if (method === AE_METHODS.CAPTURE_FRAME) {
+        callOrder.push(`capture_frame:${String(params.time)}`);
+        await fs.writeFile(String(params.outputPath), capturedPosterPng);
+        return JSON.stringify({
+          ok: true,
+          data: {
+            width: 4,
+            height: 4,
+            time: Number(params.time ?? 0),
+            compName: "Lower Third",
+          },
+        });
+      }
       if (method === AE_METHODS.RENDER_OVERLAY && params.mode === "export_mogrt") {
+        callOrder.push("export_mogrt");
         lastHostParams = params;
         if (failUnsupported) {
           return JSON.stringify({
@@ -985,7 +1126,7 @@ describe("AeCepHostAdapter ae.render_overlay", () => {
           ? path.join(path.dirname(String(params.outputPath)), `${tplName}.mogrt`)
           : String(params.outputPath);
         if (!skipWriteOnOverwrite) {
-          await fs.writeFile(actualPath, Buffer.from("PK\x03\x04fake-mogrt-archive"));
+          await fs.writeFile(actualPath, unpatchedMogrtBytes);
         }
         return JSON.stringify({
           ok: true,
@@ -1021,8 +1162,9 @@ describe("AeCepHostAdapter ae.render_overlay", () => {
     });
     expect(lastHostParams).toBeNull();
 
-    // 2. Saved project exports, forwards templateName & essentialProperties, warns on posterTimeSec
+    // 2. Saved project captures poster frame BEFORE export_mogrt, patches thumb.png, and returns updated byteLength
     projectPath = savedProject;
+    callOrder.length = 0;
     const essentialProps = [
       { layerIndex: 1, propertyPath: ["Text", "Source Text"], controllerName: "Headline" },
     ];
@@ -1040,6 +1182,8 @@ describe("AeCepHostAdapter ae.render_overlay", () => {
     );
 
     const expectedActualPath = path.join(outDir, "BrandedLowerThird.mogrt");
+    const patchedStat = await fs.stat(expectedActualPath);
+    expect(callOrder).toEqual(["get_live_context", "capture_frame:1.5", "export_mogrt"]);
     expect(lastHostParams).toMatchObject({
       mode: "export_mogrt",
       templateName: "BrandedLowerThird",
@@ -1056,10 +1200,10 @@ describe("AeCepHostAdapter ae.render_overlay", () => {
       compName: "Lower Third",
       format: "mogrt",
       templateName: "BrandedLowerThird",
-      posterPatched: false,
+      posterPatched: true,
       outputPath: expectedActualPath,
       mimeType: "application/octet-stream",
-      byteLength: Buffer.byteLength("PK\x03\x04fake-mogrt-archive"),
+      byteLength: patchedStat.size,
       width: 1920,
       height: 1080,
       fps: 30,
@@ -1068,9 +1212,13 @@ describe("AeCepHostAdapter ae.render_overlay", () => {
       usedSoftwareFallback: false,
       alphaVerified: null,
     });
-    expect(
-      (res.warnings as string[]).some((w) => /posterTimeSec patching not yet implemented/i.test(w)),
-    ).toBe(true);
+    expect((res.warnings as string[]).some((w) => /not yet implemented/i.test(w))).toBe(false);
+    const patchedDiskZip = await fs.readFile(expectedActualPath);
+    const patchedThumb = extractZipEntry(patchedDiskZip, "thumb.png");
+    expect(patchedThumb).toBeDefined();
+    expect(patchedThumb!.readUInt32BE(16)).toBe(2);
+    expect(patchedThumb!.readUInt32BE(20)).toBe(2);
+    expect(patchedThumb!.equals(oldThumbPng)).toBe(false);
 
     // 3. Stale mtime on pre-existing file when host doesn't rewrite is rejected
     const staleDate = new Date(Date.now() - 10_000);
@@ -1105,6 +1253,87 @@ describe("AeCepHostAdapter ae.render_overlay", () => {
       code: "ERR_HOST_EXECUTION",
       message: expect.stringContaining("exportAsMotionGraphicsTemplate"),
     });
+  });
+
+  it("keeps exported .mogrt intact with posterPatched:false and warning when thumb.png is absent", async () => {
+    const dir = await makeTempDir();
+    const outDir = path.join(dir, "Mogrts");
+    const outPath = path.join(outDir, "NoThumb.mogrt");
+    const noThumbArchive = makeSimpleMogrtZip([
+      { name: "definition.json", data: Buffer.from('{"noThumb":true}') },
+    ]);
+    const capturedPosterPng = makeSolidRgbaPng(4, 4, [10, 200, 30, 255]);
+
+    const evalScript = vi.fn(async (script: string) => {
+      const { method, params } = parseAeDispatchScript(script);
+      if (method === AE_METHODS.GET_LIVE_CONTEXT) {
+        return JSON.stringify({
+          ok: true,
+          data: {
+            hasActiveComp: true,
+            comp: {
+              id: 8,
+              name: "No Thumb Comp",
+              width: 1920,
+              height: 1080,
+              frameRate: 30,
+              duration: 5,
+              numLayers: 1,
+            },
+            projectPath: path.join(dir, "Show.aep"),
+            playheadSec: 0,
+            timecode: "00:00:00:00",
+            workAreaStartSec: 0,
+            workAreaDurationSec: 5,
+            selectedLayers: [],
+          },
+        });
+      }
+      if (method === AE_METHODS.CAPTURE_FRAME) {
+        await fs.writeFile(String(params.outputPath), capturedPosterPng);
+        return JSON.stringify({
+          ok: true,
+          data: { width: 4, height: 4, time: Number(params.time ?? 0), compName: "No Thumb Comp" },
+        });
+      }
+      if (method === AE_METHODS.RENDER_OVERLAY && params.mode === "export_mogrt") {
+        await fs.writeFile(String(params.outputPath), noThumbArchive);
+        return JSON.stringify({
+          ok: true,
+          data: {
+            compName: "No Thumb Comp",
+            templateName: "NoThumb",
+            outputPath: String(params.outputPath),
+            width: 1920,
+            height: 1080,
+            fps: 30,
+            durationSec: 5,
+            exported: true,
+            warnings: [],
+          },
+        });
+      }
+      throw new Error(`Unexpected method ${method}`);
+    });
+
+    const adapter = new AeCepHostAdapter({ evalScript, tempDir: dir });
+    const res = await adapter.execute<Record<string, unknown>, Record<string, unknown>>(
+      AE_METHODS.RENDER_OVERLAY,
+      {
+        format: "mogrt",
+        outputPath: outPath,
+        outputDir: outDir,
+        posterTimeSec: 12, // beyond duration -> clamped with warning
+      },
+      mutateCtx,
+    );
+
+    expect(res.posterPatched).toBe(false);
+    expect(res.byteLength).toBe(noThumbArchive.byteLength);
+    expect(await fs.readFile(outPath)).toEqual(noThumbArchive);
+    const warnings = res.warnings as string[];
+    expect(warnings.some((w) => /clamped/i.test(w))).toBe(true);
+    expect(warnings.some((w) => /No thumb\.png/i.test(w))).toBe(true);
   });
 
   it("reconciles Untitled.mogrt fallback against existing <comp.name>.mogrt for overwrite:false, stale mtime, and mismatched error cleanup", async () => {

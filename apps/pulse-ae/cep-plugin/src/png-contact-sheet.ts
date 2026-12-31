@@ -18,7 +18,7 @@ export interface StitchPngContactSheetOptions {
   maxTileWidth?: number;
 }
 
-interface DecodedRgbaImage {
+export interface DecodedRgbaImage {
   width: number;
   height: number;
   pixels: Buffer;
@@ -36,7 +36,7 @@ const CRC32_TABLE = (() => {
   return table;
 })();
 
-function crc32(buffer: Buffer): number {
+export function crc32(buffer: Buffer): number {
   let c = 0xffffffff;
   for (let i = 0; i < buffer.length; i += 1) {
     c = CRC32_TABLE[(c ^ buffer[i]!) & 0xff]! ^ (c >>> 8);
@@ -64,7 +64,7 @@ function paethPredictor(a: number, b: number, c: number): number {
   return c;
 }
 
-function decodePngToRgba(pngBytes: Buffer): DecodedRgbaImage {
+export function decodePngToRgba(pngBytes: Buffer): DecodedRgbaImage {
   if (!Buffer.isBuffer(pngBytes) || pngBytes.length < 33) {
     throw new PulseError("ERR_INVALID_PARAMS", "Input buffer is too small to be a valid PNG");
   }
@@ -241,7 +241,7 @@ function decodePngToRgba(pngBytes: Buffer): DecodedRgbaImage {
   return { width, height, pixels: rgba };
 }
 
-function resampleRgba(src: DecodedRgbaImage, dstWidth: number, dstHeight: number): Buffer {
+export function resampleRgba(src: DecodedRgbaImage, dstWidth: number, dstHeight: number): Buffer {
   if (src.width === dstWidth && src.height === dstHeight) {
     return src.pixels;
   }
@@ -304,7 +304,7 @@ function resampleRgba(src: DecodedRgbaImage, dstWidth: number, dstHeight: number
   return out;
 }
 
-function encodeRgbaPng(width: number, height: number, pixels: Buffer): Buffer {
+export function encodeRgbaPng(width: number, height: number, pixels: Buffer): Buffer {
   const ihdr = Buffer.allocUnsafe(13);
   ihdr.writeUInt32BE(width, 0);
   ihdr.writeUInt32BE(height, 4);

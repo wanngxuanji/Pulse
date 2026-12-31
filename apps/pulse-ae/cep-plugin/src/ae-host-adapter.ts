@@ -66,6 +66,7 @@ import {
 import { getDefaultVisionHandoffDir, writeVisionHandoffFile } from "@pulse/security";
 import { z } from "zod";
 import { findAerenderBinary, runAerenderClip } from "./aerender-runner.js";
+import { patchMogrtPosterPng } from "./mogrt-thumbnail.js";
 import { stitchPngContactSheet } from "./png-contact-sheet.js";
 
 export type EvalScriptFn = (script: string) => Promise<string>;
@@ -1766,6 +1767,44 @@ export class AeCepHostAdapter implements HostAdapter {
         );
       }
       await fs.mkdir(path.dirname(targetOutputPath), { recursive: true });
+      let posterPngBuffer: Buffer | null = null;
+      let posterPatched: boolean | undefined;
+      if (params.posterTimeSec !== undefined) {
+        let posterCaptureTime = params.posterTimeSec;
+        if (comp.duration > 0 && posterCaptureTime > comp.duration) {
+          posterCaptureTime = Math.max(0, comp.duration - 1 / Math.max(fps, 1));
+          warnings.push(
+            `posterTimeSec (${params.posterTimeSec}s) exceeds composition duration (${comp.duration}s); clamped to ${posterCaptureTime.toFixed(4)}s`,
+          );
+        } else if (comp.duration === 0 && posterCaptureTime > 0) {
+          posterCaptureTime = 0;
+          warnings.push(
+            `posterTimeSec (${params.posterTimeSec}s) exceeds zero composition duration; clamped to 0s`,
+          );
+        }
+        try {
+          await fs.mkdir(this.tempDir, { recursive: true });
+          const captured = await this.captureSingleFrameBytes(
+            params.compId ?? comp.id,
+            params.compName,
+            posterCaptureTime,
+            1,
+            Date.now() + getRemainingBudgetMs(this.captureTimeoutMs),
+            ctx.signal,
+          );
+          posterPngBuffer = captured.bytes;
+        } catch (captureErr) {
+          if (ctx.signal?.aborted) {
+            throw captureErr;
+          }
+          posterPatched = false;
+          const msg = captureErr instanceof Error ? captureErr.message : String(captureErr);
+          warnings.push(
+            `Poster frame capture at ${posterCaptureTime}s failed; .mogrt exported with default thumbnail (${msg})`,
+          );
+        }
+      }
+
       let shouldCleanup = true;
       const cleanupPath = effectiveCheckPath;
       try {
@@ -1832,10 +1871,22 @@ export class AeCepHostAdapter implements HostAdapter {
           warnings.push(...parsedExport.data.warnings);
         }
 
-        let posterPatched: boolean | undefined;
-        if (params.posterTimeSec !== undefined) {
-          warnings.push("posterTimeSec patching not yet implemented");
-          posterPatched = false;
+        if (params.posterTimeSec !== undefined && posterPngBuffer !== null) {
+          try {
+            const patchResult = await patchMogrtPosterPng(actualOutputPath, posterPngBuffer);
+            posterPatched = patchResult.patched;
+            if (patchResult.warning) {
+              warnings.push(patchResult.warning);
+            }
+            if (patchResult.patched) {
+              const patchedStat = await fs.stat(actualOutputPath);
+              statSize = patchedStat.size;
+            }
+          } catch (patchErr) {
+            posterPatched = false;
+            const msg = patchErr instanceof Error ? patchErr.message : String(patchErr);
+            warnings.push(`Poster thumbnail patching failed; keeping original .mogrt (${msg})`);
+          }
         }
 
         const mogrtDuration = Math.max(0, Number(parsedExport.data.durationSec.toFixed(4)));
