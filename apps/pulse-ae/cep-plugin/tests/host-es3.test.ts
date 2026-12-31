@@ -2217,6 +2217,13 @@ describe("ae.essential_graphics & MOGRT export host hardening", () => {
     expect(res.data.outputPath).toBe("D:\\Exports/Lower Third.mogrt");
     expect(env.state.saveCalls).toBe(1);
     expect(callOrder).toEqual(["setTemplateName:Lower Third", "save", "export:dirty=false"]);
+
+    // Verify compiled ES3 bundle avoids left-associative chained ternaries around rawBase
+    const rawBaseLines = bundle.split("\n").filter((line) => line.includes("rawBase"));
+    expect(rawBaseLines.length).toBeGreaterThan(0);
+    for (const line of rawBaseLines) {
+      expect(line).not.toMatch(/\?[^;:\n]*:[^;:\n]*\?/);
+    }
   });
 
   it("rejects ae.render_overlay inside ae.batch_execute and allows ae.essential_graphics without nested undo groups", async () => {

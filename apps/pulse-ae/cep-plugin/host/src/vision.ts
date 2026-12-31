@@ -181,12 +181,10 @@ export function handleRenderOverlay(params: Record<string, unknown>): Record<str
         typeof outFile.fsName === "string" && outFile.fsName.length > 0
           ? basenameFromPath(outFile.fsName)
           : "";
-      var rawBase =
-        unencodedBase.length > 0
-          ? unencodedBase
-          : typeof outFile.name === "string"
-            ? outFile.name
-            : "";
+      var rawBase = unencodedBase;
+      if (rawBase.length === 0 && typeof outFile.name === "string") {
+        rawBase = outFile.name;
+      }
       desiredTemplateName = trimEs3(rawBase.replace(/\.mogrt$/i, ""));
     }
 
