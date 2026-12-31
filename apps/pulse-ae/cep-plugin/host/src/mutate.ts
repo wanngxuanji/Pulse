@@ -1,5 +1,6 @@
 /* eslint-disable no-var */
 import {
+  detectLayerType,
   isArray,
   isCompItem,
   makeHostError,
@@ -13,6 +14,7 @@ import {
 } from "./introspect";
 import {
   applyTextStyleToDocument,
+  clampEaseInfluence,
   resetNeutralTextDocument,
   type UndoGroupOptions,
 } from "./pro-motion";
@@ -58,7 +60,8 @@ function buildEaseArray(
   dimensions: number,
 ): AeKeyframeEaseInstance[] {
   var speed = typeof easeSpec.speed === "number" ? easeSpec.speed : 0;
-  var influence = typeof easeSpec.influence === "number" ? easeSpec.influence : 33.33;
+  var rawInfluence = typeof easeSpec.influence === "number" ? easeSpec.influence : 33.33;
+  var influence = clampEaseInfluence(rawInfluence);
   var out: AeKeyframeEaseInstance[] = [];
   for (var i = 0; i < dimensions; i += 1) {
     out.push(new KeyframeEase(speed, influence));
@@ -70,7 +73,8 @@ function defaultEaseArray(
   dimensions: number,
   influenceOverride?: number,
 ): AeKeyframeEaseInstance[] {
-  var inf = typeof influenceOverride === "number" ? influenceOverride : 33.33;
+  var rawInf = typeof influenceOverride === "number" ? influenceOverride : 33.33;
+  var inf = clampEaseInfluence(rawInf);
   var out: AeKeyframeEaseInstance[] = [];
   for (var i = 0; i < dimensions; i += 1) {
     out.push(new KeyframeEase(0, inf));
@@ -283,6 +287,34 @@ function findEffectParam(effect: AePropertyGroup, paramKey: string): AeProperty 
     }
   }
   return null;
+}
+
+function hasGaussianBlurRepeatEdgeOverride(paramMap: Record<string, unknown> | undefined): boolean {
+  if (!paramMap) {
+    return false;
+  }
+  for (var key in paramMap) {
+    if (!Object.prototype.hasOwnProperty.call(paramMap, key)) {
+      continue;
+    }
+    var lower = key.toLowerCase();
+    if (lower === "repeat edge pixels" || lower === "adbe gaussian blur 2-0003") {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isGaussianBlurMatchOrName(matchName: string, effect: AePropertyGroup): boolean {
+  var m = String(matchName || "").toLowerCase();
+  var em = String(effect.matchName || "").toLowerCase();
+  var en = String(effect.name || "").toLowerCase();
+  return (
+    m === "adbe gaussian blur 2" ||
+    m === "gaussian blur" ||
+    em === "adbe gaussian blur 2" ||
+    en === "gaussian blur"
+  );
 }
 
 function applyEffectParams(
@@ -650,13 +682,13 @@ export function handleApplyEffect(
       }
       var applied = effectsParade.addProperty(targetMatchName) as AePropertyGroup;
       var appliedParams: string[] = [];
-      if (params.params && typeof params.params === "object") {
+      var paramMapObj =
+        params.params && typeof params.params === "object"
+          ? (params.params as Record<string, unknown>)
+          : undefined;
+      if (paramMapObj) {
         try {
-          appliedParams = applyEffectParams(
-            applied,
-            comp,
-            params.params as Record<string, unknown>,
-          );
+          appliedParams = applyEffectParams(applied, comp, paramMapObj);
         } catch (paramErr) {
           try {
             if (typeof applied.remove === "function") {
@@ -666,6 +698,24 @@ export function handleApplyEffect(
             void rollbackErr;
           }
           throw paramErr;
+        }
+      }
+      var layerType = detectLayerType(layer);
+      if (
+        (layerType === "text" || layerType === "shape") &&
+        isGaussianBlurMatchOrName(targetMatchName, applied) &&
+        !hasGaussianBlurRepeatEdgeOverride(paramMapObj)
+      ) {
+        try {
+          var repeatEdgeProp = applied.property("ADBE Gaussian Blur 2-0003") as AeProperty | null;
+          if (!repeatEdgeProp || repeatEdgeProp.propertyType !== PropertyType.PROPERTY) {
+            repeatEdgeProp = applied.property("Repeat Edge Pixels") as AeProperty | null;
+          }
+          if (repeatEdgeProp && repeatEdgeProp.propertyType === PropertyType.PROPERTY) {
+            repeatEdgeProp.setValue(0);
+          }
+        } catch (edgeErr) {
+          void edgeErr;
         }
       }
 
@@ -804,6 +854,64 @@ function lookupLayerPropertyWithFallback(layer: AeLayer, segment: string): AePro
   return null;
 }
 
+function readNodeLabel(node: AePropertyBase | AeLayer): string {
+  try {
+    if (typeof node.name === "string" && node.name.length > 0) {
+      return node.name;
+    }
+  } catch (err) {
+    void err;
+  }
+  return "node";
+}
+
+function describeParentChildren(parent: AePropertyBase | AeLayer): string {
+  var group = parent as AePropertyGroup;
+  var count = 0;
+  try {
+    if (typeof group.numProperties === "number" && isFinite(group.numProperties)) {
+      count = group.numProperties;
+    }
+  } catch (err) {
+    void err;
+    return "";
+  }
+  if (count <= 0 || typeof group.property !== "function") {
+    return "";
+  }
+  var limit = count < 30 ? count : 30;
+  var entries: string[] = [];
+  for (var j = 1; j <= limit; j += 1) {
+    try {
+      var child = group.property(j);
+      if (!child) {
+        continue;
+      }
+      var displayName = "";
+      var matchName = "";
+      if (typeof child.name === "string" && child.name.length > 0) {
+        displayName = child.name;
+      }
+      if (typeof child.matchName === "string" && child.matchName.length > 0) {
+        matchName = child.matchName;
+      }
+      if (displayName.length > 0 && matchName.length > 0) {
+        entries.push("'" + displayName + "' = " + matchName);
+      } else if (displayName.length > 0) {
+        entries.push("'" + displayName + "'");
+      } else if (matchName.length > 0) {
+        entries.push(matchName);
+      }
+    } catch (childErr) {
+      void childErr;
+    }
+  }
+  if (entries.length === 0) {
+    return "";
+  }
+  return " Available children: " + entries.join(", ");
+}
+
 function resolvePropertyPath(
   layer: AeLayer,
   pathRaw: unknown,
@@ -821,11 +929,24 @@ function resolvePropertyPath(
       if (!current) {
         throw makeHostError("ERR_HOST_EXECUTION", "Property segment not found: " + segment);
       }
+      var nextStr: AePropertyBase | null;
       if (i === 0) {
-        current = lookupLayerPropertyWithFallback(layer, segment);
+        nextStr = lookupLayerPropertyWithFallback(layer, segment);
       } else {
-        current = current.property(segment);
+        nextStr = current.property(segment);
       }
+      if (!nextStr) {
+        throw makeHostError(
+          "ERR_HOST_EXECUTION",
+          'Property segment "' +
+            segment +
+            '" not found on "' +
+            readNodeLabel(current) +
+            '".' +
+            describeParentChildren(current),
+        );
+      }
+      current = nextStr;
     } else if (
       typeof segment === "number" &&
       isFinite(segment) &&
@@ -836,7 +957,19 @@ function resolvePropertyPath(
       if (!current) {
         throw makeHostError("ERR_HOST_EXECUTION", "Property index not found: " + String(segment));
       }
-      current = current.property(segment);
+      var nextIdx = current.property(segment);
+      if (!nextIdx) {
+        throw makeHostError(
+          "ERR_HOST_EXECUTION",
+          'Property index "' +
+            String(segment) +
+            '" not found on "' +
+            readNodeLabel(current) +
+            '".' +
+            describeParentChildren(current),
+        );
+      }
+      current = nextIdx;
     } else {
       throw makeHostError(
         "ERR_INVALID_PARAMS",
@@ -902,7 +1035,7 @@ export function handleSetProperty(
         var hasEaseOut = kf.easeOut && typeof kf.easeOut === "object";
         if (hasEaseIn || hasEaseOut) {
           var existingIn: AeKeyframeEaseInstance[] | null = null;
-          if (typeof prop.keyInTemporalEase === "function") {
+          if (keyIndex >= 1 && typeof prop.keyInTemporalEase === "function") {
             try {
               var queriedIn = prop.keyInTemporalEase(keyIndex);
               if (isArray(queriedIn) && queriedIn.length > 0) {
@@ -924,8 +1057,18 @@ export function handleSetProperty(
           var outEase: AeKeyframeEaseInstance[];
           if (hasEaseOut) {
             outEase = buildEaseArray(kf.easeOut as Record<string, unknown>, dims);
-          } else if (typeof prop.keyOutTemporalEase === "function") {
-            outEase = prop.keyOutTemporalEase(keyIndex);
+          } else if (keyIndex >= 1 && typeof prop.keyOutTemporalEase === "function") {
+            try {
+              var queriedOut = prop.keyOutTemporalEase(keyIndex);
+              if (isArray(queriedOut) && queriedOut.length > 0) {
+                outEase = queriedOut;
+              } else {
+                outEase = defaultEaseArray(dims);
+              }
+            } catch (outErr) {
+              void outErr;
+              outEase = defaultEaseArray(dims);
+            }
           } else {
             outEase = defaultEaseArray(dims);
           }
@@ -952,7 +1095,7 @@ export function handleSetProperty(
           );
         } else if (interp === "bezier") {
           var bezierDims = fallbackDims;
-          if (typeof prop.keyInTemporalEase === "function") {
+          if (keyIndex >= 1 && typeof prop.keyInTemporalEase === "function") {
             try {
               var q = prop.keyInTemporalEase(keyIndex);
               if (isArray(q) && q.length > 0) {
@@ -984,6 +1127,11 @@ export function handleSetProperty(
       } else if (typeof params.expression === "string") {
         prop.expression = params.expression;
         prop.expressionEnabled = true;
+        try {
+          void prop.value;
+        } catch (evalErr) {
+          void evalErr;
+        }
       } else {
         throw makeHostError("ERR_INVALID_PARAMS", "expression must be a string or null");
       }
@@ -998,6 +1146,11 @@ export function handleSetProperty(
           : undefined;
       prop.expression = buildSpringOrBounceExpression(interp, springCfg);
       prop.expressionEnabled = true;
+      try {
+        void prop.value;
+      } catch (springEvalErr) {
+        void springEvalErr;
+      }
       expressionSet = true;
     }
 
