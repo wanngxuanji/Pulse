@@ -65,6 +65,8 @@ interface PremiereProjectItemCollection {
 
 interface PremiereTrackItem {
   name: string;
+  nodeId?: string;
+  mediaType?: string;
   start: PremiereTime;
   end: PremiereTime;
   inPoint: PremiereTime;

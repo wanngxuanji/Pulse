@@ -12,11 +12,27 @@ import {
   writeClipSpan,
 } from "./ticks";
 
+interface ClipIdentity {
+  clip: PremiereTrackItem;
+  startTicks: string;
+  endTicks: string;
+  nodeId: string;
+  trackItemNodeId: string;
+  mediaType: string;
+}
+
+interface LinkedItemsResult {
+  available: boolean;
+  items: ClipIdentity[];
+}
+
 interface PlannedRemoval {
   clip: PremiereTrackItem;
   origStartTicks: string;
   origEndTicks: string;
   nodeId: string;
+  trackItemNodeId: string;
+  mediaType: string;
 }
 
 interface PlannedShift {
@@ -74,38 +90,127 @@ function createTimeFromTicks(ticksStr: string, fallbackSec: number): PremiereTim
   };
 }
 
-function containsClip(list: PremiereTrackItem[], target: PremiereTrackItem): boolean {
+function readTrackItemOwnNodeId(clip: PremiereTrackItem): string {
+  try {
+    if (typeof clip.nodeId === "string" && clip.nodeId.length > 0) {
+      return clip.nodeId;
+    }
+  } catch (err) {
+    void err;
+  }
+  return "";
+}
+
+function readTrackItemMediaType(clip: PremiereTrackItem): string {
+  try {
+    if (typeof clip.mediaType === "string" && clip.mediaType.length > 0) {
+      return clip.mediaType.toLowerCase();
+    }
+  } catch (err) {
+    void err;
+  }
+  return "";
+}
+
+function isSameClipIdentity(
+  cand: PremiereTrackItem,
+  candStartTicks: string,
+  candEndTicks: string,
+  candNodeId: string,
+  candOwnNodeId: string,
+  candMediaType: string,
+  ref: ClipIdentity,
+): boolean {
+  if (cand === ref.clip) {
+    return true;
+  }
+  if (candOwnNodeId.length > 0 && ref.trackItemNodeId.length > 0) {
+    return candOwnNodeId === ref.trackItemNodeId;
+  }
+  if (candMediaType.length > 0 && ref.mediaType.length > 0 && candMediaType !== ref.mediaType) {
+    return false;
+  }
+  return (
+    candStartTicks === ref.startTicks && candEndTicks === ref.endTicks && candNodeId === ref.nodeId
+  );
+}
+
+function matchesAnyClipIdentity(
+  list: ClipIdentity[],
+  cand: PremiereTrackItem,
+  candStartTicks: string,
+  candEndTicks: string,
+  candNodeId: string,
+  candOwnNodeId: string,
+  candMediaType: string,
+): boolean {
   for (var i = 0; i < list.length; i += 1) {
-    if (list[i] === target) {
+    if (
+      isSameClipIdentity(
+        cand,
+        candStartTicks,
+        candEndTicks,
+        candNodeId,
+        candOwnNodeId,
+        candMediaType,
+        list[i]!,
+      )
+    ) {
       return true;
     }
   }
   return false;
 }
 
-function containsRemovalClip(list: PlannedRemoval[], target: PremiereTrackItem): boolean {
+function containsRemovalClip(
+  list: PlannedRemoval[],
+  cand: PremiereTrackItem,
+  candStartTicks: string,
+  candEndTicks: string,
+  candNodeId: string,
+  candOwnNodeId: string,
+  candMediaType: string,
+): boolean {
   for (var i = 0; i < list.length; i += 1) {
-    if (list[i]!.clip === target) {
+    var existing = list[i]!;
+    if (
+      isSameClipIdentity(
+        cand,
+        candStartTicks,
+        candEndTicks,
+        candNodeId,
+        candOwnNodeId,
+        candMediaType,
+        {
+          clip: existing.clip,
+          startTicks: existing.origStartTicks,
+          endTicks: existing.origEndTicks,
+          nodeId: existing.nodeId,
+          trackItemNodeId: existing.trackItemNodeId,
+          mediaType: existing.mediaType,
+        },
+      )
+    ) {
       return true;
     }
   }
   return false;
 }
 
-function collectLinkedItems(targetClip: PremiereTrackItem): PremiereTrackItem[] {
-  var result: PremiereTrackItem[] = [];
-  if (typeof targetClip.getLinkedItems !== "function") {
-    return result;
+function collectLinkedItems(targetRef: ClipIdentity): LinkedItemsResult {
+  var result: ClipIdentity[] = [];
+  if (typeof targetRef.clip.getLinkedItems !== "function") {
+    return { available: false, items: result };
   }
   var linked: PremiereTrackItemCollection | null | undefined = null;
   try {
-    linked = targetClip.getLinkedItems();
+    linked = targetRef.clip.getLinkedItems();
   } catch (err) {
     void err;
-    return result;
+    return { available: false, items: result };
   }
   if (!linked) {
-    return result;
+    return { available: false, items: result };
   }
   var count = 0;
   if (typeof linked.numItems === "number") {
@@ -115,11 +220,44 @@ function collectLinkedItems(targetClip: PremiereTrackItem): PremiereTrackItem[] 
   }
   for (var i = 0; i < count; i += 1) {
     var item = linked[i];
-    if (item && item !== targetClip && !containsClip(result, item)) {
-      result.push(item);
+    if (!item || item === targetRef.clip) {
+      continue;
+    }
+    var itemOwnNodeId = readTrackItemOwnNodeId(item);
+    if (
+      itemOwnNodeId.length > 0 &&
+      targetRef.trackItemNodeId.length > 0 &&
+      itemOwnNodeId === targetRef.trackItemNodeId
+    ) {
+      continue;
+    }
+    var itemAlreadyAdded = false;
+    for (var j = 0; j < result.length; j += 1) {
+      if (result[j]!.clip === item) {
+        itemAlreadyAdded = true;
+        break;
+      }
+      if (
+        itemOwnNodeId.length > 0 &&
+        result[j]!.trackItemNodeId.length > 0 &&
+        itemOwnNodeId === result[j]!.trackItemNodeId
+      ) {
+        itemAlreadyAdded = true;
+        break;
+      }
+    }
+    if (!itemAlreadyAdded) {
+      result.push({
+        clip: item,
+        startTicks: readTimeTicks(item.start),
+        endTicks: readTimeTicks(item.end),
+        nodeId: readClipNodeId(item),
+        trackItemNodeId: itemOwnNodeId,
+        mediaType: readTrackItemMediaType(item),
+      });
     }
   }
-  return result;
+  return { available: true, items: result };
 }
 
 function assertTrackUnlocked(track: PremiereTrack, mediaType: string, trackIndex: number): void {
@@ -230,15 +368,29 @@ function findSurvivingClip(
       return cand;
     }
   }
+  var remRef: ClipIdentity = {
+    clip: removal.clip,
+    startTicks: removal.origStartTicks,
+    endTicks: removal.origEndTicks,
+    nodeId: removal.nodeId,
+    trackItemNodeId: removal.trackItemNodeId,
+    mediaType: removal.mediaType,
+  };
   for (var j = 0; j < count; j += 1) {
     var bySpan = track.clips[j];
     if (!bySpan) {
       continue;
     }
     if (
-      readTimeTicks(bySpan.start) === removal.origStartTicks &&
-      readTimeTicks(bySpan.end) === removal.origEndTicks &&
-      readClipNodeId(bySpan) === removal.nodeId
+      isSameClipIdentity(
+        bySpan,
+        readTimeTicks(bySpan.start),
+        readTimeTicks(bySpan.end),
+        readClipNodeId(bySpan),
+        readTrackItemOwnNodeId(bySpan),
+        readTrackItemMediaType(bySpan),
+        remRef,
+      )
     ) {
       return bySpan;
     }
@@ -330,8 +482,20 @@ export function planAndExecuteRippleDelete(
     );
   }
 
+  var targetStartTicks = readTimeTicks(targetClip.start);
+  var targetEndTicks = readTimeTicks(targetClip.end);
   var targetNodeId = readClipNodeId(targetClip);
-  var linkedItems = alignToVideo ? collectLinkedItems(targetClip) : [];
+  var targetRef: ClipIdentity = {
+    clip: targetClip,
+    startTicks: targetStartTicks,
+    endTicks: targetEndTicks,
+    nodeId: targetNodeId,
+    trackItemNodeId: readTrackItemOwnNodeId(targetClip),
+    mediaType: readTrackItemMediaType(targetClip),
+  };
+  var linkedResult: LinkedItemsResult = alignToVideo
+    ? collectLinkedItems(targetRef)
+    : { available: false, items: [] };
   var participating = collectParticipatingTracks(seq, resolved, alignToVideo);
   var plans: TrackPlan[] = [];
   var targetPlan: TrackPlan | null = null;
@@ -371,18 +535,44 @@ export function planAndExecuteRippleDelete(
       var candStartTicks = readTimeTicks(cand.start);
       var candEndTicks = readTimeTicks(cand.end);
       var candNodeId = readClipNodeId(cand);
+      var candOwnNodeId = readTrackItemOwnNodeId(cand);
+      var candMediaType = readTrackItemMediaType(cand);
 
-      if (isTargetTrack && cand === targetClip) {
+      if (
+        isTargetTrack &&
+        isSameClipIdentity(
+          cand,
+          candStartTicks,
+          candEndTicks,
+          candNodeId,
+          candOwnNodeId,
+          candMediaType,
+          targetRef,
+        )
+      ) {
         plan.removals.push({
           clip: cand,
           origStartTicks: candStartTicks,
           origEndTicks: candEndTicks,
           nodeId: candNodeId,
+          trackItemNodeId: candOwnNodeId,
+          mediaType: candMediaType,
         });
         continue;
       }
 
-      if (alignToVideo && containsClip(linkedItems, cand)) {
+      if (
+        alignToVideo &&
+        matchesAnyClipIdentity(
+          linkedResult.items,
+          cand,
+          candStartTicks,
+          candEndTicks,
+          candNodeId,
+          candOwnNodeId,
+          candMediaType,
+        )
+      ) {
         if (
           Math.abs(candStartSec - deleteStartSec) > tol ||
           Math.abs(candEndSec - deleteEndSec) > tol
@@ -406,12 +596,24 @@ export function planAndExecuteRippleDelete(
               "]",
           );
         }
-        if (!containsRemovalClip(plan.removals, cand)) {
+        if (
+          !containsRemovalClip(
+            plan.removals,
+            cand,
+            candStartTicks,
+            candEndTicks,
+            candNodeId,
+            candOwnNodeId,
+            candMediaType,
+          )
+        ) {
           plan.removals.push({
             clip: cand,
             origStartTicks: candStartTicks,
             origEndTicks: candEndTicks,
             nodeId: candNodeId,
+            trackItemNodeId: candOwnNodeId,
+            mediaType: candMediaType,
           });
         }
         continue;
@@ -464,17 +666,30 @@ export function planAndExecuteRippleDelete(
         Math.abs(candEndSec - deleteEndSec) <= tol;
       if (
         alignToVideo &&
+        !linkedResult.available &&
         isOppositeMedia &&
         matchesExactSpan &&
         targetNodeId.length > 0 &&
         candNodeId === targetNodeId
       ) {
-        if (!containsRemovalClip(plan.removals, cand)) {
+        if (
+          !containsRemovalClip(
+            plan.removals,
+            cand,
+            candStartTicks,
+            candEndTicks,
+            candNodeId,
+            candOwnNodeId,
+            candMediaType,
+          )
+        ) {
           plan.removals.push({
             clip: cand,
             origStartTicks: candStartTicks,
             origEndTicks: candEndTicks,
             nodeId: candNodeId,
+            trackItemNodeId: candOwnNodeId,
+            mediaType: candMediaType,
           });
         }
         continue;
@@ -570,44 +785,65 @@ export function planAndExecuteRippleDelete(
     }
   }
 
-  // Phase 4: Apply explicit shifts only on tracks where Premiere did not ripple natively
-  for (var sTrack = 0; sTrack < plans.length; sTrack += 1) {
-    var sPlan = plans[sTrack]!;
-    if (sPlan.shifts.length === 0) {
-      continue;
-    }
-    if (sPlan.removals.length > 0) {
-      var expectedBeforeShift = sPlan.beforeCount - sPlan.removals.length;
-      var curBeforeShift = sPlan.track.clips ? sPlan.track.clips.numItems : 0;
+  // Phase 4: Apply explicit shifts only when no planned removal clip remains unremoved
+  // (when alignToVideo is true, abort ALL track shifts so downstream A/V stays in sync).
+  var blockedRemovalTrackLabel = "";
+  for (var bTrack = 0; bTrack < plans.length; bTrack += 1) {
+    var bPlan = plans[bTrack]!;
+    if (bPlan.removals.length > 0) {
+      var expectedBeforeShift = bPlan.beforeCount - bPlan.removals.length;
+      var curBeforeShift = bPlan.track.clips ? bPlan.track.clips.numItems : 0;
       if (curBeforeShift > expectedBeforeShift) {
-        warnings.push(
-          "Skipped explicit shift on " +
-            sPlan.mediaType +
-            " track " +
-            String(sPlan.trackIndex) +
-            " because a removed clip is still present (avoiding overwrite)",
-        );
-        continue;
+        blockedRemovalTrackLabel = bPlan.mediaType + " track " + String(bPlan.trackIndex);
+        break;
       }
     }
-    if (shiftsAlreadyApplied(sPlan.shifts, verifyTol)) {
-      continue;
-    }
-    // Ascending start order moves clips left into vacated space without overwriting neighbors
-    for (var si = 0; si < sPlan.shifts.length; si += 1) {
-      var sh = sPlan.shifts[si]!;
-      writeClipSpan(sh.clip, sh.newStartSec, sh.newEndSec, frameTicks);
-      restoreInOutIfDrifted(sh, verifyTol);
-    }
+  }
+  if (alignToVideo && blockedRemovalTrackLabel.length > 0) {
     warnings.push(
-      "Premiere did not natively ripple downstream clips on " +
-        sPlan.mediaType +
-        " track " +
-        String(sPlan.trackIndex) +
-        "; applied explicit shift to " +
-        String(sPlan.shifts.length) +
-        " clip(s)",
+      "Skipped explicit shifts across aligned tracks because a removed clip is still present on " +
+        blockedRemovalTrackLabel +
+        " (avoiding overwrite and A/V desync)",
     );
+  } else {
+    for (var sTrack = 0; sTrack < plans.length; sTrack += 1) {
+      var sPlan = plans[sTrack]!;
+      if (sPlan.shifts.length === 0) {
+        continue;
+      }
+      if (!alignToVideo && sPlan.removals.length > 0) {
+        var expSingle = sPlan.beforeCount - sPlan.removals.length;
+        var curSingle = sPlan.track.clips ? sPlan.track.clips.numItems : 0;
+        if (curSingle > expSingle) {
+          warnings.push(
+            "Skipped explicit shift on " +
+              sPlan.mediaType +
+              " track " +
+              String(sPlan.trackIndex) +
+              " because a removed clip is still present (avoiding overwrite)",
+          );
+          continue;
+        }
+      }
+      if (shiftsAlreadyApplied(sPlan.shifts, verifyTol)) {
+        continue;
+      }
+      // Ascending start order moves clips left into vacated space without overwriting neighbors
+      for (var si = 0; si < sPlan.shifts.length; si += 1) {
+        var sh = sPlan.shifts[si]!;
+        writeClipSpan(sh.clip, sh.newStartSec, sh.newEndSec, frameTicks);
+        restoreInOutIfDrifted(sh, verifyTol);
+      }
+      warnings.push(
+        "Premiere did not natively ripple downstream clips on " +
+          sPlan.mediaType +
+          " track " +
+          String(sPlan.trackIndex) +
+          "; applied explicit shift to " +
+          String(sPlan.shifts.length) +
+          " clip(s)",
+      );
+    }
   }
 
   var rmUndoAfter = readUndoStackIndex();
