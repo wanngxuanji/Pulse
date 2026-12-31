@@ -6,12 +6,19 @@ import { AE_METHODS, PREMIERE_METHODS } from "@pulse/protocol";
 import { MemorySecretStore, createPairingBundle, writeEndpointDiscovery } from "@pulse/security";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseCliCommand, runCli } from "../src/cli.js";
-import { deployCepExtension, type ExecFileFn } from "../src/cep-deploy.js";
-import { runDoctor } from "../src/commands/doctor.js";
+import {
+  CSXS_REGISTRY_KEYS,
+  CSXS_VERSIONS,
+  deployCepExtension,
+  stopCepHtmlEngine,
+  type ExecFileFn,
+} from "../src/cep-deploy.js";
+import { runDoctor, scanCepSignatureFailureLogs } from "../src/commands/doctor.js";
 import { formatPairResult, runPair } from "../src/commands/pair.js";
 import { runSetup } from "../src/commands/setup.js";
 import { runSkillsInstall, runSkillsList } from "../src/commands/skills.js";
 import {
+  discoverAdobeInstallPaths,
   resolveCepExtensionsDir,
   resolveMcpConfigPath,
   resolvePulseDataDir,
@@ -99,32 +106,31 @@ describe("runSetup (Review Focus #2 — zero global agent config pollution by de
       execFileImpl: execFileMock,
     });
 
+    expect(CSXS_VERSIONS).toEqual([9, 10, 11, 12, 13, 14, 15]);
     expect(result.scope).toBe("project");
     expect(result.cepDeployments).toHaveLength(2);
     expect(result.debugMode.applied).toBe(true);
     expect(result.debugMode.keys).toEqual([
+      "HKCU\\Software\\Adobe\\CSXS.9",
+      "HKCU\\Software\\Adobe\\CSXS.10",
       "HKCU\\Software\\Adobe\\CSXS.11",
       "HKCU\\Software\\Adobe\\CSXS.12",
+      "HKCU\\Software\\Adobe\\CSXS.13",
+      "HKCU\\Software\\Adobe\\CSXS.14",
+      "HKCU\\Software\\Adobe\\CSXS.15",
     ]);
+    expect(CSXS_REGISTRY_KEYS).toEqual(result.debugMode.keys);
 
-    // Verify reg.exe was called cleanly with array arguments
-    expect(execFileMock).toHaveBeenCalledTimes(2);
-    expect(execFileMock).toHaveBeenNthCalledWith(
-      1,
-      "reg.exe",
-      [
-        "add",
-        "HKCU\\Software\\Adobe\\CSXS.11",
-        "/v",
-        "PlayerDebugMode",
-        "/t",
-        "REG_SZ",
-        "/d",
-        "1",
-        "/f",
-      ],
-      expect.objectContaining({ windowsHide: true }),
-    );
+    // Verify reg.exe was called cleanly with array arguments across CSXS.9-15
+    expect(execFileMock).toHaveBeenCalledTimes(7);
+    for (let i = 0; i < CSXS_REGISTRY_KEYS.length; i += 1) {
+      expect(execFileMock).toHaveBeenNthCalledWith(
+        i + 1,
+        "reg.exe",
+        ["add", CSXS_REGISTRY_KEYS[i], "/v", "PlayerDebugMode", "/t", "REG_SZ", "/d", "1", "/f"],
+        expect.objectContaining({ windowsHide: true }),
+      );
+    }
 
     // Verify CEP extensions were deployed into fakeExtensionsDir
     await expect(
@@ -379,6 +385,251 @@ describe("runDoctor (strictly read-only, winget FFmpeg hint, zero secret leakage
     // Doctor MUST NOT create any files in projectDir or fakeHomeDir
     expect(await fs.readdir(projectDir)).toEqual([]);
     expect(await fs.readdir(fakeHomeDir)).toEqual([]);
+  });
+
+  it("checks CSXS.9-15 PlayerDebugMode strictly: fails on REG_DWORD 0x1, warns on missing key, passes on REG_SZ 1", async () => {
+    const root = await makeTempDir("pulse-doctor-csxs-");
+    const projectDir = path.join(root, "project");
+    const fakeHomeDir = path.join(root, "fake-home");
+    const fakeExtensionsDir = path.join(root, "extensions");
+    const emptyLogDir = path.join(root, "empty-logs");
+
+    await fs.mkdir(projectDir, { recursive: true });
+    await fs.mkdir(fakeHomeDir, { recursive: true });
+    await fs.mkdir(emptyLogDir, { recursive: true });
+    await createMockCepBundle(path.join(fakeExtensionsDir, "com.pulse.premiere"), "premiere");
+    await createMockCepBundle(path.join(fakeExtensionsDir, "com.pulse.ae"), "after-effects");
+
+    const baseOpts = {
+      projectDir,
+      homeDir: fakeHomeDir,
+      extensionsDir: fakeExtensionsDir,
+      endpointsFile: path.join(root, "endpoints.json"),
+      secretStore: new MemorySecretStore(),
+      platform: "win32" as const,
+      nodeVersion: "22.15.0",
+      env: { TEMP: emptyLogDir, TMP: emptyLogDir, APPDATA: path.join(root, "appdata") },
+      adobeSearchDirs: { premiere: [], afterEffects: [] },
+    };
+
+    // 1. REG_DWORD 0x1 on CSXS.12 while others are REG_SZ 1 -> FAIL
+    const dwordReport = await runDoctor({
+      ...baseOpts,
+      execFileImpl: async (file, args) => {
+        if (file === "reg.exe" && args[0] === "query") {
+          if (args[1] === "HKCU\\Software\\Adobe\\CSXS.12") {
+            return { stdout: "    PlayerDebugMode    REG_DWORD    0x1\r\n", stderr: "" };
+          }
+          return { stdout: "    PlayerDebugMode    REG_SZ    1\r\n", stderr: "" };
+        }
+        if (file === "ffmpeg" || file === "ffprobe") {
+          return { stdout: `${file} version 7.1\n`, stderr: "" };
+        }
+        throw new Error("not installed");
+      },
+    });
+    expect(dwordReport.ok).toBe(false);
+    const dwordCheck = dwordReport.checks.find((c) => c.id === "csxs-debug-mode");
+    expect(dwordCheck?.status).toBe("fail");
+    expect(dwordCheck?.message).toContain("REG_DWORD");
+    expect(dwordCheck?.message).toContain("CSXS.12");
+    expect(dwordCheck?.hint).toContain("REG_SZ");
+
+    // 2. Missing keys (no wrong-type entries) -> WARN (preserves Phase 3 signed-bundle compatibility)
+    const missingReport = await runDoctor({
+      ...baseOpts,
+      execFileImpl: async (file, args) => {
+        if (file === "reg.exe" && args[0] === "query") {
+          throw new Error("ERROR: The system was unable to find the specified registry key");
+        }
+        if (file === "ffmpeg" || file === "ffprobe") {
+          return { stdout: `${file} version 7.1\n`, stderr: "" };
+        }
+        throw new Error("not installed");
+      },
+    });
+    expect(missingReport.ok).toBe(true);
+    const missingCheck = missingReport.checks.find((c) => c.id === "csxs-debug-mode");
+    expect(missingCheck?.status).toBe("warn");
+
+    // 3. REG_SZ 1 across all CSXS.9-15 -> PASS (and verify all 7 keys queried)
+    const queriedKeys: string[] = [];
+    const passReport = await runDoctor({
+      ...baseOpts,
+      execFileImpl: async (file, args) => {
+        if (file === "reg.exe" && args[0] === "query") {
+          queriedKeys.push(args[1] ?? "");
+          return { stdout: "    PlayerDebugMode    REG_SZ    1\r\n", stderr: "" };
+        }
+        if (file === "ffmpeg" || file === "ffprobe") {
+          return { stdout: `${file} version 7.1\n`, stderr: "" };
+        }
+        throw new Error("not installed");
+      },
+    });
+    expect(passReport.ok).toBe(true);
+    expect(passReport.checks.find((c) => c.id === "csxs-debug-mode")?.status).toBe("pass");
+    expect(queriedKeys).toEqual([
+      "HKCU\\Software\\Adobe\\CSXS.9",
+      "HKCU\\Software\\Adobe\\CSXS.10",
+      "HKCU\\Software\\Adobe\\CSXS.11",
+      "HKCU\\Software\\Adobe\\CSXS.12",
+      "HKCU\\Software\\Adobe\\CSXS.13",
+      "HKCU\\Software\\Adobe\\CSXS.14",
+      "HKCU\\Software\\Adobe\\CSXS.15",
+    ]);
+  });
+
+  it("detects Pulse signature verification failures in Windows %TEMP%\\CEP12-PPRO.log and ignores unrelated extensions", async () => {
+    const root = await makeTempDir("pulse-doctor-winlogs-");
+    const projectDir = path.join(root, "project");
+    const fakeHomeDir = path.join(root, "fake-home");
+    const fakeExtensionsDir = path.join(root, "extensions");
+    const tempDir = path.join(root, "win-temp");
+    const tmpDir = path.join(root, "win-tmp");
+    const appDataDir = path.join(root, "appdata");
+    const cepLogsDir = path.join(appDataDir, "Adobe", "CEP", "logs");
+
+    await fs.mkdir(projectDir, { recursive: true });
+    await fs.mkdir(fakeHomeDir, { recursive: true });
+    await fs.mkdir(tempDir, { recursive: true });
+    await fs.mkdir(tmpDir, { recursive: true });
+    await fs.mkdir(cepLogsDir, { recursive: true });
+    await createMockCepBundle(path.join(fakeExtensionsDir, "com.pulse.premiere"), "premiere");
+    await createMockCepBundle(path.join(fakeExtensionsDir, "com.pulse.ae"), "after-effects");
+
+    // First verify unrelated extension signature failure does NOT fail doctor
+    await fs.writeFile(
+      path.join(tempDir, "CEP12-PPRO.log"),
+      "2026-01-01 ERROR Signature verification failed for extension com.thirdparty.unrelated\n",
+      "utf8",
+    );
+
+    const cleanScan = await scanCepSignatureFailureLogs({
+      platform: "win32",
+      homeDir: fakeHomeDir,
+      env: { TEMP: tempDir, TMP: tmpDir, APPDATA: appDataDir },
+    });
+    expect(cleanScan.failures).toEqual([]);
+    expect(cleanScan.scannedFiles).toContain(path.join(tempDir, "CEP12-PPRO.log"));
+
+    // Now write Pulse signature failure into %TEMP%\CEP12-PPRO.log
+    await fs.writeFile(
+      path.join(tempDir, "CEP12-PPRO.log"),
+      [
+        "2026-01-01 INFO Loading extensions...",
+        "2026-01-01 ERROR Signature verification failed for extension com.pulse.premiere",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const report = await runDoctor({
+      projectDir,
+      homeDir: fakeHomeDir,
+      extensionsDir: fakeExtensionsDir,
+      endpointsFile: path.join(root, "endpoints.json"),
+      secretStore: new MemorySecretStore(),
+      platform: "win32",
+      nodeVersion: "22.15.0",
+      env: { TEMP: tempDir, TMP: tmpDir, APPDATA: appDataDir },
+      adobeSearchDirs: { premiere: [], afterEffects: [] },
+      execFileImpl: async (file, args) => {
+        if (file === "reg.exe" && args[0] === "query") {
+          return { stdout: "    PlayerDebugMode    REG_SZ    1\r\n", stderr: "" };
+        }
+        if (file === "ffmpeg" || file === "ffprobe") {
+          return { stdout: `${file} version 7.1\n`, stderr: "" };
+        }
+        throw new Error("not installed");
+      },
+    });
+
+    expect(report.ok).toBe(false);
+    const logCheck = report.checks.find((c) => c.id === "cep-signature-logs");
+    expect(logCheck?.status).toBe("fail");
+    expect(logCheck?.message).toContain("com.pulse.premiere");
+    expect(logCheck?.hint).toContain("REG_SZ");
+  });
+
+  it("discovers Windows Adobe installations across 4 layers (Program Files, Registry, secondary drives, PATH/env) while respecting adobeSearchDirs override", async () => {
+    const root = await makeTempDir("pulse-adobe-win4-");
+    const pfDir = path.join(root, "pf");
+    const secondaryAdobeRoot = path.join(root, "d-adobe");
+    const envPproExe = path.join(root, "custom-ppro", "Adobe Premiere Pro.exe");
+    const ppro2026Exe = path.join(
+      pfDir,
+      "Adobe",
+      "Adobe Premiere Pro 2026",
+      "Adobe Premiere Pro.exe",
+    );
+    const ae2024Exe = path.join(
+      secondaryAdobeRoot,
+      "Adobe After Effects 2024",
+      "Support Files",
+      "AfterFX.exe",
+    );
+
+    await fs.mkdir(path.dirname(ppro2026Exe), { recursive: true });
+    await fs.mkdir(path.dirname(ae2024Exe), { recursive: true });
+    await fs.mkdir(path.dirname(envPproExe), { recursive: true });
+    await fs.writeFile(ppro2026Exe, "", "utf8");
+    await fs.writeFile(ae2024Exe, "", "utf8");
+    await fs.writeFile(envPproExe, "", "utf8");
+
+    const regPproPath = "C:\\Registry\\Adobe Premiere Pro 2025\\Adobe Premiere Pro.exe";
+    const regExec = vi.fn<ExecFileFn>().mockImplementation(async (file, args) => {
+      if (file === "reg.exe" && args.join(" ").includes("App Paths\\Adobe Premiere Pro.exe")) {
+        return { stdout: `    (Default)    REG_SZ    ${regPproPath}\r\n`, stderr: "" };
+      }
+      throw new Error("not found");
+    });
+
+    const discovered = await discoverAdobeInstallPaths({
+      platform: "win32",
+      env: {
+        ProgramFiles: pfDir,
+        "ProgramFiles(x86)": path.join(root, "pf86"),
+        ADOBE_PREMIERE_PATH: envPproExe,
+      },
+      secondaryAdobeRoots: [secondaryAdobeRoot],
+      execFileImpl: regExec,
+    });
+
+    expect(discovered.premiere).toContain(ppro2026Exe);
+    expect(discovered.premiere).toContain(regPproPath);
+    expect(discovered.premiere).toContain(envPproExe);
+    expect(discovered.afterEffects).toContain(ae2024Exe);
+    expect(regExec).toHaveBeenCalled();
+
+    // When adobeSearchDirs override is passed to runDoctor, registry discovery MUST NOT run
+    const overrideExec = vi.fn<ExecFileFn>().mockImplementation(async (file, args) => {
+      if (file === "reg.exe" && args[0] === "query" && args[1]?.includes("CSXS.")) {
+        return { stdout: "    PlayerDebugMode    REG_SZ    1\r\n", stderr: "" };
+      }
+      if (file === "ffmpeg" || file === "ffprobe") {
+        return { stdout: `${file} version 7.1\n`, stderr: "" };
+      }
+      throw new Error("not installed");
+    });
+    const fakeExtDir = path.join(root, "ext");
+    await createMockCepBundle(path.join(fakeExtDir, "com.pulse.premiere"), "premiere");
+    await createMockCepBundle(path.join(fakeExtDir, "com.pulse.ae"), "after-effects");
+    await runDoctor({
+      projectDir: root,
+      homeDir: path.join(root, "home"),
+      extensionsDir: fakeExtDir,
+      endpointsFile: path.join(root, "endpoints.json"),
+      secretStore: new MemorySecretStore(),
+      platform: "win32",
+      nodeVersion: "22.15.0",
+      env: { TEMP: path.join(root, "no-logs"), TMP: path.join(root, "no-logs") },
+      adobeSearchDirs: { premiere: [], afterEffects: [] },
+      execFileImpl: overrideExec,
+    });
+    const appPathCalls = overrideExec.mock.calls.filter(
+      ([file, args]) => file === "reg.exe" && args.join(" ").includes("App Paths"),
+    );
+    expect(appPathCalls).toEqual([]);
   });
 });
 
@@ -635,6 +886,89 @@ describe("paths, CEP deploy edge cases, and AE pairing", () => {
     await expect(
       fs.stat(path.join(extensionsDir, "com.pulse.premiere", "panel-runtime.cjs")),
     ).resolves.toBeDefined();
+  });
+
+  it("never writes .bak or marker files inside CEP/extensions, prunes stale files in place, preserves same-repo symlinks, and stops CEPHtmlEngine.exe only when requested", async () => {
+    const root = await makeTempDir("pulse-cep-clean-deploy-");
+    const sourceDir = path.join(root, "dist-cep");
+    const otherSourceDir = path.join(root, "other-dist-cep");
+    const extensionsDir = path.join(root, "extensions");
+    await createMockCepBundle(sourceDir, "premiere");
+    await createMockCepBundle(otherSourceDir, "premiere");
+
+    // 1. Copy deploy + refresh with stale file inside destDir -> zero .bak/.tmp/markers in extensionsDir
+    await deployCepExtension({ app: "premiere", sourceDir, extensionsDir, symlink: false });
+    const destDir = path.join(extensionsDir, "com.pulse.premiere");
+    await fs.writeFile(path.join(destDir, "stale-old-chunk.js"), "// stale\n", "utf8");
+    const execMock = vi.fn<ExecFileFn>().mockResolvedValue({ stdout: "", stderr: "" });
+
+    await deployCepExtension({
+      app: "premiere",
+      sourceDir,
+      extensionsDir,
+      symlink: false,
+      execFileImpl: execMock,
+    });
+    // Default stopHtmlEngine is false: must NOT spawn taskkill/pkill
+    expect(execMock).not.toHaveBeenCalled();
+
+    const extEntries = await fs.readdir(extensionsDir);
+    expect(extEntries).toEqual(["com.pulse.premiere"]);
+    const destEntries = await fs.readdir(destDir);
+    expect(destEntries).not.toContain("stale-old-chunk.js");
+    expect(destEntries.some((name) => name.endsWith(".bak") || name.endsWith(".tmp"))).toBe(false);
+
+    // 2. Explicit stopHtmlEngine=true on win32 uses exact-match CEPHtmlEngine.exe
+    await deployCepExtension({
+      app: "premiere",
+      sourceDir,
+      extensionsDir,
+      symlink: false,
+      stopHtmlEngine: true,
+      platform: "win32",
+      execFileImpl: execMock,
+    });
+    expect(execMock).toHaveBeenCalledWith(
+      "taskkill.exe",
+      ["/IM", "CEPHtmlEngine.exe", "/F"],
+      expect.objectContaining({ windowsHide: true }),
+    );
+
+    // Non-fatal stopCepHtmlEngine when process is not running
+    const failingExec = vi
+      .fn<ExecFileFn>()
+      .mockRejectedValue(new Error("ERROR: process not found"));
+    const stopRes = await stopCepHtmlEngine({ platform: "win32", execFileImpl: failingExec });
+    expect(stopRes.attempted).toBe(true);
+    expect(stopRes.stopped).toBe(false);
+
+    // 3. Same-repo symlink preservation on redeploy in symlink mode
+    await deployCepExtension({ app: "premiere", sourceDir, extensionsDir, symlink: true });
+    const lstatBefore = await fs.lstat(destDir);
+    expect(lstatBefore.isSymbolicLink()).toBe(true);
+    const linkTargetBefore = await fs.readlink(destDir);
+
+    // Spy on fs.unlink to prove same-target symlink is left intact
+    const unlinkSpy = vi.spyOn(fs, "unlink");
+    try {
+      await deployCepExtension({ app: "premiere", sourceDir, extensionsDir, symlink: true });
+      expect(unlinkSpy).not.toHaveBeenCalled();
+    } finally {
+      unlinkSpy.mockRestore();
+    }
+    expect(await fs.readlink(destDir)).toBe(linkTargetBefore);
+
+    // Deploying a DIFFERENT sourceDir in symlink mode DOES retarget the symlink
+    await deployCepExtension({
+      app: "premiere",
+      sourceDir: otherSourceDir,
+      extensionsDir,
+      symlink: true,
+    });
+    const retargetedReal = await fs.realpath(destDir);
+    const otherReal = await fs.realpath(otherSourceDir);
+    expect(retargetedReal.toLowerCase()).toBe(otherReal.toLowerCase());
+    expect(await fs.readdir(extensionsDir)).toEqual(["com.pulse.premiere"]);
   });
 
   it("verifies AE health_check on runPair and never leaks wrong PIN in error messages", async () => {

@@ -5,12 +5,15 @@ import { PulseAppIdSchema, PulseError, type PulseAppId } from "@pulse/protocol";
 import { isInsideDirectory, normalizeForComparison } from "@pulse/skill-manager";
 import { CEP_BUNDLE_IDS, CEP_HOST_JSX_FILES } from "./paths.js";
 
-export const CSXS_REGISTRY_KEYS = [
-  "HKCU\\Software\\Adobe\\CSXS.11",
-  "HKCU\\Software\\Adobe\\CSXS.12",
-] as const;
+export const CSXS_VERSIONS = [9, 10, 11, 12, 13, 14, 15] as const;
 
-export const CSXS_MACOS_DOMAINS = ["com.adobe.CSXS.11", "com.adobe.CSXS.12"] as const;
+export const CSXS_REGISTRY_KEYS: readonly string[] = CSXS_VERSIONS.map(
+  (version) => `HKCU\\Software\\Adobe\\CSXS.${version}`,
+);
+
+export const CSXS_MACOS_DOMAINS: readonly string[] = CSXS_VERSIONS.map(
+  (version) => `com.adobe.CSXS.${version}`,
+);
 
 export interface ExecFileOptions {
   windowsHide?: boolean;
@@ -57,7 +60,21 @@ export interface DeployCepExtensionOptions {
   extensionsDir: string;
   symlink?: boolean;
   dryRun?: boolean;
+  stopHtmlEngine?: boolean;
+  execFileImpl?: ExecFileFn;
   platform?: NodeJS.Platform;
+}
+
+export interface StopCepHtmlEngineOptions {
+  execFileImpl?: ExecFileFn;
+  dryRun?: boolean;
+  platform?: NodeJS.Platform;
+}
+
+export interface StopCepHtmlEngineResult {
+  attempted: boolean;
+  stopped: boolean;
+  skippedReason?: string;
 }
 
 export interface DeployCepExtensionResult {
@@ -152,7 +169,133 @@ async function removeExistingDeployTarget(destDir: string): Promise<void> {
   await fs.rm(destDir, { recursive: true, force: true });
 }
 
-/** Validates and deploys a built Pulse CEP extension bundle into the Adobe CEP extensions folder. */
+async function isSameTargetSymlink(destDir: string, sourceDir: string): Promise<boolean> {
+  let info;
+  try {
+    info = await fs.lstat(destDir);
+  } catch {
+    return false;
+  }
+  if (!info.isSymbolicLink()) {
+    return false;
+  }
+  try {
+    const [realDest, realSource] = await Promise.all([
+      fs.realpath(destDir),
+      fs.realpath(sourceDir),
+    ]);
+    return normalizeForComparison(realDest) === normalizeForComparison(realSource);
+  } catch {
+    try {
+      const rawLink = await fs.readlink(destDir);
+      const resolvedLink = path.resolve(path.dirname(destDir), rawLink);
+      return normalizeForComparison(resolvedLink) === normalizeForComparison(sourceDir);
+    } catch {
+      return false;
+    }
+  }
+}
+
+async function copyAndPruneInPlace(srcDir: string, destDir: string): Promise<void> {
+  const sourceEntries = await fs.readdir(srcDir, { withFileTypes: true });
+  const sourceNames = new Set(sourceEntries.map((entry) => entry.name));
+  const destEntries = await fs.readdir(destDir, { withFileTypes: true });
+
+  for (const destEntry of destEntries) {
+    if (!sourceNames.has(destEntry.name)) {
+      await fs.rm(path.join(destDir, destEntry.name), { recursive: true, force: true });
+    }
+  }
+
+  for (const srcEntry of sourceEntries) {
+    const srcPath = path.join(srcDir, srcEntry.name);
+    const dstPath = path.join(destDir, srcEntry.name);
+
+    let dstLstat = null;
+    try {
+      dstLstat = await fs.lstat(dstPath);
+    } catch (err) {
+      if (getErrorCode(err) !== "ENOENT") {
+        throw err;
+      }
+    }
+
+    if (srcEntry.isDirectory()) {
+      if (dstLstat !== null && (dstLstat.isSymbolicLink() || !dstLstat.isDirectory())) {
+        await removeExistingDeployTarget(dstPath);
+      }
+      await fs.mkdir(dstPath, { recursive: true });
+      await copyAndPruneInPlace(srcPath, dstPath);
+    } else if (srcEntry.isSymbolicLink()) {
+      if (dstLstat !== null) {
+        await removeExistingDeployTarget(dstPath);
+      }
+      const target = await fs.readlink(srcPath);
+      await fs.symlink(target, dstPath);
+    } else {
+      if (dstLstat !== null && (dstLstat.isSymbolicLink() || dstLstat.isDirectory())) {
+        await removeExistingDeployTarget(dstPath);
+      }
+      await fs.copyFile(srcPath, dstPath);
+    }
+  }
+}
+
+/**
+ * Stops `CEPHtmlEngine` using an exact process-name match with `shell: false`.
+ * Non-fatal when the process is not currently running.
+ */
+export async function stopCepHtmlEngine(
+  options: StopCepHtmlEngineOptions = {},
+): Promise<StopCepHtmlEngineResult> {
+  const platform = options.platform ?? process.platform;
+  const dryRun = options.dryRun === true;
+
+  if (dryRun) {
+    return {
+      attempted: false,
+      stopped: false,
+      skippedReason: "Skipped during dry-run",
+    };
+  }
+
+  const execImpl = options.execFileImpl ?? defaultExecFile;
+  if (platform === "win32") {
+    try {
+      await execImpl("taskkill.exe", ["/IM", "CEPHtmlEngine.exe", "/F"], {
+        windowsHide: true,
+        timeout: 10_000,
+      });
+      return { attempted: true, stopped: true };
+    } catch {
+      return { attempted: true, stopped: false };
+    }
+  }
+
+  if (platform === "darwin") {
+    try {
+      await execImpl("pkill", ["-x", "CEPHtmlEngine"], {
+        windowsHide: true,
+        timeout: 10_000,
+      });
+      return { attempted: true, stopped: true };
+    } catch {
+      return { attempted: true, stopped: false };
+    }
+  }
+
+  return {
+    attempted: false,
+    stopped: false,
+    skippedReason: `CEPHtmlEngine stop only applies to Windows and macOS (current platform: ${platform})`,
+  };
+}
+
+/**
+ * Validates and deploys a built Pulse CEP extension bundle into the Adobe CEP extensions folder.
+ * Refreshes copy deploys cleanly in place without creating `.bak`, `.tmp`, or marker files inside
+ * `CEP/extensions/`, and preserves existing symlinks pointing to the same `sourceDir`.
+ */
 export async function deployCepExtension(
   options: DeployCepExtensionOptions,
 ): Promise<DeployCepExtensionResult> {
@@ -185,33 +328,62 @@ export async function deployCepExtension(
     );
   }
 
-  if (normalizeForComparison(sourceDir) === normalizeForComparison(destDir)) {
+  if (
+    normalizeForComparison(sourceDir) === normalizeForComparison(destDir) ||
+    isInsideDirectory(sourceDir, destDir) ||
+    isInsideDirectory(destDir, sourceDir)
+  ) {
     throw new PulseError(
       "ERR_INVALID_PARAMS",
-      `CEP sourceDir and destDir cannot be the same directory ('${destDir}')`,
+      `CEP sourceDir ('${sourceDir}') and destDir ('${destDir}') cannot be the same or overlap`,
     );
   }
 
   if (!dryRun) {
+    if (options.stopHtmlEngine === true) {
+      await stopCepHtmlEngine({
+        execFileImpl: options.execFileImpl,
+        platform,
+      });
+    }
+
     await fs.mkdir(extensionsDir, { recursive: true });
-    await removeExistingDeployTarget(destDir);
 
     if (mode === "symlink") {
-      if (platform === "win32") {
-        try {
-          await fs.symlink(sourceDir, destDir, "dir");
-        } catch (err) {
-          if (getErrorCode(err) === "EPERM") {
-            await fs.symlink(sourceDir, destDir, "junction");
-          } else {
-            throw err;
+      if (!(await isSameTargetSymlink(destDir, sourceDir))) {
+        await removeExistingDeployTarget(destDir);
+        if (platform === "win32") {
+          try {
+            await fs.symlink(sourceDir, destDir, "dir");
+          } catch (err) {
+            if (getErrorCode(err) === "EPERM") {
+              await fs.symlink(sourceDir, destDir, "junction");
+            } else {
+              throw err;
+            }
           }
+        } else {
+          await fs.symlink(sourceDir, destDir, "dir");
         }
-      } else {
-        await fs.symlink(sourceDir, destDir, "dir");
       }
     } else {
-      await fs.cp(sourceDir, destDir, { recursive: true });
+      let existingDest = null;
+      try {
+        existingDest = await fs.lstat(destDir);
+      } catch (err) {
+        if (getErrorCode(err) !== "ENOENT") {
+          throw err;
+        }
+      }
+
+      if (existingDest === null) {
+        await fs.cp(sourceDir, destDir, { recursive: true });
+      } else if (existingDest.isSymbolicLink() || !existingDest.isDirectory()) {
+        await removeExistingDeployTarget(destDir);
+        await fs.cp(sourceDir, destDir, { recursive: true });
+      } else {
+        await copyAndPruneInPlace(sourceDir, destDir);
+      }
     }
   }
 
@@ -226,8 +398,8 @@ export async function deployCepExtension(
 }
 
 /**
- * Enables Adobe CEP `PlayerDebugMode = "1"` under `HKCU\Software\Adobe\CSXS.11`
- * and `CSXS.12` using `reg.exe` with `shell: false`.
+ * Enables Adobe CEP `PlayerDebugMode = "1"` (`REG_SZ`) under
+ * `HKCU\Software\Adobe\CSXS.9` through `CSXS.15` using `reg.exe` with `shell: false`.
  */
 export async function enableWindowsCsxsDebugMode(
   options: EnableCsxsDebugModeOptions = {},
@@ -269,8 +441,8 @@ export async function enableWindowsCsxsDebugMode(
 }
 
 /**
- * Enables Adobe CEP `PlayerDebugMode = "1"` on macOS for `com.adobe.CSXS.11`
- * and `com.adobe.CSXS.12` using `defaults write` with `shell: false`.
+ * Enables Adobe CEP `PlayerDebugMode = "1"` (`-string "1"`) on macOS for
+ * `com.adobe.CSXS.9` through `com.adobe.CSXS.15` using `defaults write` with `shell: false`.
  */
 export async function enableMacOsCsxsDebugMode(
   options: EnableCsxsDebugModeOptions = {},
@@ -297,7 +469,7 @@ export async function enableMacOsCsxsDebugMode(
 
   const execImpl = options.execFileImpl ?? defaultExecFile;
   for (const domain of CSXS_MACOS_DOMAINS) {
-    await execImpl("defaults", ["write", domain, "PlayerDebugMode", "1"], {
+    await execImpl("defaults", ["write", domain, "PlayerDebugMode", "-string", "1"], {
       windowsHide: true,
     });
   }
@@ -306,5 +478,26 @@ export async function enableMacOsCsxsDebugMode(
     applied: true,
     dryRun: false,
     keys: [...CSXS_MACOS_DOMAINS],
+  };
+}
+
+/**
+ * Enables Adobe CEP `PlayerDebugMode = "1"` on the target platform across `CSXS.9-15`.
+ */
+export async function enableCsxsDebugMode(
+  options: EnableCsxsDebugModeOptions = {},
+): Promise<EnableCsxsDebugModeResult> {
+  const platform = options.platform ?? process.platform;
+  if (platform === "win32") {
+    return enableWindowsCsxsDebugMode(options);
+  }
+  if (platform === "darwin") {
+    return enableMacOsCsxsDebugMode(options);
+  }
+  return {
+    applied: false,
+    dryRun: options.dryRun === true,
+    keys: [],
+    skippedReason: `CSXS PlayerDebugMode only applies to Windows and macOS (current platform: ${platform})`,
   };
 }

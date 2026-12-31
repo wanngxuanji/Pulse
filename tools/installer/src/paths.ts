@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -31,6 +32,403 @@ export const MACOS_ADOBE_APP_BUNDLES: Record<PulseAppId, string> = {
   premiere: "/Applications/Adobe Premiere Pro 2025/Adobe Premiere Pro 2025.app",
   "after-effects": "/Applications/Adobe After Effects 2025/Adobe After Effects 2025.app",
 };
+
+export const ADOBE_DISCOVERY_YEARS = [2025, 2026, 2024] as const;
+
+const PREMIERE_DIR_PATTERN = /^Adobe Premiere Pro(?: (20\d{2})| \(Beta\))?$/i;
+const PREMIERE_APP_PATTERN = /^Adobe Premiere Pro(?: (20\d{2})| \(Beta\))?\.app$/i;
+const AE_DIR_PATTERN = /^Adobe After Effects(?: (20\d{2})| \(Beta\))?$/i;
+const AE_APP_PATTERN = /^Adobe After Effects(?: (20\d{2})| \(Beta\))?\.app$/i;
+
+const WINDOWS_SECONDARY_ADOBE_ROOTS = [
+  "D:\\Program Files\\Adobe",
+  "D:\\Adobe",
+  "C:\\Adobe",
+  "E:\\Program Files\\Adobe",
+  "E:\\Adobe",
+] as const;
+
+export interface AdobeDiscoveryExecFn {
+  (
+    file: string,
+    args: readonly string[],
+    options?: { windowsHide?: boolean; timeout?: number },
+  ): Promise<{ stdout: string; stderr: string }>;
+}
+
+export interface DiscoverAdobeInstallPathsOptions {
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  execFileImpl?: AdobeDiscoveryExecFn;
+  secondaryAdobeRoots?: readonly string[];
+  macApplicationsDir?: string;
+}
+
+export interface DiscoveredAdobeInstallPaths {
+  premiere: string[];
+  afterEffects: string[];
+}
+
+function normalizeCandidateKey(candidate: string, platform: NodeJS.Platform): string {
+  const normalized = candidate.trim().replace(/[\\/]+$/, "");
+  return platform === "win32" || platform === "darwin" ? normalized.toLowerCase() : normalized;
+}
+
+function addUniqueCandidate(
+  target: string[],
+  seen: Set<string>,
+  candidate: string,
+  platform: NodeJS.Platform,
+): void {
+  const trimmed = candidate.trim();
+  if (trimmed.length === 0) {
+    return;
+  }
+  const key = normalizeCandidateKey(trimmed, platform);
+  if (!seen.has(key)) {
+    seen.add(key);
+    target.push(trimmed);
+  }
+}
+
+function parseAdobeSortWeight(entryName: string): number {
+  const yearMatch = /\b(20\d{2})\b/.exec(entryName);
+  if (yearMatch?.[1]) {
+    const year = Number.parseInt(yearMatch[1], 10);
+    return year >= 2024 ? year : 0;
+  }
+  if (/\(Beta\)/i.test(entryName)) {
+    return 1000;
+  }
+  return 500;
+}
+
+async function scanWindowsAdobeRoot(
+  adobeRoot: string,
+  app: "premiere" | "after-effects",
+): Promise<string[]> {
+  let entries: string[];
+  try {
+    entries = await fs.readdir(adobeRoot);
+  } catch {
+    return [];
+  }
+
+  const pattern = app === "premiere" ? PREMIERE_DIR_PATTERN : AE_DIR_PATTERN;
+  const matched = entries
+    .filter((name) => {
+      if (!pattern.test(name)) {
+        return false;
+      }
+      const yearMatch = /\b(20\d{2})\b/.exec(name);
+      return yearMatch?.[1] ? Number.parseInt(yearMatch[1], 10) >= 2024 : true;
+    })
+    .sort((a, b) => parseAdobeSortWeight(b) - parseAdobeSortWeight(a));
+
+  return matched.map((name) =>
+    app === "premiere"
+      ? path.join(adobeRoot, name, "Adobe Premiere Pro.exe")
+      : path.join(adobeRoot, name, "Support Files", "AfterFX.exe"),
+  );
+}
+
+function parseWindowsRegistryPaths(stdout: string): string[] {
+  const results: string[] = [];
+  const lineRegex = /^\s*(?:\(Default\)|ApplicationPath|InstallPath)\s+REG_(?:EXPAND_)?SZ\s+(.+)$/i;
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const match = lineRegex.exec(rawLine);
+    const rawValue = match?.[1]?.trim();
+    if (!rawValue) {
+      continue;
+    }
+    const unquoted =
+      rawValue.startsWith('"') && rawValue.endsWith('"') && rawValue.length >= 2
+        ? rawValue.slice(1, -1).trim()
+        : rawValue;
+    if (unquoted.length > 0) {
+      results.push(unquoted);
+    }
+  }
+  return results;
+}
+
+async function discoverWindowsRegistryAdobePaths(
+  execFileImpl: AdobeDiscoveryExecFn,
+  app: "premiere" | "after-effects",
+): Promise<string[]> {
+  const queries =
+    app === "premiere"
+      ? [
+          [
+            "query",
+            "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\Adobe Premiere Pro.exe",
+            "/ve",
+          ],
+          ["query", "HKLM\\SOFTWARE\\Adobe\\Premiere Pro", "/s", "/v", "ApplicationPath"],
+          ["query", "HKLM\\SOFTWARE\\Adobe\\Premiere Pro", "/s", "/v", "InstallPath"],
+        ]
+      : [
+          [
+            "query",
+            "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\AfterFX.exe",
+            "/ve",
+          ],
+          ["query", "HKLM\\SOFTWARE\\Adobe\\After Effects", "/s", "/v", "InstallPath"],
+        ];
+
+  const found: string[] = [];
+  for (const args of queries) {
+    try {
+      const { stdout } = await execFileImpl("reg.exe", args, {
+        windowsHide: true,
+        timeout: 10_000,
+      });
+      for (const regValue of parseWindowsRegistryPaths(stdout)) {
+        if (/\.exe$/i.test(regValue)) {
+          found.push(regValue);
+        } else if (app === "premiere") {
+          found.push(path.win32.join(regValue, "Adobe Premiere Pro.exe"));
+        } else {
+          found.push(path.win32.join(regValue, "Support Files", "AfterFX.exe"));
+          found.push(path.win32.join(regValue, "AfterFX.exe"));
+        }
+      }
+    } catch {
+      // Missing key or unavailable reg.exe is non-fatal.
+    }
+  }
+  return found;
+}
+
+function collectWindowsEnvHintPaths(
+  env: NodeJS.ProcessEnv,
+  app: "premiere" | "after-effects",
+): string[] {
+  const results: string[] = [];
+  const exeName = app === "premiere" ? "Adobe Premiere Pro.exe" : "AfterFX.exe";
+  const hintVars =
+    app === "premiere"
+      ? [env.ADOBE_PREMIERE_PATH, env.PULSE_PREMIERE_PATH]
+      : [env.ADOBE_AFTER_EFFECTS_PATH, env.PULSE_AE_PATH];
+
+  for (const rawHint of hintVars) {
+    const trimmed = rawHint?.trim();
+    if (!trimmed) {
+      continue;
+    }
+    results.push(/\.exe$/i.test(trimmed) ? trimmed : path.win32.join(trimmed, exeName));
+  }
+
+  const rawPath = env.PATH ?? env.Path ?? "";
+  for (const segment of rawPath.split(";")) {
+    const trimmed = segment.trim();
+    if (trimmed.length === 0) {
+      continue;
+    }
+    if (
+      app === "premiere"
+        ? /premiere/i.test(trimmed)
+        : /after effects/i.test(trimmed) || /afterfx/i.test(trimmed)
+    ) {
+      results.push(path.win32.join(trimmed, exeName));
+    }
+  }
+
+  return results;
+}
+
+async function scanMacOsAdobeApplications(
+  applicationsDir: string,
+  app: "premiere" | "after-effects",
+): Promise<string[]> {
+  let entries: string[];
+  try {
+    entries = await fs.readdir(applicationsDir);
+  } catch {
+    return [];
+  }
+
+  const dirPattern = app === "premiere" ? PREMIERE_DIR_PATTERN : AE_DIR_PATTERN;
+  const appPattern = app === "premiere" ? PREMIERE_APP_PATTERN : AE_APP_PATTERN;
+  const matched: Array<{ candidate: string; weight: number }> = [];
+
+  for (const name of entries) {
+    const yearMatch = /\b(20\d{2})\b/.exec(name);
+    if (yearMatch?.[1] && Number.parseInt(yearMatch[1], 10) < 2024) {
+      continue;
+    }
+    if (dirPattern.test(name)) {
+      matched.push({
+        candidate: path.join(applicationsDir, name, `${name}.app`),
+        weight: parseAdobeSortWeight(name),
+      });
+    } else if (appPattern.test(name)) {
+      matched.push({
+        candidate: path.join(applicationsDir, name),
+        weight: parseAdobeSortWeight(name),
+      });
+    }
+  }
+
+  matched.sort((a, b) => b.weight - a.weight);
+  return matched.map((item) => item.candidate);
+}
+
+/**
+ * Discovers Adobe Premiere Pro and After Effects candidate install paths across:
+ * - Windows (4 layers): Program Files, Windows Registry, common secondary drives, PATH/env hints
+ * - macOS (multi-year 2024-2026+): `/Applications` scan plus canonical fallback bundles
+ */
+export async function discoverAdobeInstallPaths(
+  options: DiscoverAdobeInstallPathsOptions = {},
+): Promise<DiscoveredAdobeInstallPaths> {
+  const platform = options.platform ?? process.platform;
+  const env = options.env ?? process.env;
+
+  if (platform === "win32") {
+    const premiere: string[] = [];
+    const afterEffects: string[] = [];
+    const seenPremiere = new Set<string>();
+    const seenAe = new Set<string>();
+
+    // Layer 1: Standard Program Files roots
+    const programFiles = env.ProgramFiles?.trim() || "C:\\Program Files";
+    const programFilesX86 = env["ProgramFiles(x86)"]?.trim() || "C:\\Program Files (x86)";
+    const layer1Roots = [path.join(programFiles, "Adobe"), path.join(programFilesX86, "Adobe")];
+    for (const root of layer1Roots) {
+      for (const candidate of await scanWindowsAdobeRoot(root, "premiere")) {
+        addUniqueCandidate(premiere, seenPremiere, candidate, platform);
+      }
+      for (const candidate of await scanWindowsAdobeRoot(root, "after-effects")) {
+        addUniqueCandidate(afterEffects, seenAe, candidate, platform);
+      }
+    }
+    for (const year of ADOBE_DISCOVERY_YEARS) {
+      addUniqueCandidate(
+        premiere,
+        seenPremiere,
+        path.join(programFiles, "Adobe", `Adobe Premiere Pro ${year}`, "Adobe Premiere Pro.exe"),
+        platform,
+      );
+      addUniqueCandidate(
+        premiere,
+        seenPremiere,
+        path.join(programFilesX86, "Adobe", `Adobe Premiere Pro ${year}`, "Adobe Premiere Pro.exe"),
+        platform,
+      );
+      addUniqueCandidate(
+        afterEffects,
+        seenAe,
+        path.join(
+          programFiles,
+          "Adobe",
+          `Adobe After Effects ${year}`,
+          "Support Files",
+          "AfterFX.exe",
+        ),
+        platform,
+      );
+      addUniqueCandidate(
+        afterEffects,
+        seenAe,
+        path.join(
+          programFilesX86,
+          "Adobe",
+          `Adobe After Effects ${year}`,
+          "Support Files",
+          "AfterFX.exe",
+        ),
+        platform,
+      );
+    }
+
+    // Layer 2: Windows Registry (App Paths + HKLM\SOFTWARE\Adobe\...)
+    if (options.execFileImpl) {
+      for (const candidate of await discoverWindowsRegistryAdobePaths(
+        options.execFileImpl,
+        "premiere",
+      )) {
+        addUniqueCandidate(premiere, seenPremiere, candidate, platform);
+      }
+      for (const candidate of await discoverWindowsRegistryAdobePaths(
+        options.execFileImpl,
+        "after-effects",
+      )) {
+        addUniqueCandidate(afterEffects, seenAe, candidate, platform);
+      }
+    }
+
+    // Layer 3: Common secondary drives and custom roots
+    const layer3Roots = options.secondaryAdobeRoots ?? WINDOWS_SECONDARY_ADOBE_ROOTS;
+    for (const root of layer3Roots) {
+      for (const candidate of await scanWindowsAdobeRoot(root, "premiere")) {
+        addUniqueCandidate(premiere, seenPremiere, candidate, platform);
+      }
+      for (const candidate of await scanWindowsAdobeRoot(root, "after-effects")) {
+        addUniqueCandidate(afterEffects, seenAe, candidate, platform);
+      }
+    }
+
+    // Layer 4: PATH and user-configured environment variable hints
+    for (const candidate of collectWindowsEnvHintPaths(env, "premiere")) {
+      addUniqueCandidate(premiere, seenPremiere, candidate, platform);
+    }
+    for (const candidate of collectWindowsEnvHintPaths(env, "after-effects")) {
+      addUniqueCandidate(afterEffects, seenAe, candidate, platform);
+    }
+
+    return { premiere, afterEffects };
+  }
+
+  if (platform === "darwin") {
+    const applicationsDir = options.macApplicationsDir ?? "/Applications";
+    const premiere: string[] = [];
+    const afterEffects: string[] = [];
+    const seenPremiere = new Set<string>();
+    const seenAe = new Set<string>();
+
+    for (const candidate of await scanMacOsAdobeApplications(applicationsDir, "premiere")) {
+      addUniqueCandidate(premiere, seenPremiere, candidate, platform);
+    }
+    for (const candidate of await scanMacOsAdobeApplications(applicationsDir, "after-effects")) {
+      addUniqueCandidate(afterEffects, seenAe, candidate, platform);
+    }
+
+    addUniqueCandidate(premiere, seenPremiere, MACOS_ADOBE_APP_BUNDLES.premiere, platform);
+    addUniqueCandidate(afterEffects, seenAe, MACOS_ADOBE_APP_BUNDLES["after-effects"], platform);
+
+    for (const year of ADOBE_DISCOVERY_YEARS) {
+      addUniqueCandidate(
+        premiere,
+        seenPremiere,
+        `/Applications/Adobe Premiere Pro ${year}/Adobe Premiere Pro ${year}.app`,
+        platform,
+      );
+      addUniqueCandidate(
+        afterEffects,
+        seenAe,
+        `/Applications/Adobe After Effects ${year}/Adobe After Effects ${year}.app`,
+        platform,
+      );
+    }
+    addUniqueCandidate(
+      premiere,
+      seenPremiere,
+      "/Applications/Adobe Premiere Pro (Beta)/Adobe Premiere Pro (Beta).app",
+      platform,
+    );
+    addUniqueCandidate(
+      afterEffects,
+      seenAe,
+      "/Applications/Adobe After Effects (Beta)/Adobe After Effects (Beta).app",
+      platform,
+    );
+
+    return { premiere, afterEffects };
+  }
+
+  return { premiere: [], afterEffects: [] };
+}
 
 export interface PulsePaths {
   repoRoot: string;
