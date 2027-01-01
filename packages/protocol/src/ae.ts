@@ -50,6 +50,11 @@ export const AE_METHODS = {
   GET_EDIT_CONTEXT: "ae.get_edit_context",
   RENDER_OVERLAY: "ae.render_overlay",
   ESSENTIAL_GRAPHICS: "ae.essential_graphics",
+  LAYOUT: "ae.layout",
+  SHAPE_OPS: "ae.shape_ops",
+  SCENE_3D: "ae.scene_3d",
+  LIST_FONTS: "ae.list_fonts",
+  SAMPLE_COMP: "ae.sample_comp",
 } as const;
 
 export type AeMethod = (typeof AE_METHODS)[keyof typeof AE_METHODS];
@@ -60,6 +65,9 @@ export type AeColorRgb = z.infer<typeof AeColorRgbSchema>;
 export const AeVec2Schema = z.array(z.number().finite()).length(2);
 export const AeVec2PositiveSchema = z.array(z.number().finite().positive()).length(2);
 export const AeVec2NonNegativeSchema = z.array(z.number().finite().nonnegative()).length(2);
+
+export const AeVec3Schema = z.array(z.number().finite()).length(3);
+export type AeVec3 = z.infer<typeof AeVec3Schema>;
 
 export const AeVec2Or3Schema = z.array(z.number().finite()).min(2).max(3);
 export type AeVec2Or3 = z.infer<typeof AeVec2Or3Schema>;
@@ -130,6 +138,95 @@ export const AeEffectInfoSchema = z.object({
 });
 export type AeEffectInfo = z.infer<typeof AeEffectInfoSchema>;
 
+export const AeKeyframeEaseSchema = z.object({
+  speed: z.number().finite(),
+  influence: z.number().finite().min(0.1).max(100),
+});
+export type AeKeyframeEase = z.infer<typeof AeKeyframeEaseSchema>;
+
+export const AeKeyframeInterpNameSchema = z.enum(["linear", "bezier", "hold", "unknown"]);
+export type AeKeyframeInterpName = z.infer<typeof AeKeyframeInterpNameSchema>;
+
+export const AePropertyKeyframeSchema = z.object({
+  index: z.number().int().positive(),
+  time: z.number().finite(),
+  value: z.unknown().optional(),
+  inInterpolation: AeKeyframeInterpNameSchema.optional(),
+  outInterpolation: AeKeyframeInterpNameSchema.optional(),
+  inEase: z.array(AeKeyframeEaseSchema).optional(),
+  outEase: z.array(AeKeyframeEaseSchema).optional(),
+  inSpatialTangent: AeVec2Or3Schema.optional(),
+  outSpatialTangent: AeVec2Or3Schema.optional(),
+});
+export type AePropertyKeyframe = z.infer<typeof AePropertyKeyframeSchema>;
+
+export const AeShapeValueSchema = z.object({
+  vertices: z.array(AeVec2Schema),
+  inTangents: z.array(AeVec2Schema),
+  outTangents: z.array(AeVec2Schema),
+  closed: z.boolean(),
+});
+export type AeShapeValue = z.infer<typeof AeShapeValueSchema>;
+
+export const AeTextDocumentSummarySchema = z.object({
+  text: z.string(),
+  font: z.string().optional(),
+  fontSize: z.number().finite().positive().optional(),
+  fillColor: AeColorRgbSchema.optional(),
+  applyFill: z.boolean().optional(),
+  strokeColor: AeColorRgbSchema.optional(),
+  strokeWidth: z.number().finite().nonnegative().optional(),
+  applyStroke: z.boolean().optional(),
+  strokeOverFill: z.boolean().optional(),
+  tracking: z.number().finite().optional(),
+  leading: z.number().finite().positive().optional(),
+  autoLeading: z.boolean().optional(),
+  justification: AeTextJustificationSchema.optional(),
+  horizontalScale: z.number().finite().positive().optional(),
+  verticalScale: z.number().finite().positive().optional(),
+  baselineShift: z.number().finite().optional(),
+  allCaps: z.boolean().optional(),
+  smallCaps: z.boolean().optional(),
+  fauxBold: z.boolean().optional(),
+  fauxItalic: z.boolean().optional(),
+});
+export type AeTextDocumentSummary = z.infer<typeof AeTextDocumentSummarySchema>;
+
+export const AeBlendModeSchema = z.enum([
+  "normal",
+  "dissolve",
+  "darken",
+  "multiply",
+  "color_burn",
+  "linear_burn",
+  "lighten",
+  "screen",
+  "color_dodge",
+  "linear_dodge",
+  "add",
+  "overlay",
+  "soft_light",
+  "hard_light",
+  "vivid_light",
+  "linear_light",
+  "difference",
+  "exclusion",
+  "hue",
+  "saturation",
+  "color",
+  "luminosity",
+]);
+export type AeBlendMode = z.infer<typeof AeBlendModeSchema>;
+
+export const AeTrackMatteTypeSchema = z.enum([
+  "none",
+  "alpha",
+  "alpha_inverted",
+  "luma",
+  "luma_inverted",
+]);
+export type AeTrackMatteType = z.infer<typeof AeTrackMatteTypeSchema>;
+
 export interface AePropertyNode {
   name: string;
   matchName: string;
@@ -140,6 +237,10 @@ export interface AePropertyNode {
   expression?: string;
   minValue?: number;
   maxValue?: number;
+  keyframes?: AePropertyKeyframe[];
+  keyframesTruncated?: boolean;
+  textDocument?: AeTextDocumentSummary;
+  isModified?: boolean;
   children?: AePropertyNode[];
 }
 
@@ -154,6 +255,10 @@ export const AePropertyNodeSchema: z.ZodType<AePropertyNode> = z.lazy(() =>
     expression: z.string().optional(),
     minValue: z.number().finite().optional(),
     maxValue: z.number().finite().optional(),
+    keyframes: z.array(AePropertyKeyframeSchema).optional(),
+    keyframesTruncated: z.boolean().optional(),
+    textDocument: AeTextDocumentSummarySchema.optional(),
+    isModified: z.boolean().optional(),
     children: z.array(AePropertyNodeSchema).optional(),
   }),
 );
@@ -182,6 +287,17 @@ export const AeLayerSummarySchema = z.object({
   audioEnabled: z.boolean().optional(),
   hasAudio: z.boolean().optional(),
   hasVideo: z.boolean().optional(),
+  blendMode: AeBlendModeSchema.optional(),
+  trackMatteType: AeTrackMatteTypeSchema.optional(),
+  matteLayerIndex: z.number().int().positive().nullable().optional(),
+  motionBlur: z.boolean().optional(),
+  threeD: z.boolean().optional(),
+  collapseTransformation: z.boolean().optional(),
+  solo: z.boolean().optional(),
+  shy: z.boolean().optional(),
+  locked: z.boolean().optional(),
+  sourceCompId: z.number().int().positive().optional(),
+  sourceName: z.string().optional(),
 });
 export type AeLayerSummary = z.infer<typeof AeLayerSummarySchema>;
 
@@ -236,10 +352,14 @@ export const AeGetLayerPropertiesParamsSchema = z.object({
   compName: z.string().min(1).optional(),
   layerIndex: z.number().int().positive().optional(),
   layerName: z.string().min(1).optional(),
-  maxDepth: z.number().int().min(1).max(8).default(4),
+  maxDepth: z.number().int().min(1).max(12).default(4),
   includeTransform: z.boolean().optional(),
   includeEffects: z.boolean().optional(),
   includeVectorMaterials: z.boolean().default(false),
+  includeKeyframes: z.boolean().default(false),
+  includeShapePaths: z.boolean().default(false),
+  nonDefaultOnly: z.boolean().default(false),
+  maxKeyframesPerProperty: z.number().int().min(1).max(200).default(50),
 });
 export type AeGetLayerPropertiesParams = z.infer<typeof AeGetLayerPropertiesParamsSchema>;
 
@@ -378,12 +498,6 @@ export const AeApplyEffectResultSchema = z.object({
 });
 export type AeApplyEffectResult = z.infer<typeof AeApplyEffectResultSchema>;
 
-export const AeKeyframeEaseSchema = z.object({
-  speed: z.number().finite(),
-  influence: z.number().finite().min(0.1).max(100),
-});
-export type AeKeyframeEase = z.infer<typeof AeKeyframeEaseSchema>;
-
 export const AePropertyInterpSchema = z.enum(["linear", "bezier", "hold", "spring", "bounce"]);
 export type AePropertyInterp = z.infer<typeof AePropertyInterpSchema>;
 
@@ -511,32 +625,6 @@ export const AeCaptureFrameResultSchema = z
   });
 export type AeCaptureFrameResult = z.infer<typeof AeCaptureFrameResultSchema>;
 
-export const AeBlendModeSchema = z.enum([
-  "normal",
-  "dissolve",
-  "darken",
-  "multiply",
-  "color_burn",
-  "linear_burn",
-  "lighten",
-  "screen",
-  "color_dodge",
-  "linear_dodge",
-  "add",
-  "overlay",
-  "soft_light",
-  "hard_light",
-  "vivid_light",
-  "linear_light",
-  "difference",
-  "exclusion",
-  "hue",
-  "saturation",
-  "color",
-  "luminosity",
-]);
-export type AeBlendMode = z.infer<typeof AeBlendModeSchema>;
-
 export const AeModifyLayerParamsSchema = z
   .object({
     compId: z.number().int().positive().optional(),
@@ -617,13 +705,118 @@ export const AePrecomposeResultSchema = z.object({
 });
 export type AePrecomposeResult = z.infer<typeof AePrecomposeResultSchema>;
 
+export const AeTextCharacterRangeStyleSchema = z
+  .object({
+    startIndex: z.number().int().nonnegative().optional(),
+    endIndex: z.number().int().positive().optional(),
+    substring: z.string().min(1).optional(),
+    occurrence: z.number().int().positive().default(1),
+    font: z.string().min(1).optional(),
+    fontSize: z.number().finite().positive().optional(),
+    fillColor: AeColorRgbSchema.optional(),
+    applyFill: z.boolean().optional(),
+    strokeColor: AeColorRgbSchema.optional(),
+    strokeWidth: z.number().finite().nonnegative().optional(),
+    applyStroke: z.boolean().optional(),
+    strokeOverFill: z.boolean().optional(),
+    tracking: z.number().finite().optional(),
+    baselineShift: z.number().finite().optional(),
+    allCaps: z.boolean().optional(),
+    smallCaps: z.boolean().optional(),
+    fauxBold: z.boolean().optional(),
+    fauxItalic: z.boolean().optional(),
+    horizontalScale: z.number().finite().positive().optional(),
+    verticalScale: z.number().finite().positive().optional(),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    const hasStart = val.startIndex !== undefined;
+    const hasEnd = val.endIndex !== undefined;
+    const hasAnyIndex = hasStart || hasEnd;
+    const hasSubstring = val.substring !== undefined;
+
+    if (hasSubstring && hasAnyIndex) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Provide either startIndex/endIndex or substring, not both",
+      });
+    } else if (!hasSubstring) {
+      if (!hasStart && !hasEnd) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "Either startIndex/endIndex or substring must be provided",
+        });
+      } else if (!hasStart) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["startIndex"],
+          message: "startIndex is required when endIndex is provided",
+        });
+      } else if (!hasEnd) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["endIndex"],
+          message: "endIndex is required when startIndex is provided",
+        });
+      } else if (val.endIndex! <= val.startIndex!) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["endIndex"],
+          message: "endIndex must be greater than startIndex",
+        });
+      }
+    }
+
+    const hasStyleProp =
+      val.font !== undefined ||
+      val.fontSize !== undefined ||
+      val.fillColor !== undefined ||
+      val.applyFill !== undefined ||
+      val.strokeColor !== undefined ||
+      val.strokeWidth !== undefined ||
+      val.applyStroke !== undefined ||
+      val.strokeOverFill !== undefined ||
+      val.tracking !== undefined ||
+      val.baselineShift !== undefined ||
+      val.allCaps !== undefined ||
+      val.smallCaps !== undefined ||
+      val.fauxBold !== undefined ||
+      val.fauxItalic !== undefined ||
+      val.horizontalScale !== undefined ||
+      val.verticalScale !== undefined;
+
+    if (!hasStyleProp) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "At least one character range style property must be provided",
+      });
+    }
+  });
+export type AeTextCharacterRangeStyle = z.infer<typeof AeTextCharacterRangeStyleSchema>;
+
 export const AeStyleTextParamsSchema = AeTextStyleInputSchema.extend({
   compId: z.number().int().positive().optional(),
   compName: z.string().min(1).optional(),
   layerIndex: z.number().int().positive().optional(),
   layerName: z.string().min(1).optional(),
-}).refine(
-  (val) =>
+  characterRanges: z.array(AeTextCharacterRangeStyleSchema).min(1).max(50).optional(),
+}).superRefine((val, ctx) => {
+  if (val.compName !== undefined && val.compName.includes("\0")) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["compName"],
+      message: "compName must not contain NUL bytes",
+    });
+  }
+  if (val.layerName !== undefined && val.layerName.includes("\0")) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["layerName"],
+      message: "layerName must not contain NUL bytes",
+    });
+  }
+
+  const hasAnyStyleOrRange =
     val.text !== undefined ||
     val.font !== undefined ||
     val.fontSize !== undefined ||
@@ -641,11 +834,17 @@ export const AeStyleTextParamsSchema = AeTextStyleInputSchema.extend({
     val.smallCaps !== undefined ||
     val.fauxBold !== undefined ||
     val.fauxItalic !== undefined ||
-    val.baselineShift !== undefined,
-  {
-    message: "At least one text content or style property must be provided",
-  },
-);
+    val.baselineShift !== undefined ||
+    (val.characterRanges !== undefined && val.characterRanges.length > 0);
+
+  if (!hasAnyStyleOrRange) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message:
+        "At least one text content, style property, or characterRanges entry must be provided",
+    });
+  }
+});
 export type AeStyleTextParams = z.infer<typeof AeStyleTextParamsSchema>;
 
 export const AeStyleTextResultSchema = z.object({
@@ -655,6 +854,7 @@ export const AeStyleTextResultSchema = z.object({
   appliedProperties: z.array(z.string()),
   font: z.string().optional(),
   fontSize: z.number().finite().positive().optional(),
+  characterRangesApplied: z.number().int().nonnegative().optional(),
 });
 export type AeStyleTextResult = z.infer<typeof AeStyleTextResultSchema>;
 
@@ -717,15 +917,6 @@ export const AeMaskShapeSchema = z.object({
 });
 export type AeMaskShape = z.infer<typeof AeMaskShapeSchema>;
 
-export const AeTrackMatteTypeSchema = z.enum([
-  "none",
-  "alpha",
-  "alpha_inverted",
-  "luma",
-  "luma_inverted",
-]);
-export type AeTrackMatteType = z.infer<typeof AeTrackMatteTypeSchema>;
-
 export const AeMaskAndMatteParamsSchema = z
   .object({
     compId: z.number().int().positive().optional(),
@@ -776,6 +967,15 @@ export const AeMotionReviewFindingSchema = z.object({
     "unison_start_times",
     "expression_error",
     "zero_duration_layer",
+    "bbox_clipping",
+    "bbox_overlap",
+    "small_text",
+    "insufficient_read_time",
+    "motion_blur_mismatch",
+    "layer_flag_left_on",
+    "upscaled_vector_no_collapse",
+    "dead_air_hold",
+    "empty_boundary_frame",
     "other",
   ]),
   severity: z.enum(["info", "warning", "error"]),
@@ -1187,3 +1387,835 @@ export const AeRenderOverlayResultSchema = z
   })
   .strict();
 export type AeRenderOverlayResult = z.infer<typeof AeRenderOverlayResultSchema>;
+
+export const AeLayoutActionSchema = z.enum([
+  "get_bounds",
+  "set_anchor",
+  "align_layers",
+  "distribute_layers",
+  "resize_comp",
+]);
+export type AeLayoutAction = z.infer<typeof AeLayoutActionSchema>;
+
+export const AeLayoutAnchorPresetSchema = z.enum([
+  "top_left",
+  "top_center",
+  "top_right",
+  "middle_left",
+  "center",
+  "middle_right",
+  "bottom_left",
+  "bottom_center",
+  "bottom_right",
+]);
+export type AeLayoutAnchorPreset = z.infer<typeof AeLayoutAnchorPresetSchema>;
+
+export const AeLayoutAlignTargetSchema = z.enum([
+  "left",
+  "center_x",
+  "right",
+  "top",
+  "center_y",
+  "bottom",
+  "center",
+]);
+export type AeLayoutAlignTarget = z.infer<typeof AeLayoutAlignTargetSchema>;
+
+export const AeLayoutReferenceSchema = z.enum(["comp", "selection", "safe_title", "safe_action"]);
+export type AeLayoutReference = z.infer<typeof AeLayoutReferenceSchema>;
+
+export const AeLayoutDistributeAxisSchema = z.enum(["horizontal", "vertical"]);
+export type AeLayoutDistributeAxis = z.infer<typeof AeLayoutDistributeAxisSchema>;
+
+export const AeLayoutDistributeModeSchema = z.enum(["gaps", "centers"]);
+export type AeLayoutDistributeMode = z.infer<typeof AeLayoutDistributeModeSchema>;
+
+export const AeLayoutScaleLayersModeSchema = z.enum(["none", "fit", "fill"]);
+export type AeLayoutScaleLayersMode = z.infer<typeof AeLayoutScaleLayersModeSchema>;
+
+export const AeLayoutRectSchema = z
+  .object({
+    left: z.number().finite(),
+    top: z.number().finite(),
+    width: z.number().finite().nonnegative(),
+    height: z.number().finite().nonnegative(),
+    right: z.number().finite(),
+    bottom: z.number().finite(),
+    centerX: z.number().finite(),
+    centerY: z.number().finite(),
+  })
+  .strict();
+export type AeLayoutRect = z.infer<typeof AeLayoutRectSchema>;
+
+export const AeLayoutLayerBoundsSchema = z
+  .object({
+    layerIndex: z.number().int().positive(),
+    layerName: z.string(),
+    time: z.number().finite(),
+    localRect: AeLayoutRectSchema,
+    compBounds: AeLayoutRectSchema,
+  })
+  .strict();
+export type AeLayoutLayerBounds = z.infer<typeof AeLayoutLayerBoundsSchema>;
+
+export const AeLayoutUpdatedLayerSchema = z
+  .object({
+    layerIndex: z.number().int().positive(),
+    layerName: z.string(),
+    anchorPoint: AeVec2Schema.optional(),
+    deltaPosition: AeVec2Schema.optional(),
+    keyframesUpdated: z.number().int().nonnegative().optional(),
+  })
+  .strict();
+export type AeLayoutUpdatedLayer = z.infer<typeof AeLayoutUpdatedLayerSchema>;
+
+export const AeLayoutParamsSchema = z
+  .object({
+    compId: z.number().int().positive().optional(),
+    compName: z.string().min(1).optional(),
+    action: AeLayoutActionSchema,
+    layerIndex: z.number().int().positive().optional(),
+    layerName: z.string().min(1).optional(),
+    layerIndices: z.array(z.number().int().positive()).min(1).optional(),
+    time: z.number().finite().optional(),
+    includeExtents: z.boolean().default(true),
+    anchorPreset: AeLayoutAnchorPresetSchema.optional(),
+    anchorPoint: AeVec2Schema.optional(),
+    preserveVisualPosition: z.boolean().default(true),
+    align: AeLayoutAlignTargetSchema.optional(),
+    reference: AeLayoutReferenceSchema.default("comp"),
+    marginPx: z.number().finite().nonnegative().default(0),
+    axis: AeLayoutDistributeAxisSchema.optional(),
+    mode: AeLayoutDistributeModeSchema.default("gaps"),
+    spacingPx: z.number().finite().optional(),
+    width: z.number().int().positive().optional(),
+    height: z.number().int().positive().optional(),
+    anchorPin: AeLayoutAnchorPresetSchema.default("center"),
+    scaleLayers: AeLayoutScaleLayersModeSchema.default("none"),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    if (val.compName !== undefined && val.compName.includes("\0")) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["compName"],
+        message: "compName must not contain NUL bytes",
+      });
+    }
+    if (val.layerName !== undefined && val.layerName.includes("\0")) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["layerName"],
+        message: "layerName must not contain NUL bytes",
+      });
+    }
+    if (val.action === "align_layers" && val.align === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["align"],
+        message: "align is required when action is 'align_layers'",
+      });
+    }
+    if (val.action === "distribute_layers") {
+      if (val.axis === undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["axis"],
+          message: "axis is required when action is 'distribute_layers'",
+        });
+      }
+      if (val.layerIndices !== undefined && val.layerIndices.length < 2) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["layerIndices"],
+          message: "distribute_layers requires at least 2 layers",
+        });
+      }
+    }
+    if (val.action === "resize_comp") {
+      if (val.width === undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["width"],
+          message: "width is required when action is 'resize_comp'",
+        });
+      }
+      if (val.height === undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["height"],
+          message: "height is required when action is 'resize_comp'",
+        });
+      }
+    }
+  });
+export type AeLayoutParams = z.infer<typeof AeLayoutParamsSchema>;
+
+export const AeLayoutResultSchema = z
+  .object({
+    action: AeLayoutActionSchema,
+    compName: z.string().min(1),
+    compWidth: z.number().int().positive(),
+    compHeight: z.number().int().positive(),
+    time: z.number().finite(),
+    bounds: z.array(AeLayoutLayerBoundsSchema).optional(),
+    updatedLayers: z.array(AeLayoutUpdatedLayerSchema).default([]),
+    warnings: z.array(z.string()).default([]),
+  })
+  .strict();
+export type AeLayoutResult = z.infer<typeof AeLayoutResultSchema>;
+
+const UNSCRIPTED_VECTOR_GRADIENT_MSG =
+  "ADBE Vector Grad Colors is unscriptable in After Effects ExtendScript; use ae_apply_effect with 'ADBE Ramp' or 'ADBE 4ColorGradient' instead.";
+
+function isForbiddenGradientMatchName(value: string): boolean {
+  const lower = value.toLowerCase();
+  return (
+    lower.includes("adbe vector grad colors") ||
+    lower.includes("adbe vector graphic - g-fill") ||
+    lower.includes("adbe vector graphic - g-stroke")
+  );
+}
+
+export const AeShapeOpsActionSchema = z.enum([
+  "add_group",
+  "add_operator",
+  "set_stroke_style",
+  "create_from_text",
+  "create_from_vector",
+  "apply_layer_style",
+]);
+export type AeShapeOpsAction = z.infer<typeof AeShapeOpsActionSchema>;
+
+export const AeStrokeLineCapSchema = z.enum(["butt", "round", "projecting"]);
+export type AeStrokeLineCap = z.infer<typeof AeStrokeLineCapSchema>;
+
+export const AeStrokeLineJoinSchema = z.enum(["miter", "round", "bevel"]);
+export type AeStrokeLineJoin = z.infer<typeof AeStrokeLineJoinSchema>;
+
+export const AeShapeStrokeStyleSchema = z
+  .object({
+    color: AeColorRgbSchema.optional(),
+    width: z.number().finite().nonnegative().optional(),
+    opacity: z.number().finite().min(0).max(100).optional(),
+    lineCap: AeStrokeLineCapSchema.optional(),
+    lineJoin: AeStrokeLineJoinSchema.optional(),
+    miterLimit: z.number().finite().positive().optional(),
+    dashes: z.array(z.number().finite().nonnegative()).max(6).optional(),
+    dashOffset: z.number().finite().optional(),
+    strokeType: z.enum(["solid", "gradient"]).optional(),
+  })
+  .strict();
+export type AeShapeStrokeStyle = z.infer<typeof AeShapeStrokeStyleSchema>;
+
+export const AeShapeFillStyleSchema = z
+  .object({
+    color: AeColorRgbSchema.optional(),
+    opacity: z.number().finite().min(0).max(100).optional(),
+    fillType: z.enum(["solid", "gradient"]).optional(),
+  })
+  .strict();
+export type AeShapeFillStyle = z.infer<typeof AeShapeFillStyleSchema>;
+
+export const AeShapeGroupTransformSchema = z
+  .object({
+    anchorPoint: AeVec2Schema.optional(),
+    position: AeVec2Schema.optional(),
+    scale: AeVec2Schema.optional(),
+    rotation: z.number().finite().optional(),
+    opacity: z.number().finite().min(0).max(100).optional(),
+    skew: z.number().finite().optional(),
+    skewAxis: z.number().finite().optional(),
+  })
+  .strict();
+export type AeShapeGroupTransform = z.infer<typeof AeShapeGroupTransformSchema>;
+
+export const AeShapeOperatorTypeSchema = z.enum([
+  "trim_paths",
+  "repeater",
+  "round_corners",
+  "merge_paths",
+  "offset_paths",
+  "wiggle_paths",
+  "wiggle_transform",
+  "pucker_bloat",
+  "twist",
+  "zig_zag",
+]);
+export type AeShapeOperatorType = z.infer<typeof AeShapeOperatorTypeSchema>;
+
+export const AeShapeOperatorSpecSchema = z
+  .object({
+    type: AeShapeOperatorTypeSchema,
+    name: z.string().min(1).optional(),
+    start: z.number().finite().min(0).max(100).optional(),
+    end: z.number().finite().min(0).max(100).optional(),
+    offset: z.number().finite().optional(),
+    trimMultipleShapes: z.enum(["simultaneously", "individually"]).optional(),
+    copies: z.number().finite().min(0).optional(),
+    composite: z.enum(["below", "above"]).optional(),
+    startOpacity: z.number().finite().min(0).max(100).optional(),
+    endOpacity: z.number().finite().min(0).max(100).optional(),
+    radius: z.number().finite().nonnegative().optional(),
+    mergeMode: z
+      .enum(["merge", "add", "subtract", "intersect", "exclude_intersections"])
+      .optional(),
+    amount: z.number().finite().optional(),
+    lineJoin: AeStrokeLineJoinSchema.optional(),
+    miterLimit: z.number().finite().positive().optional(),
+    copyOffset: z.number().finite().optional(),
+    size: z.number().finite().nonnegative().optional(),
+    detail: z.number().finite().nonnegative().optional(),
+    points: z.enum(["corner", "smooth"]).optional(),
+    wigglesPerSecond: z.number().finite().nonnegative().optional(),
+    correlation: z.number().finite().min(0).max(100).optional(),
+    temporalPhase: z.number().finite().optional(),
+    spatialPhase: z.number().finite().optional(),
+    randomSeed: z.number().finite().optional(),
+    ridgesPerSegment: z.number().finite().nonnegative().optional(),
+    angle: z.number().finite().optional(),
+    center: AeVec2Schema.optional(),
+    transform: AeShapeGroupTransformSchema.optional(),
+  })
+  .strict();
+export type AeShapeOperatorSpec = z.infer<typeof AeShapeOperatorSpecSchema>;
+
+export const AeShapePathPrimitiveSchema = z
+  .object({
+    type: z.enum(["rect", "ellipse", "star", "polygon", "path"]),
+    name: z.string().min(1).optional(),
+    size: AeVec2PositiveSchema.optional(),
+    position: AeVec2Schema.optional(),
+    roundness: z.number().finite().nonnegative().optional(),
+    points: z.number().int().min(3).max(100).optional(),
+    outerRadius: z.number().finite().positive().optional(),
+    innerRadius: z.number().finite().positive().optional(),
+    vertices: z.array(AeVec2Schema).min(2).optional(),
+    inTangents: z.array(AeVec2Schema).optional(),
+    outTangents: z.array(AeVec2Schema).optional(),
+    closed: z.boolean().optional(),
+  })
+  .strict();
+export type AeShapePathPrimitive = z.infer<typeof AeShapePathPrimitiveSchema>;
+
+export const AeShapeGroupInputSchema = z
+  .object({
+    name: z.string().min(1).optional(),
+    shapes: z.array(AeShapePathPrimitiveSchema).min(1),
+    fill: AeShapeFillStyleSchema.optional(),
+    stroke: AeShapeStrokeStyleSchema.optional(),
+    operators: z.array(AeShapeOperatorSpecSchema).optional(),
+    transform: AeShapeGroupTransformSchema.optional(),
+  })
+  .strict();
+export type AeShapeGroupInput = z.infer<typeof AeShapeGroupInputSchema>;
+
+export const AeLayerStyleNameSchema = z.enum([
+  "drop_shadow",
+  "inner_shadow",
+  "outer_glow",
+  "inner_glow",
+  "bevel_emboss",
+  "satin",
+  "color_overlay",
+  "gradient_overlay",
+  "stroke",
+]);
+export type AeLayerStyleName = z.infer<typeof AeLayerStyleNameSchema>;
+
+export const AeShapeOpsParamsSchema = z
+  .object({
+    compId: z.number().int().positive().optional(),
+    compName: z.string().min(1).optional(),
+    action: AeShapeOpsActionSchema,
+    layerIndex: z.number().int().positive().optional(),
+    layerName: z.string().min(1).optional(),
+    createLayer: z.boolean().default(false),
+    newLayerName: z.string().min(1).optional(),
+    originCompTopLeft: z.boolean().default(false),
+    groups: z.array(AeShapeGroupInputSchema).min(1).optional(),
+    groupIndex: z.number().int().positive().optional(),
+    groupName: z.string().min(1).optional(),
+    operators: z.array(AeShapeOperatorSpecSchema).min(1).optional(),
+    stroke: AeShapeStrokeStyleSchema.optional(),
+    layerStyle: AeLayerStyleNameSchema.optional(),
+    styleParams: z.record(z.string(), z.unknown()).optional(),
+    rawMatchName: z.string().min(1).optional(),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    const nulFields = [
+      ["compName", val.compName],
+      ["layerName", val.layerName],
+      ["newLayerName", val.newLayerName],
+      ["groupName", val.groupName],
+      ["rawMatchName", val.rawMatchName],
+    ] as const;
+
+    for (const [field, value] of nulFields) {
+      if (value !== undefined && value.includes("\0")) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [field],
+          message: `${field} must not contain NUL bytes`,
+        });
+      }
+    }
+
+    if (val.rawMatchName !== undefined && isForbiddenGradientMatchName(val.rawMatchName)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["rawMatchName"],
+        message: UNSCRIPTED_VECTOR_GRADIENT_MSG,
+      });
+    }
+
+    if (val.stroke?.strokeType === "gradient") {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["stroke", "strokeType"],
+        message: UNSCRIPTED_VECTOR_GRADIENT_MSG,
+      });
+    }
+
+    if (val.groups !== undefined) {
+      for (let i = 0; i < val.groups.length; i += 1) {
+        const group = val.groups[i]!;
+        if (group.name !== undefined && group.name.includes("\0")) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["groups", i, "name"],
+            message: "group name must not contain NUL bytes",
+          });
+        }
+        if (group.fill?.fillType === "gradient") {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["groups", i, "fill", "fillType"],
+            message: UNSCRIPTED_VECTOR_GRADIENT_MSG,
+          });
+        }
+        if (group.stroke?.strokeType === "gradient") {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["groups", i, "stroke", "strokeType"],
+            message: UNSCRIPTED_VECTOR_GRADIENT_MSG,
+          });
+        }
+        if (group.operators !== undefined) {
+          for (let j = 0; j < group.operators.length; j += 1) {
+            const opName = group.operators[j]?.name;
+            if (opName !== undefined && isForbiddenGradientMatchName(opName)) {
+              ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                path: ["groups", i, "operators", j, "name"],
+                message: UNSCRIPTED_VECTOR_GRADIENT_MSG,
+              });
+            }
+          }
+        }
+      }
+    }
+
+    if (val.operators !== undefined) {
+      for (let i = 0; i < val.operators.length; i += 1) {
+        const opName = val.operators[i]?.name;
+        if (opName !== undefined && isForbiddenGradientMatchName(opName)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["operators", i, "name"],
+            message: UNSCRIPTED_VECTOR_GRADIENT_MSG,
+          });
+        }
+      }
+    }
+
+    if (val.action === "add_group" && val.groups === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["groups"],
+        message: "groups is required when action is 'add_group'",
+      });
+    }
+    if (val.action === "add_operator" && val.operators === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["operators"],
+        message: "operators is required when action is 'add_operator'",
+      });
+    }
+    if (val.action === "set_stroke_style" && val.stroke === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["stroke"],
+        message: "stroke is required when action is 'set_stroke_style'",
+      });
+    }
+    if (val.action === "apply_layer_style" && val.layerStyle === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["layerStyle"],
+        message: "layerStyle is required when action is 'apply_layer_style'",
+      });
+    }
+  });
+export type AeShapeOpsParams = z.infer<typeof AeShapeOpsParamsSchema>;
+
+export const AeShapeOpsResultSchema = z
+  .object({
+    action: AeShapeOpsActionSchema,
+    compName: z.string().min(1),
+    layer: AeLayerSummarySchema,
+    groupsAdded: z.array(z.string()).default([]),
+    operatorsAdded: z.array(z.string()).default([]),
+    appliedLayerStyle: AeLayerStyleNameSchema.optional(),
+    appliedStyleParams: z.array(z.string()).default([]),
+    warnings: z.array(z.string()).default([]),
+  })
+  .strict();
+export type AeShapeOpsResult = z.infer<typeof AeShapeOpsResultSchema>;
+
+export const AeScene3dActionSchema = z.enum([
+  "inspect_scene",
+  "set_comp_renderer",
+  "setup_camera",
+  "camera_move",
+  "setup_light",
+]);
+export type AeScene3dAction = z.infer<typeof AeScene3dActionSchema>;
+
+export const AeComp3dRendererSchema = z.enum(["classic_3d", "cinema_4d", "advanced_3d"]);
+export type AeComp3dRenderer = z.infer<typeof AeComp3dRendererSchema>;
+
+export const AeCameraTypeSchema = z.enum(["one_node", "two_node"]);
+export type AeCameraType = z.infer<typeof AeCameraTypeSchema>;
+
+export const AeCameraMoveTypeSchema = z.enum([
+  "dolly",
+  "truck",
+  "pedestal",
+  "orbit",
+  "rack_focus",
+  "waypoints",
+]);
+export type AeCameraMoveType = z.infer<typeof AeCameraMoveTypeSchema>;
+
+export const AeCameraEaseSchema = z.enum(["linear", "ease_in_out", "ease_out", "ease_in"]);
+export type AeCameraEase = z.infer<typeof AeCameraEaseSchema>;
+
+export const AeLightFalloffSchema = z.enum(["none", "smooth", "inverse_square_clamped"]);
+export type AeLightFalloff = z.infer<typeof AeLightFalloffSchema>;
+
+export const AeCameraWaypointSchema = z
+  .object({
+    time: z.number().finite(),
+    position: AeVec3Schema,
+    pointOfInterest: AeVec3Schema.optional(),
+    zoom: z.number().finite().positive().optional(),
+    focusDistance: z.number().finite().positive().optional(),
+  })
+  .strict();
+export type AeCameraWaypoint = z.infer<typeof AeCameraWaypointSchema>;
+
+export const AeCameraHandheldSchema = z
+  .object({
+    frequency: z.number().finite().positive().default(1.2),
+    amplitude: z.number().finite().nonnegative().default(8),
+    rotationAmplitude: z.number().finite().nonnegative().default(0.4),
+  })
+  .strict();
+export type AeCameraHandheld = z.infer<typeof AeCameraHandheldSchema>;
+
+export const AeScene3dParamsSchema = z
+  .object({
+    compId: z.number().int().positive().optional(),
+    compName: z.string().min(1).optional(),
+    action: AeScene3dActionSchema,
+    layerIndex: z.number().int().positive().optional(),
+    layerName: z.string().min(1).optional(),
+    renderer: AeComp3dRendererSchema.optional(),
+    createLayer: z.boolean().default(false),
+    newLayerName: z.string().min(1).optional(),
+    cameraType: AeCameraTypeSchema.optional(),
+    zoom: z.number().finite().positive().optional(),
+    focalLength: z.number().finite().positive().optional(),
+    filmSizeMm: z.number().finite().positive().default(36),
+    fovDegrees: z.number().finite().gt(1).lt(179).optional(),
+    depthOfField: z.boolean().optional(),
+    focusDistance: z.number().finite().positive().optional(),
+    aperture: z.number().finite().nonnegative().optional(),
+    blurLevel: z.number().finite().min(0).max(1000).optional(),
+    focusOnLayerIndex: z.number().int().positive().optional(),
+    focusOnLayerName: z.string().min(1).optional(),
+    lookAtLayerIndex: z.number().int().positive().optional(),
+    lookAtLayerName: z.string().min(1).optional(),
+    position: AeVec3Schema.optional(),
+    pointOfInterest: AeVec3Schema.optional(),
+    moveType: AeCameraMoveTypeSchema.optional(),
+    startTime: z.number().finite().optional(),
+    duration: z.number().finite().positive().default(2),
+    ease: AeCameraEaseSchema.default("ease_in_out"),
+    distance: z.number().finite().optional(),
+    lockPointOfInterest: z.boolean().default(false),
+    orbitCenter: AeVec3Schema.optional(),
+    yawDegrees: z.number().finite().optional(),
+    pitchDegrees: z.number().finite().optional(),
+    fromFocusDistance: z.number().finite().positive().optional(),
+    toFocusDistance: z.number().finite().positive().optional(),
+    fromLayerIndex: z.number().int().positive().optional(),
+    fromLayerName: z.string().min(1).optional(),
+    toLayerIndex: z.number().int().positive().optional(),
+    toLayerName: z.string().min(1).optional(),
+    waypoints: z.array(AeCameraWaypointSchema).min(2).optional(),
+    handheld: AeCameraHandheldSchema.optional(),
+    lightType: z.enum(["parallel", "spot", "point", "ambient"]).optional(),
+    color: AeColorRgbSchema.optional(),
+    intensity: z.number().finite().optional(),
+    castsShadows: z.boolean().optional(),
+    shadowDarkness: z.number().finite().min(0).max(100).optional(),
+    shadowDiffusion: z.number().finite().nonnegative().optional(),
+    coneAngle: z.number().finite().min(0).max(180).optional(),
+    coneFeather: z.number().finite().min(0).max(100).optional(),
+    falloff: AeLightFalloffSchema.optional(),
+    radius: z.number().finite().nonnegative().optional(),
+    falloffDistance: z.number().finite().nonnegative().optional(),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    const nulFields = [
+      ["compName", val.compName],
+      ["layerName", val.layerName],
+      ["newLayerName", val.newLayerName],
+      ["focusOnLayerName", val.focusOnLayerName],
+      ["lookAtLayerName", val.lookAtLayerName],
+      ["fromLayerName", val.fromLayerName],
+      ["toLayerName", val.toLayerName],
+    ] as const;
+
+    for (const [field, value] of nulFields) {
+      if (value !== undefined && value.includes("\0")) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [field],
+          message: `${field} must not contain NUL bytes`,
+        });
+      }
+    }
+
+    if (val.action === "set_comp_renderer" && val.renderer === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["renderer"],
+        message: "renderer is required when action is 'set_comp_renderer'",
+      });
+    }
+
+    if (val.action === "setup_camera") {
+      const lensSpecCount =
+        (val.zoom !== undefined ? 1 : 0) +
+        (val.focalLength !== undefined ? 1 : 0) +
+        (val.fovDegrees !== undefined ? 1 : 0);
+      if (lensSpecCount > 1) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message:
+            "Provide at most one of zoom, focalLength, or fovDegrees when setting up a camera",
+        });
+      }
+    }
+
+    if (val.action === "camera_move") {
+      if (val.moveType === undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["moveType"],
+          message: "moveType is required when action is 'camera_move'",
+        });
+      } else if (val.moveType === "waypoints") {
+        if (val.waypoints === undefined || val.waypoints.length < 2) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["waypoints"],
+            message: "waypoints (at least 2) is required when moveType is 'waypoints'",
+          });
+        }
+      } else if (val.moveType === "rack_focus") {
+        const hasFrom =
+          val.fromFocusDistance !== undefined ||
+          val.fromLayerIndex !== undefined ||
+          val.fromLayerName !== undefined;
+        const hasTo =
+          val.toFocusDistance !== undefined ||
+          val.toLayerIndex !== undefined ||
+          val.toLayerName !== undefined;
+        if (!hasFrom) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["fromFocusDistance"],
+            message: "rack_focus requires fromFocusDistance, fromLayerIndex, or fromLayerName",
+          });
+        }
+        if (!hasTo) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["toFocusDistance"],
+            message: "rack_focus requires toFocusDistance, toLayerIndex, or toLayerName",
+          });
+        }
+      }
+    }
+  });
+export type AeScene3dParams = z.infer<typeof AeScene3dParamsSchema>;
+
+export const AeScene3dResultSchema = z
+  .object({
+    action: AeScene3dActionSchema,
+    compName: z.string().min(1),
+    renderer: z.string().optional(),
+    availableRenderers: z.array(z.string()).optional(),
+    layer: AeLayerSummarySchema.optional(),
+    rigLayers: z.array(AeLayerSummarySchema).default([]),
+    cameras: z.array(AeLayerSummarySchema).optional(),
+    lights: z.array(AeLayerSummarySchema).optional(),
+    threeDLayers: z.array(AeLayerSummarySchema).optional(),
+    keyframesSet: z.number().int().nonnegative().optional(),
+    appliedFields: z.array(z.string()).default([]),
+    warnings: z.array(z.string()).default([]),
+  })
+  .strict();
+export type AeScene3dResult = z.infer<typeof AeScene3dResultSchema>;
+
+export const AeFontInfoSchema = z
+  .object({
+    postScriptName: z.string().min(1),
+    familyName: z.string(),
+    styleName: z.string(),
+    location: z.string().optional(),
+    technology: z.string().optional(),
+    isSubstitute: z.boolean().optional(),
+  })
+  .strict();
+export type AeFontInfo = z.infer<typeof AeFontInfoSchema>;
+
+export const AeListFontsParamsSchema = z
+  .object({
+    search: z.string().optional(),
+    family: z.string().optional(),
+    includeSubstitutes: z.boolean().default(false),
+    offset: z.number().int().nonnegative().default(0),
+    limit: z.number().int().min(1).max(500).default(100),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    if (val.search !== undefined && val.search.includes("\0")) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["search"],
+        message: "search must not contain NUL bytes",
+      });
+    }
+    if (val.family !== undefined && val.family.includes("\0")) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["family"],
+        message: "family must not contain NUL bytes",
+      });
+    }
+  });
+export type AeListFontsParams = z.infer<typeof AeListFontsParamsSchema>;
+
+export const AeListFontsResultSchema = z
+  .object({
+    available: z.boolean(),
+    fonts: z.array(AeFontInfoSchema),
+    totalCount: z.number().int().nonnegative(),
+    nextOffset: z.number().int().nonnegative().nullable(),
+    warnings: z.array(z.string()).default([]),
+  })
+  .strict();
+export type AeListFontsResult = z.infer<typeof AeListFontsResultSchema>;
+
+export const AeSampleCompParamsSchema = z
+  .object({
+    compId: z.number().int().positive().optional(),
+    compName: z.string().min(1).optional(),
+    times: z.array(z.number().finite()).min(1).max(30),
+    layerIndices: z.array(z.number().int().positive()).min(1).max(50).optional(),
+    propertyPaths: z
+      .array(z.array(AePropertyPathSegmentSchema).min(1))
+      .max(20)
+      .default([
+        ["ADBE Transform Group", "ADBE Position"],
+        ["ADBE Transform Group", "ADBE Scale"],
+        ["ADBE Transform Group", "ADBE Opacity"],
+      ]),
+    preExpression: z.boolean().default(false),
+    includeBounds: z.boolean().default(false),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    if (val.compName !== undefined && val.compName.includes("\0")) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["compName"],
+        message: "compName must not contain NUL bytes",
+      });
+    }
+    for (let i = 0; i < val.propertyPaths.length; i += 1) {
+      const propPath = val.propertyPaths[i]!;
+      for (let j = 0; j < propPath.length; j += 1) {
+        const segment = propPath[j];
+        if (typeof segment === "string" && segment.includes("\0")) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["propertyPaths", i, j],
+            message: "propertyPaths segment must not contain NUL bytes",
+          });
+        }
+      }
+    }
+  });
+export type AeSampleCompParams = z.infer<typeof AeSampleCompParamsSchema>;
+
+export const AeSampledPropertySchema = z
+  .object({
+    path: z.array(AePropertyPathSegmentSchema).min(1),
+    value: z.unknown().optional(),
+    missing: z.boolean().optional(),
+  })
+  .strict();
+export type AeSampledProperty = z.infer<typeof AeSampledPropertySchema>;
+
+export const AeSampledLayerSchema = z
+  .object({
+    layerIndex: z.number().int().positive(),
+    layerName: z.string(),
+    layerType: z.string().min(1),
+    active: z.boolean(),
+    properties: z.array(AeSampledPropertySchema),
+    compBounds: AeLayoutRectSchema.optional(),
+  })
+  .strict();
+export type AeSampledLayer = z.infer<typeof AeSampledLayerSchema>;
+
+export const AeCompTimeSampleSchema = z
+  .object({
+    time: z.number().finite(),
+    layers: z.array(AeSampledLayerSchema),
+  })
+  .strict();
+export type AeCompTimeSample = z.infer<typeof AeCompTimeSampleSchema>;
+
+export const AeSampleCompResultSchema = z
+  .object({
+    compName: z.string().min(1),
+    compWidth: z.number().int().positive(),
+    compHeight: z.number().int().positive(),
+    duration: z.number().finite().nonnegative(),
+    frameRate: z.number().finite().positive(),
+    times: z.array(z.number().finite()),
+    samples: z.array(AeCompTimeSampleSchema),
+    warnings: z.array(z.string()).default([]),
+  })
+  .strict();
+export type AeSampleCompResult = z.infer<typeof AeSampleCompResultSchema>;

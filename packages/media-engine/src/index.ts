@@ -45,3 +45,20 @@ export {
   type SfxDownloadOptions,
   type SfxSearchInput,
 } from "./sfx.js";
+
+export {
+  PREMIERE_TICKS_PER_SECOND,
+  dbToPremiereLinearLevel,
+  extractSpeechRegions,
+  mergeSpeechRegions,
+  planMusicDucking,
+  premiereTicksToSeconds,
+  secondsToPremiereTicks,
+  sequenceTicksToSourceTicks,
+  type DuckingClipBounds,
+  type DuckingPlanResult,
+  type DuckingTrapezoid,
+  type PlanMusicDuckingOptions,
+  type PlannedDuckKeyframe,
+  type SpeechRegion,
+} from "./ducking-planner.js";

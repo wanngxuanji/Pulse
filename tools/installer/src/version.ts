@@ -1,0 +1,1 @@
+export const PULSE_CLI_VERSION = "1.3.0";

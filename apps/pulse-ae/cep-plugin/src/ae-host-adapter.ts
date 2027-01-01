@@ -34,8 +34,12 @@ import {
   AeGetLiveContextResultSchema,
   AeHealthCheckResultSchema,
   AeLayerPropertiesResultSchema,
+  AeLayoutParamsSchema,
+  AeLayoutResultSchema,
   AeListEffectsParamsSchema,
   AeListEffectsResultSchema,
+  AeListFontsParamsSchema,
+  AeListFontsResultSchema,
   AeMaskAndMatteParamsSchema,
   AeMaskAndMatteResultSchema,
   AeModifyLayerParamsSchema,
@@ -46,8 +50,14 @@ import {
   AeProjectStateSchema,
   AeRenderOverlayParamsSchema,
   AeRenderOverlayResultSchema,
+  AeSampleCompParamsSchema,
+  AeSampleCompResultSchema,
+  AeScene3dParamsSchema,
+  AeScene3dResultSchema,
   AeSetPropertyParamsSchema,
   AeSetPropertyResultSchema,
+  AeShapeOpsParamsSchema,
+  AeShapeOpsResultSchema,
   AeStyleTextParamsSchema,
   AeStyleTextResultSchema,
   AeTextAnimateParamsSchema,
@@ -330,6 +340,17 @@ const METHOD_CONTRACTS: Record<string, MethodContract> = {
     tier: "read",
     allowUndefinedParams: true,
   },
+  [AE_METHODS.LIST_FONTS]: {
+    paramsSchema: AeListFontsParamsSchema,
+    resultSchema: AeListFontsResultSchema,
+    tier: "read",
+    allowUndefinedParams: true,
+  },
+  [AE_METHODS.SAMPLE_COMP]: {
+    paramsSchema: AeSampleCompParamsSchema,
+    resultSchema: AeSampleCompResultSchema,
+    tier: "read",
+  },
   [AE_METHODS.GET_COMP_DETAIL]: {
     paramsSchema: AeGetCompDetailParamsSchema,
     resultSchema: AeCompDetailResultSchema,
@@ -371,6 +392,21 @@ const METHOD_CONTRACTS: Record<string, MethodContract> = {
     resultSchema: AeEssentialGraphicsResultSchema,
     tier: "mutate",
     allowUndefinedParams: true,
+  },
+  [AE_METHODS.LAYOUT]: {
+    paramsSchema: AeLayoutParamsSchema,
+    resultSchema: AeLayoutResultSchema,
+    tier: "mutate",
+  },
+  [AE_METHODS.SHAPE_OPS]: {
+    paramsSchema: AeShapeOpsParamsSchema,
+    resultSchema: AeShapeOpsResultSchema,
+    tier: "mutate",
+  },
+  [AE_METHODS.SCENE_3D]: {
+    paramsSchema: AeScene3dParamsSchema,
+    resultSchema: AeScene3dResultSchema,
+    tier: "mutate",
   },
   [AE_METHODS.CREATE_COMP]: {
     paramsSchema: AeCreateCompParamsSchema,
@@ -461,6 +497,22 @@ export function resolveAeMethodTier(method: string, params?: unknown): Permissio
   if (method === AE_METHODS.ESSENTIAL_GRAPHICS) {
     const rawAction = readOwnField(params, "action");
     if (rawAction === undefined || rawAction === "list") {
+      return "read";
+    }
+    return "mutate";
+  }
+
+  if (method === AE_METHODS.LAYOUT) {
+    const rawAction = readOwnField(params, "action");
+    if (rawAction === "get_bounds") {
+      return "read";
+    }
+    return "mutate";
+  }
+
+  if (method === AE_METHODS.SCENE_3D) {
+    const rawAction = readOwnField(params, "action");
+    if (rawAction === "inspect_scene") {
       return "read";
     }
     return "mutate";

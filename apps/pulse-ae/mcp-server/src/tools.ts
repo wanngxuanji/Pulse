@@ -25,8 +25,12 @@ import {
   AeGetLiveContextResultSchema,
   AeHealthCheckResultSchema,
   AeLayerPropertiesResultSchema,
+  AeLayoutParamsSchema,
+  AeLayoutResultSchema,
   AeListEffectsParamsSchema,
   AeListEffectsResultSchema,
+  AeListFontsParamsSchema,
+  AeListFontsResultSchema,
   AeMaskAndMatteParamsSchema,
   AeMaskAndMatteResultSchema,
   AeModifyLayerParamsSchema,
@@ -36,8 +40,14 @@ import {
   AeProjectStateSchema,
   AeRenderOverlayParamsSchema,
   AeRenderOverlayResultSchema,
+  AeSampleCompParamsSchema,
+  AeSampleCompResultSchema,
+  AeScene3dParamsSchema,
+  AeScene3dResultSchema,
   AeSetPropertyParamsSchema,
   AeSetPropertyResultSchema,
+  AeShapeOpsParamsSchema,
+  AeShapeOpsResultSchema,
   AeStyleTextParamsSchema,
   AeStyleTextResultSchema,
   AeTextAnimateParamsSchema,
@@ -132,6 +142,8 @@ const READ_METHODS = new Set<string>([
   AE_METHODS.HEALTH_CHECK,
   AE_METHODS.GET_PROJECT_STATE,
   AE_METHODS.LIST_EFFECTS,
+  AE_METHODS.LIST_FONTS,
+  AE_METHODS.SAMPLE_COMP,
   AE_METHODS.GET_COMP_DETAIL,
   AE_METHODS.GET_LAYER_PROPERTIES,
   AE_METHODS.GET_LIVE_CONTEXT,
@@ -148,6 +160,22 @@ export function resolveAeToolTier(method: AeMethod, params?: unknown): Permissio
   if (method === AE_METHODS.ESSENTIAL_GRAPHICS) {
     const rawAction = readOwnField(params, "action");
     if (rawAction === undefined || rawAction === "list") {
+      return "read";
+    }
+    return "mutate";
+  }
+
+  if (method === AE_METHODS.LAYOUT) {
+    const rawAction = readOwnField(params, "action");
+    if (rawAction === "get_bounds") {
+      return "read";
+    }
+    return "mutate";
+  }
+
+  if (method === AE_METHODS.SCENE_3D) {
+    const rawAction = readOwnField(params, "action");
+    if (rawAction === "inspect_scene") {
       return "read";
     }
     return "mutate";
@@ -420,7 +448,7 @@ export interface RegisterAeToolsOptions {
   visionHandoffDir?: string;
 }
 
-/** Registers all 23 dedicated After Effects MCP tools on the provided `McpServer`. */
+/** Registers all 28 dedicated After Effects MCP tools on the provided `McpServer`. */
 export function registerAeTools(
   server: McpServer,
   invoker: AeRpcInvoker,
@@ -459,7 +487,7 @@ export function registerAeTools(
   registerJsonTool(server, invoker, {
     name: "ae_get_comp_detail",
     description:
-      "Inspect a composition and paginate through its layer summaries (index, type, timing, parent, applied effects).",
+      "Inspect a composition and paginate through its layer summaries (index, type, timing, parent, applied effects, blendMode, trackMatteType/matteLayerIndex, 3D/motionBlur/solo/shy/locked flags, and precomp sourceCompId/sourceName).",
     method: AE_METHODS.GET_COMP_DETAIL,
     annotations: READ_ANNOTATIONS,
     inputSchema: AeGetCompDetailParamsSchema,
@@ -469,7 +497,7 @@ export function registerAeTools(
   registerJsonTool(server, invoker, {
     name: "ae_get_layer_properties",
     description:
-      "Read a layer's property tree (transform, effects, values, keyframe counts, and expressions) up to maxDepth.",
+      "Read a layer's property tree (transform, effects, values, keyframe counts, expressions, and isModified) up to maxDepth (1–12), with optional includeKeyframes (capped by maxKeyframesPerProperty), includeShapePaths (Bezier paths and TextDocument typography), and nonDefaultOnly filtering.",
     method: AE_METHODS.GET_LAYER_PROPERTIES,
     annotations: READ_ANNOTATIONS,
     inputSchema: AeGetLayerPropertiesParamsSchema,
@@ -729,10 +757,11 @@ export function registerAeTools(
   registerJsonTool(server, invoker, {
     name: "ae_style_text",
     description:
-      "Style a text layer's typography (text, font, fontSize, fill/stroke, tracking, leading, justification, caps, faux bold/italic, baselineShift).",
+      "Style a text layer's typography (text, font, fontSize, fill/stroke, tracking, leading, justification, caps, faux bold/italic, baselineShift) and optionally apply per-substring rich text characterRanges (AE 24.3+ TextDocument.characterRange).",
     method: AE_METHODS.STYLE_TEXT,
     annotations: MUTATE_ANNOTATIONS,
     inputSchema: AeStyleTextParamsSchema,
+    advertisedSchema: (unwrapEffectsSchema(AeStyleTextParamsSchema) as z.AnyZodObject).shape,
     resultSchema: AeStyleTextResultSchema,
   });
 
@@ -796,6 +825,61 @@ export function registerAeTools(
     advertisedSchema: (unwrapEffectsSchema(AeEssentialGraphicsParamsSchema) as z.AnyZodObject)
       .shape,
     resultSchema: AeEssentialGraphicsResultSchema,
+  });
+
+  registerJsonTool(server, invoker, {
+    name: "ae_layout",
+    description:
+      "Auto-layout and geometry helpers for After Effects compositions: inspect layer local/comp bounds (get_bounds, read tier), recenter anchor points with exact 2D affine visual preservation (set_anchor), align layers to comp/selection/safe zones (align_layers), distribute gaps or centers (distribute_layers), and resize compositions with optional layer pinning/scaling (resize_comp).",
+    method: AE_METHODS.LAYOUT,
+    annotations: MUTATE_ANNOTATIONS,
+    inputSchema: AeLayoutParamsSchema,
+    advertisedSchema: (unwrapEffectsSchema(AeLayoutParamsSchema) as z.AnyZodObject).shape,
+    resultSchema: AeLayoutResultSchema,
+  });
+
+  registerJsonTool(server, invoker, {
+    name: "ae_shape_ops",
+    description:
+      "Author and modify multi-group vector shapes in After Effects: add front-to-back vector groups with optional [0,0] comp origin (add_group), add all 10 vector shape operators including Trim Paths, Repeater, Round Corners, Merge/Offset/Wiggle Paths, Wiggle Transform, Pucker & Bloat, Twist, and Zig Zag (add_operator), configure stroke caps/joins/dashes (set_stroke_style), convert Text or AI/vector layers to shapes (create_from_text, create_from_vector), and apply Layer Styles (apply_layer_style). Gradient fills/strokes (ADBE Vector Grad Colors) are refused—use ae_apply_effect with ADBE Ramp or ADBE 4ColorGradient instead.",
+    method: AE_METHODS.SHAPE_OPS,
+    annotations: MUTATE_ANNOTATIONS,
+    inputSchema: AeShapeOpsParamsSchema,
+    advertisedSchema: (unwrapEffectsSchema(AeShapeOpsParamsSchema) as z.AnyZodObject).shape,
+    resultSchema: AeShapeOpsResultSchema,
+  });
+
+  registerJsonTool(server, invoker, {
+    name: "ae_scene_3d",
+    description:
+      "Inspect and author After Effects 3D scenes, cameras, 2-null orbit & handheld camera rigs, lights, and comp 3D renderers: inspect_scene (read tier), set_comp_renderer (classic_3d/cinema_4d/advanced_3d with installed-renderer validation), setup_camera (one-node/two-node, focalLength/fovDegrees/zoom, DOF, toWorld focus tracking, lookAt expressions), camera_move (dolly/truck/pedestal/waypoints with spatial auto-bezier disabled to prevent boomerang overshoot, 2-null orbit rig, rack_focus, optional handheld wiggle rig), and setup_light (parallel/spot/point/ambient with shadows, cone, falloff, and ambient/non-spot guards).",
+    method: AE_METHODS.SCENE_3D,
+    annotations: MUTATE_ANNOTATIONS,
+    inputSchema: AeScene3dParamsSchema,
+    advertisedSchema: (unwrapEffectsSchema(AeScene3dParamsSchema) as z.AnyZodObject).shape,
+    resultSchema: AeScene3dResultSchema,
+  });
+
+  registerJsonTool(server, invoker, {
+    name: "ae_list_fonts",
+    description:
+      "List installed After Effects fonts via app.fonts.allFonts (AE 24.0+, read tier), flattened and deduplicated by PostScript name with optional family/search filtering, substitute font exclusion by default, and offset/limit pagination.",
+    method: AE_METHODS.LIST_FONTS,
+    annotations: READ_ANNOTATIONS,
+    inputSchema: AeListFontsParamsSchema,
+    advertisedSchema: (unwrapEffectsSchema(AeListFontsParamsSchema) as z.AnyZodObject).shape,
+    resultSchema: AeListFontsResultSchema,
+  });
+
+  registerJsonTool(server, invoker, {
+    name: "ae_sample_comp",
+    description:
+      "Sample After Effects composition layer property values, active state (enabled and inPoint <= t < outPoint), and optional 2D affine compBounds across multiple timestamps and layers in a single read-only round-trip.",
+    method: AE_METHODS.SAMPLE_COMP,
+    annotations: READ_ANNOTATIONS,
+    inputSchema: AeSampleCompParamsSchema,
+    advertisedSchema: (unwrapEffectsSchema(AeSampleCompParamsSchema) as z.AnyZodObject).shape,
+    resultSchema: AeSampleCompResultSchema,
   });
 
   server.registerTool(

@@ -1,4 +1,10 @@
-import { PulsePanelApp } from "@pulse/panel-ui";
+import {
+  CEP_EXTENSION_IDS,
+  CepIpcPanelController,
+  PulsePanelApp,
+  createAdobeCepEventBus,
+  type AdobeCepEventBridge,
+} from "@pulse/panel-ui";
 import type { AeEffectInfo, ApprovalDecision, LiveContextSummary } from "@pulse/protocol";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import type { PremierePanelRuntimeSnapshot } from "./panel-runtime.js";
@@ -6,6 +12,7 @@ import type { PremierePanelRuntimeSnapshot } from "./panel-runtime.js";
 export interface PanelRuntimeController {
   start(): Promise<{ port: number }>;
   stop(): Promise<void>;
+  setVisible?(visible: boolean): void;
   startPairing(clientId: string): Promise<unknown>;
   revokeClient(clientId: string): Promise<void>;
   rescanEffects(): Promise<AeEffectInfo[]>;
@@ -20,62 +27,16 @@ export interface PanelRuntimeController {
   subscribe(listener: () => void): () => void;
 }
 
-interface AdobeCepBridge {
-  evalScript(script: string, callback?: (result: string) => void): void;
-  getSystemPath?(pathType: string): string;
-}
-
-type NodeRequireFn = (id: string) => unknown;
-
 interface CepWindow extends Window {
-  __adobe_cep__?: AdobeCepBridge;
-  cep_node?: { require?: NodeRequireFn };
-  require?: NodeRequireFn;
-}
-
-interface CepRuntimeModule {
-  PremiereCepHostAdapter: new (options: {
-    evalScript: (script: string) => Promise<string>;
-    hostJsxPath?: string;
-  }) => unknown;
-  PremierePanelRuntime: new (options: {
-    adapter: unknown;
-    secretStore: unknown;
-    port: number;
-    discoveryFilePath: string;
-  }) => PanelRuntimeController;
-  WindowsDpapiSecretStore: new () => unknown;
-  createPlatformSecretStore: () => unknown;
-  DEFAULT_PORTS: { premiere: number };
-}
-
-interface NodePathModule {
-  join(...parts: string[]): string;
-  resolve(...parts: string[]): string;
-}
-
-interface NodeOsModule {
-  homedir(): string;
-}
-
-function normalizeCepSystemPath(rawPath: string): string {
-  const withoutScheme = /^file:\/\/\/[A-Za-z]:/i.test(rawPath)
-    ? rawPath.replace(/^file:\/\/\//i, "")
-    : rawPath.replace(/^file:\/\//i, "");
-  try {
-    return decodeURI(withoutScheme);
-  } catch {
-    return withoutScheme;
-  }
+  __adobe_cep__?: AdobeCepEventBridge;
 }
 
 function isCepEnvironment(): boolean {
   return typeof window !== "undefined" && "__adobe_cep__" in window;
 }
 
-function createPreviewController(): PanelRuntimeController {
-  const listeners = new Set<() => void>();
-  let snapshot: PremierePanelRuntimeSnapshot = {
+function createInitialSnapshot(): PremierePanelRuntimeSnapshot {
+  return {
     connectionState: "pairing_required",
     port: null,
     connectedClients: [],
@@ -94,6 +55,11 @@ function createPreviewController(): PanelRuntimeController {
     lastKnownUndoStackIndex: null,
     lastError: null,
   };
+}
+
+function createPreviewController(): PanelRuntimeController {
+  const listeners = new Set<() => void>();
+  let snapshot = createInitialSnapshot();
 
   const update = (patch: Partial<PremierePanelRuntimeSnapshot>): void => {
     snapshot = { ...snapshot, ...patch };
@@ -153,66 +119,23 @@ function createPreviewController(): PanelRuntimeController {
   };
 }
 
-function createCepController(): { controller: PanelRuntimeController; error: string | null } {
-  const cepWindow = window as CepWindow;
-  const cep = cepWindow.__adobe_cep__;
-  const nodeRequire = cepWindow.cep_node?.require ?? cepWindow.require;
-
-  if (!cep || typeof nodeRequire !== "function") {
+function createCepIpcController(): { controller: PanelRuntimeController; error: string | null } {
+  const cep = (window as CepWindow).__adobe_cep__;
+  if (!cep) {
     return {
       controller: createPreviewController(),
-      error: "CEP Node.js context is unavailable. Check --enable-nodejs in CSXS/manifest.xml.",
+      error: "Adobe CEP bridge (__adobe_cep__) is unavailable.",
     };
   }
 
-  try {
-    const nodePath = nodeRequire("node:path") as NodePathModule;
-    const nodeOs = nodeRequire("node:os") as NodeOsModule;
-    const nodeProcess = nodeRequire("node:process") as {
-      env: Record<string, string | undefined>;
-      platform?: string;
-      cwd(): string;
-    };
-
-    const rawExtPath = cep.getSystemPath?.("extension");
-    const extDir = rawExtPath ? normalizeCepSystemPath(rawExtPath) : nodeProcess.cwd();
-    const runtimePath = nodePath.resolve(nodePath.join(extDir, "panel-runtime.cjs"));
-    const hostJsxPath = nodePath.join(extDir, "host", "pulse-premiere-host.jsx");
-    const runtimeMod = nodeRequire(runtimePath) as CepRuntimeModule;
-
-    const dataDir =
-      nodeProcess.platform === "darwin"
-        ? nodePath.join(nodeOs.homedir(), "Library", "Application Support", "Pulse")
-        : nodePath.join(
-            nodeProcess.env.LOCALAPPDATA ?? nodePath.join(nodeOs.homedir(), "AppData", "Local"),
-            "Pulse",
-          );
-    const discoveryFilePath = nodePath.join(dataDir, "endpoints.json");
-
-    const evalScript = (script: string): Promise<string> =>
-      new Promise<string>((resolve) => {
-        cep.evalScript(script, (result) => {
-          resolve(typeof result === "string" ? result : String(result ?? ""));
-        });
-      });
-
-    const adapter = new runtimeMod.PremiereCepHostAdapter({ evalScript, hostJsxPath });
-    const secretStore = runtimeMod.createPlatformSecretStore();
-    const controller = new runtimeMod.PremierePanelRuntime({
-      adapter,
-      secretStore,
-      port: runtimeMod.DEFAULT_PORTS.premiere,
-      discoveryFilePath,
-    });
-
-    return { controller, error: null };
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    return {
-      controller: createPreviewController(),
-      error: `Failed to initialize Pulse CEP runtime: ${message}`,
-    };
-  }
+  const bus = createAdobeCepEventBus(cep, CEP_EXTENSION_IDS.premiere.panel);
+  const controller = new CepIpcPanelController<PremierePanelRuntimeSnapshot>({
+    app: "premiere",
+    bus,
+    initialSnapshot: createInitialSnapshot(),
+    role: "panel",
+  });
+  return { controller, error: null };
 }
 
 function downloadActionLogs(snapshot: PremierePanelRuntimeSnapshot): void {
@@ -248,7 +171,7 @@ export function App({ runtime: injectedRuntime }: AppProps) {
     if (!isCepEnvironment()) {
       return { controller: createPreviewController(), isPreview: true, initError: null };
     }
-    const created = createCepController();
+    const created = createCepIpcController();
     return { controller: created.controller, isPreview: false, initError: created.error };
   });
 
@@ -262,13 +185,28 @@ export function App({ runtime: injectedRuntime }: AppProps) {
 
   useEffect(() => {
     let active = true;
+    state.controller.setVisible?.(
+      typeof document === "undefined" ? true : document.visibilityState !== "hidden",
+    );
     void state.controller.start().catch((err: unknown) => {
       if (active) {
         setStartupError(err instanceof Error ? err.message : String(err));
       }
     });
+
+    const handleVisibilityChange = () => {
+      state.controller.setVisible?.(document.visibilityState !== "hidden");
+    };
+    const handleBeforeUnload = () => {
+      void state.controller.stop().catch(() => undefined);
+    };
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    window.addEventListener("beforeunload", handleBeforeUnload);
     return () => {
       active = false;
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      window.removeEventListener("beforeunload", handleBeforeUnload);
       void state.controller.stop().catch(() => undefined);
     };
   }, [state.controller]);

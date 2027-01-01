@@ -15,6 +15,7 @@ import {
   type HostError,
 } from "./introspect";
 import { jsonParse, jsonStringify } from "./json-es3";
+import { handleLayout } from "./layout";
 import {
   handleAddLayer,
   handleApplyEffect,
@@ -29,6 +30,9 @@ import {
   handleStyleText,
   handleTextAnimate,
 } from "./pro-motion";
+import { handleListFonts, handleSampleComp } from "./rich-text-and-sample";
+import { handleScene3d } from "./scene-3d";
+import { handleShapeOps } from "./shape-ops";
 import { handleCaptureFrame, handleRenderOverlay } from "./vision";
 
 function isKnownErrorCode(code: string): boolean {
@@ -110,6 +114,12 @@ function dispatch(jsonPayload: string): string {
         case "ae.list_effects":
           data = handleListEffects(params);
           break;
+        case "ae.list_fonts":
+          data = handleListFonts(params);
+          break;
+        case "ae.sample_comp":
+          data = handleSampleComp(params);
+          break;
         case "ae.get_comp_detail":
           data = handleGetCompDetail(params);
           break;
@@ -145,6 +155,15 @@ function dispatch(jsonPayload: string): string {
           break;
         case "ae.essential_graphics":
           data = handleEssentialGraphics(params);
+          break;
+        case "ae.layout":
+          data = handleLayout(params);
+          break;
+        case "ae.shape_ops":
+          data = handleShapeOps(params);
+          break;
+        case "ae.scene_3d":
+          data = handleScene3d(params);
           break;
         case "ae.modify_layer":
           data = handleModifyLayer(params);

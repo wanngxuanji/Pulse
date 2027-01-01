@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { planMusicDucking, secondsToPremiereTicks } from "@pulse/media-engine";
 import {
   BeatGridAnalysisSchema,
   LoudnessReportSchema,
@@ -19,6 +20,8 @@ import {
   PremiereCreateCaptionTrackResultSchema,
   PremiereCreateSequenceParamsSchema,
   PremiereCreateSequenceResultSchema,
+  PremiereDuckMusicParamsSchema,
+  PremiereDuckMusicResultSchema,
   PremiereEditClipsParamsSchema,
   PremiereEditClipsResultSchema,
   PremiereExportSequenceParamsSchema,
@@ -563,7 +566,7 @@ export interface RegisterPremiereToolsOptions {
 }
 
 /**
- * Registers all 32 Premiere Pro MCP tools (24 Premiere Pro bridge tools + 8 local media/SFX tools).
+ * Registers all 33 Premiere Pro MCP tools (25 Premiere Pro bridge tools + 8 local media/SFX tools).
  */
 export function registerPremiereTools(
   server: McpServer,
@@ -571,7 +574,7 @@ export function registerPremiereTools(
   mediaServices: PremiereMediaServices,
   options?: RegisterPremiereToolsOptions,
 ): void {
-  // ── 24 Premiere Pro Bridge Tools ────────────────────────────────────────────
+  // ── 25 Premiere Pro Bridge Tools ────────────────────────────────────────────
 
   registerPremiereJsonTool(server, invoker, {
     name: "premiere_health_check",
@@ -1048,6 +1051,169 @@ export function registerPremiereTools(
         });
         return {
           content: [{ type: "text", text: JSON.stringify(telemetry, null, 2) }],
+        };
+      } catch (err) {
+        return formatToolError(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    "premiere_duck_music",
+    {
+      description:
+        "Plan and optionally apply speech-aware music ducking Volume > Level keyframes on a Premiere Pro audio clip from explicit speechRegions or dialogueMediaPath silence analysis (supports dryRun: true preview without mutating the sequence).",
+      inputSchema: unwrapEffectsSchema(PremiereDuckMusicParamsSchema),
+      annotations: MUTATE_ANNOTATIONS,
+    },
+    async (args: unknown) => {
+      try {
+        const parsed = PremiereDuckMusicParamsSchema.safeParse(args ?? {});
+        if (!parsed.success) {
+          throw new PulseError(
+            "ERR_INVALID_PARAMS",
+            parsed.error.issues.map((i) => i.message).join("; ") || "Invalid tool arguments",
+          );
+        }
+        const data = parsed.data;
+
+        const rawTimeline = await invoker.invoke(
+          PREMIERE_METHODS.GET_TIMELINE_STATE,
+          {
+            ...(data.sequenceId !== undefined ? { sequenceId: data.sequenceId } : {}),
+            includeMarkers: false,
+            includeEffects: false,
+          },
+          { tier: "read", timeoutMs: READ_TIMEOUT_MS },
+        );
+        const timelineState = validateResult(
+          PREMIERE_METHODS.GET_TIMELINE_STATE,
+          PremiereGetTimelineStateResultSchema,
+          rawTimeline,
+        );
+
+        const audioTrack = timelineState.audioTracks.find(
+          (t) => t.index === data.musicTarget.trackIndex,
+        );
+        if (!audioTrack) {
+          throw new PulseError(
+            "ERR_INVALID_PARAMS",
+            `Audio track index ${data.musicTarget.trackIndex} not found in sequence '${timelineState.sequence.sequenceId}'`,
+          );
+        }
+
+        const clip = audioTrack.clips.find((c) => {
+          if (
+            data.musicTarget.clipIndex !== undefined &&
+            c.clipIndex !== data.musicTarget.clipIndex
+          ) {
+            return false;
+          }
+          if (
+            data.musicTarget.startTicks !== undefined &&
+            c.startTicks !== data.musicTarget.startTicks
+          ) {
+            return false;
+          }
+          return true;
+        });
+        if (!clip) {
+          throw new PulseError(
+            "ERR_INVALID_PARAMS",
+            `Target audio clip not found on audio track ${data.musicTarget.trackIndex}`,
+          );
+        }
+
+        let silenceAnalysis: SilenceAnalysis | undefined;
+        if (data.speechRegions === undefined && data.dialogueMediaPath !== undefined) {
+          const rawSilence = await mediaServices.detectSilences(data.dialogueMediaPath, {
+            thresholdDb: data.silenceThresholdDb,
+            minDurationSec: data.silenceMinDurationSec,
+          });
+          silenceAnalysis = validateResult(
+            "media_detect_silences",
+            SilenceAnalysisSchema,
+            rawSilence,
+          );
+        }
+
+        const inPointTicks = secondsToPremiereTicks(clip.inPointSec);
+        const outPointTicks = secondsToPremiereTicks(clip.outPointSec);
+
+        const plan = planMusicDucking({
+          clip: {
+            startTicks: clip.startTicks,
+            endTicks: clip.endTicks,
+            inPointTicks,
+            ...(outPointTicks > inPointTicks ? { outPointTicks } : {}),
+          },
+          ...(data.speechRegions !== undefined
+            ? { speechRegions: data.speechRegions }
+            : { silenceAnalysis }),
+          speechOffsetSec: data.speechOffsetSec,
+          normalDb: data.normalDb,
+          duckDb: data.duckDb,
+          attackSec: data.attackSec,
+          holdBeforeSec: data.holdBeforeSec,
+          holdAfterSec: data.holdAfterSec,
+          releaseSec: data.releaseSec,
+          mergeGapSec: data.mergeGapSec,
+          minSpeechDurationSec: data.minSpeechDurationSec,
+          interpolation: data.interpolation,
+        });
+
+        const warnings = [...plan.warnings];
+        let applied = false;
+
+        if (!data.dryRun) {
+          if (plan.keyframes.length > 0) {
+            const rawSet = await invoker.invoke(
+              PREMIERE_METHODS.SET_CLIP_MOTION,
+              {
+                sequenceId: timelineState.sequence.sequenceId,
+                items: [
+                  {
+                    target: data.musicTarget,
+                    keyframes: plan.keyframes.map((kf) => ({
+                      property: "volumeDb" as const,
+                      timeOffsetSec: kf.timeOffsetSec,
+                      value: kf.volumeDb,
+                      interpolation: kf.interpolation,
+                    })),
+                  },
+                ],
+              },
+              { tier: "mutate", timeoutMs: MUTATION_TIMEOUT_MS },
+            );
+            const setResult = validateResult(
+              PREMIERE_METHODS.SET_CLIP_MOTION,
+              PremiereSetClipMotionResultSchema,
+              rawSet,
+            );
+            warnings.push(...setResult.warnings);
+            applied = setResult.updated.reduce((sum, item) => sum + item.keyframesSet, 0) > 0;
+          } else if (warnings.length === 0) {
+            warnings.push(
+              "No ducking keyframes overlap the target music clip; skipped applying volume automation.",
+            );
+          }
+        }
+
+        const validated = validateResult("premiere_duck_music", PremiereDuckMusicResultSchema, {
+          dryRun: data.dryRun,
+          sequenceId: timelineState.sequence.sequenceId,
+          clipName: clip.name,
+          trackIndex: data.musicTarget.trackIndex,
+          clipIndex: clip.clipIndex,
+          mergedSpeechRegionCount: plan.mergedSpeechRegions.length,
+          keyframeCount: plan.keyframes.length,
+          keyframes: plan.keyframes,
+          applied,
+          warnings,
+        });
+
+        return {
+          content: [{ type: "text", text: JSON.stringify(validated, null, 2) }],
         };
       } catch (err) {
         return formatToolError(err);

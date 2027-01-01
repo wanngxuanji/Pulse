@@ -50,6 +50,11 @@ const EXPECTED_TOOL_NAMES = [
   "ae_batch_execute",
   "ae_render_overlay",
   "ae_essential_graphics",
+  "ae_layout",
+  "ae_shape_ops",
+  "ae_scene_3d",
+  "ae_list_fonts",
+  "ae_sample_comp",
   "ae_extract_project_style",
 ] as const;
 
@@ -142,13 +147,13 @@ function getTextBlock(content: ToolResultContent): string {
 }
 
 describe("@pulse/ae-mcp tools", () => {
-  it("lists all 23 exact AE tools with descriptions and JSON schemas", async () => {
+  it("lists all 28 exact AE tools with descriptions and JSON schemas", async () => {
     const { client } = await createHarness();
     const { tools } = await client.listTools();
 
     const names = tools.map((t) => t.name).sort();
     expect(names).toEqual([...EXPECTED_TOOL_NAMES].sort());
-    expect(tools).toHaveLength(23);
+    expect(tools).toHaveLength(28);
 
     for (const tool of tools) {
       expect(typeof tool.description).toBe("string");
@@ -245,6 +250,7 @@ describe("@pulse/ae-mcp tools", () => {
         "fillColor",
         "tracking",
         "justification",
+        "characterRanges",
       ]),
     );
 
@@ -347,6 +353,112 @@ describe("@pulse/ae-mcp tools", () => {
       "newName",
       "properties",
       "templateName",
+    ]);
+
+    const layoutTool = tools.find((t) => t.name === "ae_layout");
+    expect(layoutTool?.annotations?.readOnlyHint).toBe(false);
+    expect(layoutTool?.annotations?.destructiveHint).toBe(false);
+    expect(Object.keys(layoutTool?.inputSchema.properties ?? {}).sort()).toEqual([
+      "action",
+      "align",
+      "anchorPin",
+      "anchorPoint",
+      "anchorPreset",
+      "axis",
+      "compId",
+      "compName",
+      "height",
+      "includeExtents",
+      "layerIndex",
+      "layerIndices",
+      "layerName",
+      "marginPx",
+      "mode",
+      "preserveVisualPosition",
+      "reference",
+      "scaleLayers",
+      "spacingPx",
+      "time",
+      "width",
+    ]);
+
+    const shapeOpsTool = tools.find((t) => t.name === "ae_shape_ops");
+    expect(shapeOpsTool?.annotations?.readOnlyHint).toBe(false);
+    expect(shapeOpsTool?.annotations?.destructiveHint).toBe(false);
+    expect(Object.keys(shapeOpsTool?.inputSchema.properties ?? {}).sort()).toEqual([
+      "action",
+      "compId",
+      "compName",
+      "createLayer",
+      "groupIndex",
+      "groupName",
+      "groups",
+      "layerIndex",
+      "layerName",
+      "layerStyle",
+      "newLayerName",
+      "operators",
+      "originCompTopLeft",
+      "rawMatchName",
+      "stroke",
+      "styleParams",
+    ]);
+
+    const scene3dTool = tools.find((t) => t.name === "ae_scene_3d");
+    expect(scene3dTool?.annotations?.readOnlyHint).toBe(false);
+    expect(scene3dTool?.annotations?.destructiveHint).toBe(false);
+    expect(Object.keys(scene3dTool?.inputSchema.properties ?? {}).sort()).toEqual([
+      "action",
+      "aperture",
+      "blurLevel",
+      "cameraType",
+      "castsShadows",
+      "color",
+      "compId",
+      "compName",
+      "coneAngle",
+      "coneFeather",
+      "createLayer",
+      "depthOfField",
+      "distance",
+      "duration",
+      "ease",
+      "falloff",
+      "falloffDistance",
+      "filmSizeMm",
+      "focalLength",
+      "focusDistance",
+      "focusOnLayerIndex",
+      "focusOnLayerName",
+      "fovDegrees",
+      "fromFocusDistance",
+      "fromLayerIndex",
+      "fromLayerName",
+      "handheld",
+      "intensity",
+      "layerIndex",
+      "layerName",
+      "lightType",
+      "lockPointOfInterest",
+      "lookAtLayerIndex",
+      "lookAtLayerName",
+      "moveType",
+      "newLayerName",
+      "orbitCenter",
+      "pitchDegrees",
+      "pointOfInterest",
+      "position",
+      "radius",
+      "renderer",
+      "shadowDarkness",
+      "shadowDiffusion",
+      "startTime",
+      "toFocusDistance",
+      "toLayerIndex",
+      "toLayerName",
+      "waypoints",
+      "yawDegrees",
+      "zoom",
     ]);
   });
 
@@ -485,7 +597,16 @@ describe("@pulse/ae-mcp tools", () => {
     expect(invokeMock).toHaveBeenNthCalledWith(
       4,
       AE_METHODS.GET_LAYER_PROPERTIES,
-      { compName: "Main", layerIndex: 1, maxDepth: 3, includeVectorMaterials: false },
+      {
+        compName: "Main",
+        layerIndex: 1,
+        maxDepth: 3,
+        includeVectorMaterials: false,
+        includeKeyframes: false,
+        includeShapePaths: false,
+        nonDefaultOnly: false,
+        maxKeyframesPerProperty: 50,
+      },
       { tier: "read", timeoutMs: 30_000 },
     );
   });
@@ -1764,7 +1885,7 @@ describe("@pulse/ae-mcp tools", () => {
   it("emits tuple-free JSON Schemas (no prefixItems or array-typed items) for full Gemini/Antigravity MCP compatibility", async () => {
     const { client } = await createHarness();
     const { tools } = await client.listTools();
-    expect(tools).toHaveLength(23);
+    expect(tools).toHaveLength(28);
 
     const hasTupleSchema = (node: unknown): boolean => {
       if (node === null || typeof node !== "object") return false;
@@ -2210,5 +2331,626 @@ describe("@pulse/ae-mcp tools", () => {
       },
       { tier: "mutate", timeoutMs: 75_000 },
     );
+  });
+
+  it("advertises and validates v1.4 deep introspection params and rich comp/layer responses", async () => {
+    const richCompDetail = {
+      comp: {
+        id: 1,
+        name: "Main",
+        width: 1920,
+        height: 1080,
+        frameRate: 30,
+        duration: 10,
+        numLayers: 1,
+      },
+      layers: [
+        {
+          index: 1,
+          name: "Card Precomp",
+          layerType: "av",
+          enabled: true,
+          inPoint: 0,
+          outPoint: 6,
+          startTime: 0,
+          parentIndex: null,
+          effectMatchNames: ["ADBE Glow2"],
+          blendMode: "screen",
+          trackMatteType: "alpha_inverted",
+          matteLayerIndex: 2,
+          motionBlur: true,
+          threeD: true,
+          collapseTransformation: true,
+          solo: false,
+          shy: false,
+          locked: false,
+          sourceCompId: 42,
+          sourceName: "Card Inner",
+        },
+      ],
+      totalLayers: 1,
+      nextOffset: null,
+    };
+
+    const richLayerProps = {
+      compName: "Main",
+      layerIndex: 1,
+      layerName: "Headline",
+      properties: [
+        {
+          name: "Text",
+          matchName: "ADBE Text Properties",
+          propertyValueType: "GROUP",
+          numKeys: 0,
+          expressionEnabled: false,
+          children: [
+            {
+              name: "Source Text",
+              matchName: "ADBE Text Document",
+              propertyValueType: "TEXT_DOCUMENT",
+              value: "PULSE",
+              numKeys: 1,
+              expressionEnabled: false,
+              isModified: true,
+              keyframes: [
+                {
+                  index: 1,
+                  time: 0,
+                  value: "PULSE",
+                  inInterpolation: "hold",
+                  outInterpolation: "hold",
+                },
+              ],
+              textDocument: {
+                text: "PULSE",
+                font: "Inter-Bold",
+                fontSize: 72,
+                justification: "center",
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    const { client, invokeMock } = await createHarness(async (method) => {
+      if (method === AE_METHODS.GET_COMP_DETAIL) {
+        return richCompDetail;
+      }
+      if (method === AE_METHODS.GET_LAYER_PROPERTIES) {
+        return richLayerProps;
+      }
+      return {};
+    });
+
+    const { tools } = await client.listTools();
+    const getLayerProps = tools.find((t) => t.name === "ae_get_layer_properties");
+    expect(getLayerProps?.description).toContain("includeKeyframes");
+    expect(getLayerProps?.description).toContain("includeShapePaths");
+    expect(getLayerProps?.description).toContain("nonDefaultOnly");
+    expect(Object.keys(getLayerProps?.inputSchema.properties ?? {}).sort()).toEqual([
+      "compId",
+      "compName",
+      "includeEffects",
+      "includeKeyframes",
+      "includeShapePaths",
+      "includeTransform",
+      "includeVectorMaterials",
+      "layerIndex",
+      "layerName",
+      "maxDepth",
+      "maxKeyframesPerProperty",
+      "nonDefaultOnly",
+    ]);
+
+    const getCompDetail = tools.find((t) => t.name === "ae_get_comp_detail");
+    expect(getCompDetail?.description).toContain("blendMode");
+    expect(getCompDetail?.description).toContain("trackMatte");
+    expect(getCompDetail?.description).toContain("sourceCompId");
+
+    const compRes = await client.callTool({
+      name: "ae_get_comp_detail",
+      arguments: { compName: "Main" },
+    });
+    expect(compRes.isError).toBeFalsy();
+    expect(JSON.parse(getTextBlock(compRes.content as ToolResultContent))).toEqual(richCompDetail);
+
+    const propsRes = await client.callTool({
+      name: "ae_get_layer_properties",
+      arguments: {
+        compName: "Main",
+        layerIndex: 1,
+        maxDepth: 12,
+        includeKeyframes: true,
+        includeShapePaths: true,
+        nonDefaultOnly: true,
+        maxKeyframesPerProperty: 25,
+      },
+    });
+    expect(propsRes.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      AE_METHODS.GET_LAYER_PROPERTIES,
+      {
+        compName: "Main",
+        layerIndex: 1,
+        maxDepth: 12,
+        includeVectorMaterials: false,
+        includeKeyframes: true,
+        includeShapePaths: true,
+        nonDefaultOnly: true,
+        maxKeyframesPerProperty: 25,
+      },
+      { tier: "read", timeoutMs: 30_000 },
+    );
+    expect(JSON.parse(getTextBlock(propsRes.content as ToolResultContent))).toEqual(richLayerProps);
+  });
+
+  it("registers ae_layout with lockstep dynamic permission tier (get_bounds -> read, all else -> mutate)", async () => {
+    expect(resolveAeToolTier(AE_METHODS.LAYOUT, { action: "get_bounds" })).toBe("read");
+    expect(resolveAeToolTier(AE_METHODS.LAYOUT)).toBe("mutate");
+    expect(resolveAeToolTier(AE_METHODS.LAYOUT, {})).toBe("mutate");
+    expect(resolveAeToolTier(AE_METHODS.LAYOUT, { action: "set_anchor" })).toBe("mutate");
+    expect(resolveAeToolTier(AE_METHODS.LAYOUT, { action: "align_layers" })).toBe("mutate");
+    expect(resolveAeToolTier(AE_METHODS.LAYOUT, { action: "distribute_layers" })).toBe("mutate");
+    expect(resolveAeToolTier(AE_METHODS.LAYOUT, { action: "resize_comp" })).toBe("mutate");
+    expect(resolveAeToolTier(AE_METHODS.LAYOUT, { action: "$step0.action" })).toBe("mutate");
+
+    const layoutBoundsPayload = {
+      action: "get_bounds" as const,
+      compName: "Main",
+      compWidth: 1920,
+      compHeight: 1080,
+      time: 0,
+      bounds: [
+        {
+          layerIndex: 1,
+          layerName: "Card",
+          time: 0,
+          localRect: {
+            left: 0,
+            top: 0,
+            width: 200,
+            height: 100,
+            right: 200,
+            bottom: 100,
+            centerX: 100,
+            centerY: 50,
+          },
+          compBounds: {
+            left: 860,
+            top: 490,
+            width: 200,
+            height: 100,
+            right: 1060,
+            bottom: 590,
+            centerX: 960,
+            centerY: 540,
+          },
+        },
+      ],
+      updatedLayers: [],
+      warnings: [],
+    };
+    const alignPayload = {
+      action: "align_layers" as const,
+      compName: "Main",
+      compWidth: 1920,
+      compHeight: 1080,
+      time: 0,
+      updatedLayers: [{ layerIndex: 1, layerName: "Card", deltaPosition: [100, 0] }],
+      warnings: [],
+    };
+
+    const { client, invokeMock } = await createHarness(async (_method, params) => {
+      if ((params as { action?: string }).action === "get_bounds") {
+        return layoutBoundsPayload;
+      }
+      return alignPayload;
+    });
+
+    const boundsRes = await client.callTool({
+      name: "ae_layout",
+      arguments: { action: "get_bounds", layerIndex: 1 },
+    });
+    expect(boundsRes.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      AE_METHODS.LAYOUT,
+      {
+        action: "get_bounds",
+        layerIndex: 1,
+        includeExtents: true,
+        preserveVisualPosition: true,
+        reference: "comp",
+        marginPx: 0,
+        mode: "gaps",
+        anchorPin: "center",
+        scaleLayers: "none",
+      },
+      { tier: "read", timeoutMs: 30_000 },
+    );
+
+    const alignRes = await client.callTool({
+      name: "ae_layout",
+      arguments: { action: "align_layers", layerIndex: 1, align: "center" },
+    });
+    expect(alignRes.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      AE_METHODS.LAYOUT,
+      {
+        action: "align_layers",
+        layerIndex: 1,
+        align: "center",
+        includeExtents: true,
+        preserveVisualPosition: true,
+        reference: "comp",
+        marginPx: 0,
+        mode: "gaps",
+        anchorPin: "center",
+        scaleLayers: "none",
+      },
+      { tier: "mutate", timeoutMs: 75_000 },
+    );
+
+    // Invalid params (align_layers missing align) must fail without invoking host
+    const invalidRes = await client.callTool({
+      name: "ae_layout",
+      arguments: { action: "align_layers", layerIndex: 1 },
+    });
+    expect(invalidRes.isError).toBe(true);
+    expect(invokeMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("registers ae_shape_ops as mutate tier and enforces Review Focus #1 gradient refusal before invoking host", async () => {
+    expect(resolveAeToolTier(AE_METHODS.SHAPE_OPS)).toBe("mutate");
+    for (const action of [
+      "add_group",
+      "add_operator",
+      "set_stroke_style",
+      "create_from_text",
+      "create_from_vector",
+      "apply_layer_style",
+      "$step0.action",
+    ]) {
+      expect(resolveAeToolTier(AE_METHODS.SHAPE_OPS, { action })).toBe("mutate");
+    }
+
+    const shapePayload = {
+      action: "add_group" as const,
+      compName: "Main",
+      layer: {
+        index: 1,
+        name: "Badge",
+        layerType: "shape",
+        enabled: true,
+        inPoint: 0,
+        outPoint: 10,
+        startTime: 0,
+        parentIndex: null,
+        effectMatchNames: [],
+      },
+      groupsAdded: ["Front"],
+      operatorsAdded: ["trim_paths"],
+      appliedStyleParams: [],
+      warnings: [],
+    };
+
+    const { client, invokeMock } = await createHarness(async () => shapePayload);
+
+    const okRes = await client.callTool({
+      name: "ae_shape_ops",
+      arguments: {
+        action: "add_group",
+        createLayer: true,
+        newLayerName: "Badge",
+        groups: [
+          {
+            name: "Front",
+            shapes: [{ type: "rect", size: [200, 80] }],
+            operators: [{ type: "trim_paths", start: 0, end: 100 }],
+          },
+        ],
+      },
+    });
+    expect(okRes.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      AE_METHODS.SHAPE_OPS,
+      {
+        action: "add_group",
+        createLayer: true,
+        newLayerName: "Badge",
+        originCompTopLeft: false,
+        groups: [
+          {
+            name: "Front",
+            shapes: [{ type: "rect", size: [200, 80] }],
+            operators: [{ type: "trim_paths", start: 0, end: 100 }],
+          },
+        ],
+      },
+      { tier: "mutate", timeoutMs: 75_000 },
+    );
+
+    // Review Focus #1: gradient fill must fail with ERR_INVALID_PARAMS without invoking host
+    const gradRes = await client.callTool({
+      name: "ae_shape_ops",
+      arguments: {
+        action: "add_group",
+        groups: [
+          {
+            shapes: [{ type: "rect", size: [100, 100] }],
+            fill: { fillType: "gradient" },
+          },
+        ],
+      },
+    });
+    expect(gradRes.isError).toBe(true);
+    expect(getTextBlock(gradRes.content as ToolResultContent)).toContain("ADBE Vector Grad Colors");
+    expect(getTextBlock(gradRes.content as ToolResultContent)).toContain("ADBE Ramp");
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("Review Focus #5: registers ae_scene_3d with lockstep dynamic permission tier (inspect_scene -> read, all else -> mutate)", async () => {
+    expect(resolveAeToolTier(AE_METHODS.SCENE_3D, { action: "inspect_scene" })).toBe("read");
+    expect(resolveAeToolTier(AE_METHODS.SCENE_3D)).toBe("mutate");
+    expect(resolveAeToolTier(AE_METHODS.SCENE_3D, {})).toBe("mutate");
+    for (const action of [
+      "set_comp_renderer",
+      "setup_camera",
+      "camera_move",
+      "setup_light",
+      "$s1.action",
+    ]) {
+      expect(resolveAeToolTier(AE_METHODS.SCENE_3D, { action })).toBe("mutate");
+    }
+
+    const inspectPayload = {
+      action: "inspect_scene" as const,
+      compName: "Scene 3D",
+      renderer: "ADBE Advanced 3d",
+      availableRenderers: ["ADBE Advanced 3d", "ADBE Ernst", "ADBE Picasso"],
+      cameras: [],
+      lights: [],
+      threeDLayers: [],
+      rigLayers: [],
+      appliedFields: [],
+      warnings: [],
+    };
+    const camPayload = {
+      action: "setup_camera" as const,
+      compName: "Scene 3D",
+      layer: {
+        index: 1,
+        name: "Hero Cam",
+        layerType: "camera",
+        enabled: true,
+        inPoint: 0,
+        outPoint: 10,
+        startTime: 0,
+        parentIndex: null,
+        effectMatchNames: [],
+      },
+      rigLayers: [],
+      appliedFields: ["focalLength"],
+      warnings: [],
+    };
+
+    const { client, invokeMock } = await createHarness(async (_method, params) => {
+      if ((params as { action?: string }).action === "inspect_scene") {
+        return inspectPayload;
+      }
+      return camPayload;
+    });
+
+    const inspectRes = await client.callTool({
+      name: "ae_scene_3d",
+      arguments: { action: "inspect_scene" },
+    });
+    expect(inspectRes.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      AE_METHODS.SCENE_3D,
+      {
+        action: "inspect_scene",
+        createLayer: false,
+        filmSizeMm: 36,
+        duration: 2,
+        ease: "ease_in_out",
+        lockPointOfInterest: false,
+      },
+      { tier: "read", timeoutMs: 30_000 },
+    );
+
+    const setupCamRes = await client.callTool({
+      name: "ae_scene_3d",
+      arguments: {
+        action: "setup_camera",
+        createLayer: true,
+        newLayerName: "Hero Cam",
+        focalLength: 50,
+      },
+    });
+    expect(setupCamRes.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      AE_METHODS.SCENE_3D,
+      {
+        action: "setup_camera",
+        createLayer: true,
+        newLayerName: "Hero Cam",
+        focalLength: 50,
+        filmSizeMm: 36,
+        duration: 2,
+        ease: "ease_in_out",
+        lockPointOfInterest: false,
+      },
+      { tier: "mutate", timeoutMs: 75_000 },
+    );
+
+    // Invalid params (conflicting lens specs) rejected before invoking host
+    const invalidRes = await client.callTool({
+      name: "ae_scene_3d",
+      arguments: { action: "setup_camera", zoom: 1800, focalLength: 50 },
+    });
+    expect(invalidRes.isError).toBe(true);
+    expect(invokeMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("Review Focus #3: registers ae_list_fonts (27th) and ae_sample_comp (28th) with READ_ANNOTATIONS and read permission tier, plus ae_style_text characterRanges", async () => {
+    expect(resolveAeToolTier(AE_METHODS.LIST_FONTS)).toBe("read");
+    expect(resolveAeToolTier(AE_METHODS.SAMPLE_COMP)).toBe("read");
+
+    const { client, invokeMock } = await createHarness(async (method) => {
+      if (method === AE_METHODS.LIST_FONTS) {
+        return {
+          available: true,
+          fonts: [
+            {
+              postScriptName: "Inter-Bold",
+              familyName: "Inter",
+              styleName: "Bold",
+              isSubstitute: false,
+            },
+          ],
+          totalCount: 1,
+          nextOffset: null,
+          warnings: [],
+        };
+      }
+      if (method === AE_METHODS.SAMPLE_COMP) {
+        return {
+          compName: "Main",
+          compWidth: 1920,
+          compHeight: 1080,
+          duration: 10,
+          frameRate: 30,
+          times: [0, 1],
+          samples: [
+            {
+              time: 0,
+              layers: [
+                {
+                  layerIndex: 1,
+                  layerName: "Title",
+                  layerType: "text",
+                  active: true,
+                  properties: [
+                    { path: ["ADBE Transform Group", "ADBE Position"], value: [960, 540] },
+                  ],
+                },
+              ],
+            },
+            {
+              time: 1,
+              layers: [
+                {
+                  layerIndex: 1,
+                  layerName: "Title",
+                  layerType: "text",
+                  active: true,
+                  properties: [
+                    { path: ["ADBE Transform Group", "ADBE Position"], value: [960, 440] },
+                  ],
+                },
+              ],
+            },
+          ],
+          warnings: [],
+        };
+      }
+      return {
+        compName: "Main",
+        layerIndex: 1,
+        layerName: "Title",
+        appliedProperties: ["characterRanges"],
+        characterRangesApplied: 1,
+      };
+    });
+
+    const { tools } = await client.listTools();
+    const listFontsTool = tools.find((t) => t.name === "ae_list_fonts");
+    expect(listFontsTool?.annotations?.readOnlyHint).toBe(true);
+    expect(listFontsTool?.annotations?.idempotentHint).toBe(true);
+    expect(Object.keys(listFontsTool?.inputSchema.properties ?? {}).sort()).toEqual([
+      "family",
+      "includeSubstitutes",
+      "limit",
+      "offset",
+      "search",
+    ]);
+
+    const sampleCompTool = tools.find((t) => t.name === "ae_sample_comp");
+    expect(sampleCompTool?.annotations?.readOnlyHint).toBe(true);
+    expect(sampleCompTool?.annotations?.idempotentHint).toBe(true);
+    expect(Object.keys(sampleCompTool?.inputSchema.properties ?? {}).sort()).toEqual([
+      "compId",
+      "compName",
+      "includeBounds",
+      "layerIndices",
+      "preExpression",
+      "propertyPaths",
+      "times",
+    ]);
+
+    const fontsRes = await client.callTool({
+      name: "ae_list_fonts",
+      arguments: { search: "Inter" },
+    });
+    expect(fontsRes.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      AE_METHODS.LIST_FONTS,
+      { search: "Inter", includeSubstitutes: false, offset: 0, limit: 100 },
+      { tier: "read", timeoutMs: 30_000 },
+    );
+
+    const sampleRes = await client.callTool({
+      name: "ae_sample_comp",
+      arguments: { times: [0, 1] },
+    });
+    expect(sampleRes.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      AE_METHODS.SAMPLE_COMP,
+      {
+        times: [0, 1],
+        propertyPaths: [
+          ["ADBE Transform Group", "ADBE Position"],
+          ["ADBE Transform Group", "ADBE Scale"],
+          ["ADBE Transform Group", "ADBE Opacity"],
+        ],
+        preExpression: false,
+        includeBounds: false,
+      },
+      { tier: "read", timeoutMs: 30_000 },
+    );
+
+    const richTextRes = await client.callTool({
+      name: "ae_style_text",
+      arguments: {
+        layerIndex: 1,
+        characterRanges: [{ substring: "Pulse", fillColor: [0.2, 0.8, 1] }],
+      },
+    });
+    expect(richTextRes.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      AE_METHODS.STYLE_TEXT,
+      {
+        layerIndex: 1,
+        characterRanges: [{ substring: "Pulse", occurrence: 1, fillColor: [0.2, 0.8, 1] }],
+      },
+      { tier: "mutate", timeoutMs: 75_000 },
+    );
+
+    // Invalid params rejected before invoking host
+    const badSearch = await client.callTool({
+      name: "ae_list_fonts",
+      arguments: { search: "Bad\0Font" },
+    });
+    expect(badSearch.isError).toBe(true);
+    const badRanges = await client.callTool({
+      name: "ae_style_text",
+      arguments: {
+        layerIndex: 1,
+        characterRanges: [{ startIndex: 0, endIndex: 5, substring: "Both", fauxBold: true }],
+      },
+    });
+    expect(badRanges.isError).toBe(true);
+    expect(invokeMock).toHaveBeenCalledTimes(3);
   });
 });

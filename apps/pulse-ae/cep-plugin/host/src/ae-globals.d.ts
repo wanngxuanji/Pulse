@@ -47,6 +47,26 @@ interface AeEffectInfoItem {
   version?: string;
 }
 
+interface AeCharacterRange {
+  font?: string;
+  fontSize?: number;
+  fillColor?: number[];
+  applyFill?: boolean;
+  strokeColor?: number[];
+  strokeWidth?: number;
+  applyStroke?: boolean;
+  strokeOverFill?: boolean;
+  tracking?: number;
+  baselineShift?: number;
+  allCaps?: boolean;
+  smallCaps?: boolean;
+  fontCapsOption?: number;
+  fauxBold?: boolean;
+  fauxItalic?: boolean;
+  horizontalScale?: number;
+  verticalScale?: number;
+}
+
 interface AeTextDocument {
   text: string;
   font?: string;
@@ -69,6 +89,20 @@ interface AeTextDocument {
   fontCapsOption?: number;
   fauxBold?: boolean;
   fauxItalic?: boolean;
+  characterRange?(startIndex: number, endIndex: number): AeCharacterRange;
+}
+
+interface AeFontObject {
+  postScriptName?: string;
+  familyName?: string;
+  styleName?: string;
+  location?: string;
+  technology?: string;
+  isSubstitute?: boolean;
+}
+
+interface AeFontsCollection {
+  allFonts?: AeFontObject[][] | AeFontObject[];
 }
 
 interface AeShapeObject {
@@ -89,6 +123,7 @@ interface AePropertyBase {
   propertyIndex: number;
   propertyType: number;
   enabled?: boolean;
+  isModified?: boolean;
   remove?(): void;
   property(indexOrName: number | string): AePropertyBase | null;
   canAddToMotionGraphicsTemplate?(comp: AeCompItem): boolean;
@@ -119,24 +154,34 @@ interface AeProperty extends AePropertyBase {
   maxValue?: number;
   setValue(newValue: unknown): void;
   setValueAtTime(time: number, newValue: unknown): void;
+  setValueAtKey?(keyIndex: number, newValue: unknown): void;
+  valueAtTime?(time: number, preExpression: boolean): unknown;
   nearestKeyIndex(time: number): number;
   keyTime?(keyIndex: number): number;
+  keyValue?(keyIndex: number): unknown;
   keyInInterpolationType?(keyIndex: number): number;
   keyOutInterpolationType?(keyIndex: number): number;
   setInterpolationTypeAtKey?(keyIndex: number, inType: number, outType?: number): void;
   keyInTemporalEase?(keyIndex: number): AeKeyframeEaseInstance[];
   keyOutTemporalEase?(keyIndex: number): AeKeyframeEaseInstance[];
+  keyInSpatialTangent?(keyIndex: number): number[];
+  keyOutSpatialTangent?(keyIndex: number): number[];
   setTemporalEaseAtKey(
     keyIndex: number,
     inTemporalEase: AeKeyframeEaseInstance[],
     outTemporalEase: AeKeyframeEaseInstance[],
   ): void;
+  setSpatialAutoBezierAtKey?(keyIndex: number, flag: boolean): void;
+  setSpatialContinuousAtKey?(keyIndex: number, flag: boolean): void;
+  setSpatialTangentsAtKey?(keyIndex: number, inTangent: number[], outTangent: number[]): void;
   setAlternateSource?(item: AeItem): void;
 }
 
 interface AeSourceItem {
   id?: number;
   name?: string;
+  width?: number;
+  height?: number;
   file?: AeFile | null;
   footageMissing?: boolean;
   numLayers?: number;
@@ -164,6 +209,7 @@ interface AeLayer {
   solo?: boolean;
   shy?: boolean;
   locked?: boolean;
+  selected?: boolean;
   blendingMode?: number;
   motionBlur?: boolean;
   threeDLayer?: boolean;
@@ -174,8 +220,10 @@ interface AeLayer {
   parent: AeLayer | null;
   adjustmentLayer?: boolean;
   nullLayer?: boolean;
+  autoOrient?: number;
   lightType?: number;
   trackMatteType?: number;
+  trackMatteLayer?: AeLayer | null;
   source?: AeSourceItem | null;
   audioLevels?: AeProperty;
   timeRemap?: AeProperty;
@@ -242,6 +290,8 @@ interface AeCompItem extends AeItem {
   layers: AeLayerCollection;
   selectedLayers: AeLayer[];
   resolutionFactor: [number, number];
+  renderer?: string;
+  renderers?: string[];
   layer(index: number): AeLayer;
   openInViewer?(): unknown;
   saveFrameToPng(time: number, file: AeFile): void;
@@ -283,6 +333,7 @@ interface AeProject {
 interface AeApplication {
   version: string;
   effects?: AeEffectInfoItem[];
+  fonts?: AeFontsCollection;
   preferences?: AePreferences;
   project: AeProject | null;
   beginUndoGroup(undoString: string): void;
@@ -391,6 +442,11 @@ declare const LightType: {
   SPOT: number;
   POINT: number;
   AMBIENT: number;
+};
+declare const AutoOrientType: {
+  NO_AUTO_ORIENT: number;
+  ALONG_PATH: number;
+  CAMERA_OR_POINT_OF_INTEREST: number;
 };
 declare const FontCapsOption: {
   FONT_NORMAL_CAPS: number;

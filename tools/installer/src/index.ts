@@ -93,6 +93,17 @@ export {
 } from "./commands/pair.js";
 
 export {
+  REDACTED_PLACEHOLDER,
+  formatDiagnosticsReport,
+  redactDiagnosticsString,
+  redactDiagnosticsValue,
+  runDiagnostics,
+  type DiagnosticsEnvironment,
+  type DiagnosticsOptions,
+  type DiagnosticsReport,
+} from "./commands/diagnostics.js";
+
+export {
   formatDoctorReport,
   runDoctor,
   scanCepSignatureFailureLogs,

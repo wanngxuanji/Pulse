@@ -5,7 +5,7 @@ import path from "node:path";
 import { AE_METHODS, PREMIERE_METHODS } from "@pulse/protocol";
 import { MemorySecretStore, createPairingBundle, writeEndpointDiscovery } from "@pulse/security";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { parseCliCommand, runCli } from "../src/cli.js";
+import { PULSE_CLI_VERSION, parseCliCommand, runCli } from "../src/cli.js";
 import {
   CSXS_REGISTRY_KEYS,
   CSXS_VERSIONS,
@@ -14,6 +14,13 @@ import {
   type ExecFileFn,
 } from "../src/cep-deploy.js";
 import { runDoctor, scanCepSignatureFailureLogs } from "../src/commands/doctor.js";
+import {
+  REDACTED_PLACEHOLDER,
+  formatDiagnosticsReport,
+  redactDiagnosticsString,
+  redactDiagnosticsValue,
+  runDiagnostics,
+} from "../src/commands/diagnostics.js";
 import { formatPairResult, runPair } from "../src/commands/pair.js";
 import { runSetup } from "../src/commands/setup.js";
 import { runSkillsInstall, runSkillsList } from "../src/commands/skills.js";
@@ -1132,5 +1139,428 @@ describe("paths, CEP deploy edge cases, and AE pairing", () => {
       ),
     ).resolves.toBeDefined();
     expect(await fs.readdir(projectDir)).toEqual([]);
+  });
+});
+
+describe("pulse diagnostics & fail-closed secret redaction (Review Focus #5)", () => {
+  it("parses 'diagnostics' CLI flags and advertises 'pulse diagnostics [--json]' in help text", async () => {
+    const parsed = parseCliCommand([
+      "diagnostics",
+      "--json",
+      "--scope",
+      "user",
+      "--clients",
+      "claude,codex",
+      "--project-dir",
+      "/tmp/proj",
+      "--repo-root",
+      "/tmp/repo",
+    ]);
+    expect(parsed).toEqual({
+      kind: "diagnostics",
+      scope: "user",
+      clients: ["claude", "codex"],
+      projectDir: "/tmp/proj",
+      repoRoot: "/tmp/repo",
+      json: true,
+    });
+
+    expect(() => parseCliCommand(["diagnostics", "--bogus-flag"])).toThrow(/unknown option/i);
+
+    const helpOut: string[] = [];
+    expect(await runCli(["--help"], { stdout: (c) => helpOut.push(c) })).toBe(0);
+    expect(helpOut.join("")).toContain("pulse diagnostics [--json]");
+  });
+
+  it("recursively redacts sensitive keys, string patterns, 40+ hex secrets, PEM blocks, and circular refs", () => {
+    const synthBearer = "sk_live_synthetic_bearer_999";
+    const synthPairingKey = "pulse-pair-v1.synth_payload_abc123";
+    const synthPin = "849201";
+    const synthToken = "tok_synth_xyz789";
+    const synthSecret = "super_secret_val_42";
+    const synthPassword = "hunter2_synth_password";
+    const synthHex64 = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
+    const synthPemBody = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQsynthetic";
+    const synthPem = `-----BEGIN PRIVATE KEY-----\n${synthPemBody}\n-----END PRIVATE KEY-----`;
+
+    const rawLine = [
+      `Authorization: Bearer ${synthBearer}`,
+      `pairingKey=${synthPairingKey}`,
+      `pin=${synthPin}`,
+      `token=${synthToken}`,
+      `secret="${synthSecret}"`,
+      `password='${synthPassword}'`,
+      `digest=${synthHex64}`,
+      synthPem,
+    ].join(" ");
+
+    const redactedLine = redactDiagnosticsString(rawLine);
+    expect(redactedLine).toContain(`Bearer ${REDACTED_PLACEHOLDER}`);
+    expect(redactedLine).toContain(`pairingKey=${REDACTED_PLACEHOLDER}`);
+    expect(redactedLine).toContain(`pin=${REDACTED_PLACEHOLDER}`);
+    expect(redactedLine).toContain(`token=${REDACTED_PLACEHOLDER}`);
+    expect(redactedLine).toContain(`secret=${REDACTED_PLACEHOLDER}`);
+    expect(redactedLine).toContain(`password=${REDACTED_PLACEHOLDER}`);
+    for (const leaked of [
+      synthBearer,
+      synthPairingKey,
+      synthPin,
+      synthToken,
+      synthSecret,
+      synthPassword,
+      synthHex64,
+      synthPemBody,
+    ]) {
+      expect(redactedLine).not.toContain(leaked);
+    }
+    // Idempotency check: re-running must not corrupt [REDACTED] into [REDACTED]]
+    expect(redactDiagnosticsString(redactedLine)).toBe(redactedLine);
+
+    // Regression: prefixed/compound env vars, kebab headers, camelCase PINs, and non-Bearer Authorization schemes
+    const prefixedSamples = [
+      { input: "PULSE_SECRET=my_prefixed_secret_1", leaked: "my_prefixed_secret_1" },
+      { input: "ANTHROPIC_API_KEY=sk-ant-synth-12345", leaked: "sk-ant-synth-12345" },
+      { input: "PULSE_AUTH_TOKEN=tok_prefixed_abc", leaked: "tok_prefixed_abc" },
+      { input: "user_pin=849201", leaked: "849201" },
+      { input: "x-api-key: sk_live_kebab_123", leaked: "sk_live_kebab_123" },
+      { input: "pairingPin=741852", leaked: "741852" },
+      { input: "pinCode=963258", leaked: "963258" },
+      { input: "Authorization: Basic dXNlcjpwYXNzX3N5bnRo", leaked: "dXNlcjpwYXNzX3N5bnRo" },
+      { input: "Authorization: Token tok_scheme_secret_123", leaked: "tok_scheme_secret_123" },
+      { input: "Authorization: ApiKey ak_scheme_secret_456", leaked: "ak_scheme_secret_456" },
+      {
+        input: "Authorization: Digest digest_scheme_secret_789",
+        leaked: "digest_scheme_secret_789",
+      },
+      {
+        input:
+          'Authorization: Digest username="Mufasa", realm="testrealm@host.com", nonce="dcd98b7102dd2f0e8b11d0f600bfb0c093", response="6629fae49393a05397450978507c4ef1"',
+        leaked: "6629fae49393a05397450978507c4ef1",
+      },
+      {
+        input:
+          "Authorization: AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE/20270101, Signature=abc123def456",
+        leaked: "abc123def456",
+      },
+      {
+        input: "Authorization: CustomScheme my_custom_secret_42",
+        leaked: "my_custom_secret_42",
+      },
+      {
+        input: '"Authorization": "Basic dXNlcjpwYXNz"',
+        leaked: "dXNlcjpwYXNz",
+      },
+    ];
+    for (const { input, leaked } of prefixedSamples) {
+      const once = redactDiagnosticsString(input);
+      expect(once).not.toContain(leaked);
+      expect(once).toContain(REDACTED_PLACEHOLDER);
+      expect(redactDiagnosticsString(once)).toBe(once);
+    }
+    const multiParamDigest =
+      'Authorization: Digest username="Mufasa", realm="testrealm@host.com", nonce="dcd98b7102dd2f0e8b11d0f600bfb0c093", response="6629fae49393a05397450978507c4ef1"';
+    const redactedDigest = redactDiagnosticsString(multiParamDigest);
+    expect(redactedDigest).toBe(`Authorization: Digest ${REDACTED_PLACEHOLDER}`);
+    expect(redactedDigest).not.toContain("Mufasa");
+    expect(redactedDigest).not.toContain("dcd98b7102dd2f0e8b11d0f600bfb0c093");
+    expect(redactedDigest).not.toContain("6629fae49393a05397450978507c4ef1");
+    expect(redactDiagnosticsString(redactedDigest)).toBe(redactedDigest);
+
+    const aws4Header =
+      "Authorization: AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE/20270101, Signature=abc123def456";
+    const redactedAws4 = redactDiagnosticsString(aws4Header);
+    expect(redactedAws4).toBe(`Authorization: ${REDACTED_PLACEHOLDER}`);
+    expect(redactedAws4).not.toContain("AKIAEXAMPLE");
+    expect(redactedAws4).not.toContain("abc123def456");
+    expect(redactDiagnosticsString(redactedAws4)).toBe(redactedAws4);
+
+    const customAuth = redactDiagnosticsString("Authorization: CustomScheme my_custom_secret_42");
+    expect(customAuth).toBe(`Authorization: ${REDACTED_PLACEHOLDER}`);
+    expect(redactDiagnosticsString(customAuth)).toBe(customAuth);
+
+    const quotedJsonAuth = redactDiagnosticsString(
+      '{"Authorization": "Basic dXNlcjpwYXNz", "status": 200}',
+    );
+    expect(quotedJsonAuth).toBe(`{"Authorization": "${REDACTED_PLACEHOLDER}", "status": 200}`);
+    expect(JSON.parse(quotedJsonAuth)).toEqual({
+      Authorization: REDACTED_PLACEHOLDER,
+      status: 200,
+    });
+    expect(redactDiagnosticsString(quotedJsonAuth)).toBe(quotedJsonAuth);
+
+    expect(redactDiagnosticsString("Authorization: Basic dXNlcjpwYXNzX3N5bnRo; status=401")).toBe(
+      `Authorization: Basic ${REDACTED_PLACEHOLDER}; status=401`,
+    );
+    expect(redactDiagnosticsString("Authorization: Basic dXNlcjpwYXNzX3N5bnRo")).toBe(
+      `Authorization: Basic ${REDACTED_PLACEHOLDER}`,
+    );
+    expect(redactDiagnosticsString("Authorization: Token tok_scheme_secret_123")).toBe(
+      `Authorization: Token ${REDACTED_PLACEHOLDER}`,
+    );
+    // Ensure non-secret identifiers containing 'pin' substring are NOT falsely redacted
+    expect(redactDiagnosticsString("spinner=true mapping=active PULSE_CLIENT_ID=antigravity")).toBe(
+      "spinner=true mapping=active PULSE_CLIENT_ID=antigravity",
+    );
+
+    const cyclic: Record<string, unknown> = {
+      safeHost: "127.0.0.1",
+      safePort: 19421,
+      line: `Signature error Bearer ${synthBearer} key=${synthHex64}`,
+      nested: {
+        secret: synthSecret,
+        token: synthToken,
+        pin: synthPin,
+        pairingKey: synthPairingKey,
+        "pairing-key": "kebab_pairing_key_008",
+        "x-api-key": "kebab_api_key_009",
+        "session-key": "kebab_session_key_010",
+        "private-key": "kebab_private_key_011",
+        pairingPin: "112299",
+        pinCode: "334488",
+        sessionKey: "sess_synth_001",
+        authToken: "auth_synth_002",
+        authorization: `Bearer ${synthBearer}`,
+        apiKey: "api_synth_003",
+        privateKey: synthPem,
+        hmac: "hmac_synth_004",
+        dpapi: "dpapi_blob_synth_005",
+        credential: { nestedSecret: "deep_synth_006" },
+        passphrase: "passphrase_synth_007",
+        user_pin: "554433",
+        pin_code: "667788",
+        rawBytes: new Uint8Array([1, 2, 3]),
+        rawInt16: new Int16Array([4, 5]),
+        rawView: new DataView(new ArrayBuffer(8)),
+        rawBuffer: new ArrayBuffer(16),
+        items: [{ message: `pin=${synthPin} secret=${synthSecret}` }],
+      },
+    };
+    cyclic.self = cyclic;
+
+    const redactedObj = redactDiagnosticsValue(cyclic) as Record<string, unknown>;
+    expect(redactedObj.safeHost).toBe("127.0.0.1");
+    expect(redactedObj.safePort).toBe(19421);
+    expect(redactedObj.self).toBe("[Circular]");
+
+    const nested = redactedObj.nested as Record<string, unknown>;
+    for (const key of [
+      "secret",
+      "token",
+      "pin",
+      "pairingKey",
+      "pairing-key",
+      "x-api-key",
+      "session-key",
+      "private-key",
+      "pairingPin",
+      "pinCode",
+      "sessionKey",
+      "authToken",
+      "authorization",
+      "apiKey",
+      "privateKey",
+      "hmac",
+      "dpapi",
+      "credential",
+      "passphrase",
+      "user_pin",
+      "pin_code",
+      "rawBytes",
+      "rawInt16",
+      "rawView",
+      "rawBuffer",
+    ]) {
+      expect(nested[key]).toBe(REDACTED_PLACEHOLDER);
+    }
+
+    const serialized = JSON.stringify(redactedObj);
+    for (const leaked of [
+      synthBearer,
+      synthPairingKey,
+      synthPin,
+      synthToken,
+      synthSecret,
+      synthHex64,
+      synthPemBody,
+      "kebab_pairing_key_008",
+      "kebab_api_key_009",
+      "kebab_session_key_010",
+      "kebab_private_key_011",
+      "112299",
+      "334488",
+      "sess_synth_001",
+      "auth_synth_002",
+      "api_synth_003",
+      "hmac_synth_004",
+      "dpapi_blob_synth_005",
+      "deep_synth_006",
+      "passphrase_synth_007",
+      "554433",
+      "667788",
+    ]) {
+      expect(serialized).not.toContain(leaked);
+    }
+  });
+
+  it("never leaks synthetic secrets from env, secret store, or CEP logs in runDiagnostics, formatDiagnosticsReport, or CLI --json/text output", async () => {
+    const root = await makeTempDir("pulse-diagnostics-redact-");
+    const projectDir = path.join(root, "project");
+    const fakeHomeDir = path.join(root, "fake-home");
+    const fakeExtensionsDir = path.join(root, "extensions");
+    const tempLogDir = path.join(root, "win-temp");
+
+    await fs.mkdir(projectDir, { recursive: true });
+    await fs.mkdir(fakeHomeDir, { recursive: true });
+    await fs.mkdir(tempLogDir, { recursive: true });
+    await createMockCepBundle(path.join(fakeExtensionsDir, "com.pulse.premiere"), "premiere");
+    await createMockCepBundle(path.join(fakeExtensionsDir, "com.pulse.ae"), "after-effects");
+
+    const envSecret = "ENV_SYNTH_SECRET_VALUE_987654";
+    const envApiKey = "sk-ant-synthetic-api-key-112233";
+    const allowlistedLeakedToken = "ALLOWLISTED_LEAK_TOKEN_556677";
+    const logBearer = "CEP_LOG_BEARER_SECRET_445566";
+    const logPairingKey = "pulse-pair-v1.CEP_LOG_PAIRING_LEAK";
+    const logPin = "918273";
+    const logSecret = "CEP_LOG_INLINE_SECRET_334455";
+    const logHex64 = "f0e1d2c3b4a5968778695a4b3c2d1e0ff0e1d2c3b4a5968778695a4b3c2d1e0f";
+
+    // Write a CEP log line that triggers cep-signature-logs failure AND embeds synthetic secrets
+    await fs.writeFile(
+      path.join(tempLogDir, "CEP12-PPRO.log"),
+      `2026-01-01 ERROR Signature verification failed for extension com.pulse.premiere Bearer ${logBearer} pairingKey=${logPairingKey} pin=${logPin} secret=${logSecret} ${logHex64}\n`,
+      "utf8",
+    );
+
+    const rawSecret = randomBytes(32);
+    const store = new MemorySecretStore();
+    await store.saveAgentSecret("premiere", "claude-main", rawSecret);
+
+    const mockEnv: NodeJS.ProcessEnv = {
+      TEMP: tempLogDir,
+      TMP: tempLogDir,
+      APPDATA: path.join(root, "appdata"),
+      PULSE_CLIENT_ID: `antigravity token=${allowlistedLeakedToken}`,
+      PULSE_PREMIERE_RUNTIME: "cep",
+      CI: "true",
+      NODE_ENV: "test",
+      PULSE_SECRET: envSecret,
+      ANTHROPIC_API_KEY: envApiKey,
+    };
+
+    const execFileMock = vi.fn<ExecFileFn>().mockImplementation(async (file, args) => {
+      if (file === "reg.exe" && args[0] === "query") {
+        return { stdout: "    PlayerDebugMode    REG_SZ    1\r\n", stderr: "" };
+      }
+      if (file === "ffmpeg" || file === "ffprobe") {
+        return { stdout: `${file} version 7.1\n`, stderr: "" };
+      }
+      throw new Error("not installed");
+    });
+
+    const report = await runDiagnostics({
+      projectDir,
+      homeDir: fakeHomeDir,
+      extensionsDir: fakeExtensionsDir,
+      endpointsFile: path.join(root, "endpoints.json"),
+      secretStore: store,
+      platform: "win32",
+      nodeVersion: "22.15.0",
+      env: mockEnv,
+      adobeSearchDirs: { premiere: [], afterEffects: [] },
+      execFileImpl: execFileMock,
+    });
+
+    expect(report.redacted).toBe(true);
+    expect(report.cliVersion).toBe(PULSE_CLI_VERSION);
+    expect(report.environment.cliVersion).toBe(PULSE_CLI_VERSION);
+    expect(report.ok).toBe(false); // CEP signature failure log triggered fail
+    expect(Object.keys(report.environment.safeEnv).sort()).toEqual([
+      "CI",
+      "NODE_ENV",
+      "PULSE_CLIENT_ID",
+      "PULSE_PREMIERE_RUNTIME",
+    ]);
+    expect(report.environment.safeEnv.PULSE_CLIENT_ID).toContain(REDACTED_PLACEHOLDER);
+
+    const formatted = formatDiagnosticsReport(report);
+    expect(formatted).toContain("[Redaction: enabled]");
+
+    const jsonStdout: string[] = [];
+    const jsonStderr: string[] = [];
+    const jsonExit = await runCli(["diagnostics", "--json", "--project-dir", projectDir], {
+      stdout: (c) => jsonStdout.push(c),
+      stderr: (c) => jsonStderr.push(c),
+      homeDir: fakeHomeDir,
+      extensionsDir: fakeExtensionsDir,
+      endpointsFile: path.join(root, "endpoints.json"),
+      secretStore: store,
+      platform: "win32",
+      nodeVersion: "22.15.0",
+      env: mockEnv,
+      adobeSearchDirs: { premiere: [], afterEffects: [] },
+      execFileImpl: execFileMock,
+    });
+    expect(jsonExit).toBe(1);
+    expect(jsonStderr.join("")).toBe("");
+    const parsedCliJson = JSON.parse(jsonStdout.join("")) as { redacted: boolean; ok: boolean };
+    expect(parsedCliJson.redacted).toBe(true);
+    expect(parsedCliJson.ok).toBe(false);
+
+    const textStdout: string[] = [];
+    const textExit = await runCli(["diagnostics", "--project-dir", projectDir], {
+      stdout: (c) => textStdout.push(c),
+      stderr: () => undefined,
+      homeDir: fakeHomeDir,
+      extensionsDir: fakeExtensionsDir,
+      endpointsFile: path.join(root, "endpoints.json"),
+      secretStore: store,
+      platform: "win32",
+      nodeVersion: "22.15.0",
+      env: mockEnv,
+      adobeSearchDirs: { premiere: [], afterEffects: [] },
+      execFileImpl: execFileMock,
+    });
+    expect(textExit).toBe(1);
+
+    const allSecrets = [
+      envSecret,
+      envApiKey,
+      allowlistedLeakedToken,
+      logBearer,
+      logPairingKey,
+      logPin,
+      logSecret,
+      logHex64,
+      rawSecret.toString("hex"),
+      rawSecret.toString("base64"),
+      rawSecret.toString("base64url"),
+    ];
+
+    const outputs = [JSON.stringify(report), formatted, jsonStdout.join(""), textStdout.join("")];
+    for (const out of outputs) {
+      for (const secret of allSecrets) {
+        expect(out).not.toContain(secret);
+      }
+    }
+
+    // When all required checks pass (clean log dir), CLI diagnostics exits 0
+    const cleanLogDir = path.join(root, "clean-logs");
+    await fs.mkdir(cleanLogDir, { recursive: true });
+    const okOut: string[] = [];
+    const okExit = await runCli(["diagnostics", "--json", "--project-dir", projectDir], {
+      stdout: (c) => okOut.push(c),
+      stderr: () => undefined,
+      homeDir: fakeHomeDir,
+      extensionsDir: fakeExtensionsDir,
+      endpointsFile: path.join(root, "endpoints.json"),
+      secretStore: store,
+      platform: "win32",
+      nodeVersion: "22.15.0",
+      env: { TEMP: cleanLogDir, TMP: cleanLogDir, APPDATA: path.join(root, "appdata") },
+      adobeSearchDirs: { premiere: [], afterEffects: [] },
+      execFileImpl: execFileMock,
+    });
+    expect(okExit).toBe(0);
+    expect((JSON.parse(okOut.join("")) as { ok: boolean }).ok).toBe(true);
   });
 });

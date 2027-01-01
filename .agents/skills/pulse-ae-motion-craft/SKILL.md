@@ -13,7 +13,8 @@ Author crisp, readable, physically grounded motion graphics inside Adobe After E
 
 - Inspect live editing context via `ae_get_live_context` (active composition, playhead timecode `HH:MM:SS:FF`, work area start/duration, saved `.aep` `projectPath`, and currently selected layers) before editing in place.
 - Inspect the full project via `ae_get_project_state` and `ae_get_comp_detail`, or create a new composition via `ae_create_comp` (`1920x1080` or `1080x1920`, `30` or `60 fps`).
-- Check installed plugins/effects with `ae_list_effects` before applying third-party or built-in effects by `matchName`.
+- For deep `.aep` inspection of existing layers, call `ae_get_layer_properties` with `includeKeyframes: true` (bounded by `maxKeyframesPerProperty`), `includeShapePaths: true` (Bezier path vertices/tangents and `TextDocument` typography), and/or `nonDefaultOnly: true`.
+- Check installed plugins/effects with `ae_list_effects` and installed PostScript font names with `ae_list_fonts` (`search`, `family`, `includeSubstitutes`, `offset`/`limit`; AE 24.0+) before applying effects or styling text.
 - Separate motion into three layers: **Hero** (primary headline/product subject), **Support** (labels, badges, dividers, cards), and **Atmosphere** (subtle gradient/solid backdrop). Avoid animating everything in unison.
 
 ## 2. Layer Creation & Typography Hygiene (`ae_add_layer` + `ae_style_text`)
@@ -22,10 +23,21 @@ Author crisp, readable, physically grounded motion graphics inside Adobe After E
   - **Text layers:** pass `kind: "text"`, `textStyle`, and optional `boxSize` for multi-line paragraph bounds. Pulse applies `NEUTRAL_TEXT` hygiene on creation so inherited AE character panel settings (stray faux bold, huge tracking, giant stroke) never corrupt typography.
   - **Vector shapes:** pass `kind: "shape"` with `shapeSpec` (`rect`, `ellipse`, `star`, `polygon`, `path`, `roundness`, `fillColor`, `strokeColor`, `strokeWidth`).
   - **3D staging:** enable `threeD: true` and add `kind: "camera"` (`focalLength`) and `kind: "light"` (`parallel`, `spot`, `point`, `ambient`) when building depth/parallax scenes.
-- Refine typography explicitly with `ae_style_text` (`font`, `fontSize`, `fillColor`, `strokeColor`, `tracking`, `leading`, `justification`, `allCaps`, `baselineShift`). Keep body/subtitle contrast clear against the background.
+- Refine typography explicitly with `ae_style_text` (`font`, `fontSize`, `fillColor`, `strokeColor`, `tracking`, `leading`, `justification`, `allCaps`, `baselineShift`), or style specific words/spans with `characterRanges` (`startIndex`/`endIndex` or `substring` + per-range typography overrides on AE 24.3+). Keep body/subtitle contrast clear against the background.
 
-## 3. Kinetic Text, Masks, Mattes & Precomposing
+## 3. Layout, Vector Shapes, 3D Staging, Kinetic Text, Masks & Precomposing
 
+- **Auto-layout & bounds (`ae_layout`):**
+  - Inspect local/comp bounds with `action: "get_bounds"` (read tier).
+  - Recenter anchor points without shifting pixels on screen using `action: "set_anchor"` (`anchorPreset` or `anchorPoint` with `preserveVisualPosition: true` 2D affine compensation).
+  - Align (`align_layers` against `comp`, `selection`, `safe_title`, or `safe_action` with `marginPx`), distribute (`distribute_layers` by `gaps` or `centers`), and resize compositions (`resize_comp` with `anchorPin` and `scaleLayers`).
+- **Multi-group vector authoring & layer styles (`ae_shape_ops`):**
+  - Build complex vector shapes with `add_group` (ordered front-to-back, optional `originCompTopLeft: true` for `[0, 0]` comp top-left coordinates), configure dashes/caps/joins (`set_stroke_style`), convert layers (`create_from_text`, `create_from_vector`), or apply Layer Styles (`apply_layer_style`: `drop_shadow`, `inner_shadow`, `outer_glow`, `inner_glow`, `bevel_emboss`, `satin`, `color_overlay`, `gradient_overlay`, `stroke`).
+  - Add any of the 10 shape operators with `add_operator`: `trim_paths`, `repeater`, `round_corners`, `merge_paths`, `offset_paths`, `wiggle_paths`, `wiggle_transform`, `pucker_bloat`, `twist`, `zig_zag`.
+  - Gradient vector fills/strokes (`ADBE Vector Grad Colors`) are unscriptable in AE ExtendScript and rejected — use `ae_apply_effect` with `ADBE Ramp` or `ADBE 4ColorGradient` instead.
+- **3D cameras, rigs & lights (`ae_scene_3d`):**
+  - Inspect 3D state (`inspect_scene`, read tier) and set comp 3D renderer (`set_comp_renderer`: `classic_3d`, `cinema_4d`, `advanced_3d`).
+  - Configure cameras (`setup_camera`: `one_node`/`two_node`, `focalLength`/`fovDegrees`/`zoom`, `depthOfField`, `focusOnLayer*`, `lookAtLayer*`), animate moves (`camera_move`: `dolly`, `truck`, `pedestal`, 2-null `orbit`, `rack_focus`, `waypoints` with zeroed spatial tangents, plus optional `handheld` wiggle rig), and stage lights (`setup_light`: `parallel`, `spot`, `point`, `ambient` with shadows and falloff).
 - Use `ae_text_animate` for clean kinetic entrances instead of manually splitting letters:
   - Presets: `fade_up`, `slide_in`, `scale_pop`, `tracking_reveal`, `character_offset`, `blur_in`, or `custom`.
   - Tune `basedOn` (`characters`, `characters_excluding_spaces`, `words`, `lines`), `units` (`percentage` default or `index` for exact character/word index ranges), `selectorMode` (`range`, `wiggly`, `expression`), `startTime`, `duration`, and `staggerOverlap`.
@@ -47,14 +59,25 @@ Author crisp, readable, physically grounded motion graphics inside Adobe After E
 
 - Assemble multi-layer scenes inside one `ae_batch_execute` call (up to 50 steps, single atomic undo group).
 - Chain step outputs with `$stepId` references (for example `layerIndex: "$title.layer.index"`).
-- Set `reviewMotion: true` on `ae_batch_execute` to run Pulse's deterministic motion critique immediately after the build. Resolve reported findings:
-  - `off_screen_bounds` — element clips outside frame unintentionally.
-  - `linear_only_keyframes` — mechanical constant-velocity motion needing easing or spring physics.
-  - `unison_start_times` — multiple layers popping in on the exact same frame; add `40–120ms` stagger.
-  - `expression_error` — fix syntax/property reference errors immediately.
-  - `zero_duration_layer` — ensure `outPoint > inPoint`.
+- Set `reviewMotion: true` on `ae_batch_execute` to run Pulse's 14-check deterministic motion critique immediately after the build. Resolve reported findings:
+  - `off_screen_bounds` — unparented layer position falls outside composition bounds.
+  - `linear_only_keyframes` — mechanical constant-velocity transform keyframes without easing.
+  - `unison_start_times` — 3+ enabled layers popping in on the exact same frame; add `40–120ms` stagger.
+  - `expression_error` — syntax or property reference error in an expression.
+  - `zero_duration_layer` — layer has `outPoint <= inPoint`.
+  - `bbox_clipping` — foreground text/shape layer 2D affine bounds clip outside composition edges.
+  - `bbox_overlap` — active text layers overlap in comp space (`> 25%` of smaller box area).
+  - `small_text` — effective text height falls below readable threshold (`2.2%` of comp short side).
+  - `insufficient_read_time` — text visible duration is shorter than `max(0.8s, chars / 15 cps)`.
+  - `motion_blur_mismatch` — layer vs. composition motion blur switch inconsistency on animated layers.
+  - `layer_flag_left_on` — stray `solo`, `shy`, or `locked` switch left active on a layer.
+  - `upscaled_vector_no_collapse` — vector/precomp layer scaled `> 110%` with `collapseTransformation: false`.
+  - `dead_air_hold` — static `>= 2.0s` hold with no motion events in a `>= 3.0s` comp.
+  - `empty_boundary_frame` — first (`t=0s`) or last frame of the comp has no visible enabled layers.
 
-## 6. Real Motion Clip & Contact-Sheet Vision QA (`ae_capture_clip` + `ae_capture_frame`)
+## 6. Multi-Timestamp Sampling, Motion Clip & Contact-Sheet Vision QA (`ae_sample_comp`, `ae_capture_clip` + `ae_capture_frame`)
+
+- For fast deterministic numerical verification across multiple timestamps without rendering pixels, call `ae_sample_comp` (read tier) with `times` (up to 30 timestamps), optional `layerIndices`, `propertyPaths`, `preExpression`, and `includeBounds: true` to sample values, active state, and 2D affine `compBounds` in one round-trip.
 
 - Never judge motion from a single static frame. Use `ae_capture_clip` (up to `30s`) to render a real preview MP4 via `aerender` (with automatic GPU OOM software fallback `-mfr OFF`, optional FFmpeg black-frame/loudness QA, and a stitched PNG filmstrip contact sheet).
   - If the `.aep` project has not been saved yet (`projectPath: null`) or `aerender` is unavailable, `ae_capture_clip` degrades cleanly to `mode: "filmstrip_fallback"` (undo-safe stitched PNG contact sheet with explicit `warnings[]`) when `allowFilmstripFallback: true`.

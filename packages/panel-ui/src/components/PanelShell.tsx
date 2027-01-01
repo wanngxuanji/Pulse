@@ -102,6 +102,69 @@ function useActiveCountdownMs(targetTimestamp: number | null | undefined): numbe
   return Math.max(0, targetTimestamp - Date.now());
 }
 
+type ReadinessStatus = "pass" | "warn" | "fail";
+type CopyStatus = "idle" | "copied" | "failed";
+
+/** Builds a secret-free MCP client config JSON snippet for the given Pulse host app. */
+export function buildDefaultMcpConfigSnippet(app: PulseAppId): string {
+  const serverKey = app === "after-effects" ? "pulse-ae" : "pulse-premiere";
+  const serverEntryPath =
+    app === "after-effects"
+      ? "<path-to-pulse>/apps/pulse-ae/mcp-server/dist/cli.js"
+      : "<path-to-pulse>/apps/pulse-premiere/mcp-server/dist/cli.js";
+
+  return JSON.stringify(
+    {
+      mcpServers: {
+        [serverKey]: {
+          command: "node",
+          args: [serverEntryPath],
+          env: {
+            PULSE_CLIENT_ID: "antigravity",
+          },
+        },
+      },
+    },
+    null,
+    2,
+  );
+}
+
+function copyWithExecCommand(text: string): boolean {
+  if (typeof document === "undefined" || typeof document.execCommand !== "function") {
+    return false;
+  }
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.top = "-9999px";
+  textarea.style.left = "-9999px";
+  textarea.style.opacity = "0";
+  document.body.appendChild(textarea);
+  try {
+    textarea.select();
+    textarea.setSelectionRange(0, text.length);
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  } finally {
+    textarea.remove();
+  }
+}
+
+async function copyTextWithFallback(text: string): Promise<boolean> {
+  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to execCommand for CEP file:// webviews.
+    }
+  }
+  return copyWithExecCommand(text);
+}
+
 export function PanelShell({
   app,
   connectionState,
@@ -112,6 +175,9 @@ export function PanelShell({
   pendingApproval,
   approveAllUntil,
   liveContext,
+  hasActiveProject,
+  lockedRefusedCount = 0,
+  mcpConfigJson,
   isRefreshingContext,
   onRefreshContext,
   onQuickAction,
@@ -124,11 +190,86 @@ export function PanelShell({
 }: PanelShellProps) {
   const approvalTitleId = useId();
   const approvalDescId = useId();
+  const mcpModalTitleId = useId();
   const tabRefs = useRef<Partial<Record<PanelTab, HTMLButtonElement | null>>>({});
+  const copyTimerRef = useRef<number | null>(null);
+  const isMountedRef = useRef(true);
+
+  const [showMcpModal, setShowMcpModal] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<CopyStatus>("idle");
 
   const approveAllRemainingMs = useActiveCountdownMs(approveAllUntil);
   const status = CONNECTION_META[connectionState];
   const isLocked = connectionState === "locked";
+  const effectiveMcpConfigJson = mcpConfigJson ?? buildDefaultMcpConfigSnippet(app);
+
+  const bridgeReadiness: ReadinessStatus =
+    connectionState === "connected" || connectionState === "listening"
+      ? "pass"
+      : connectionState === "error"
+        ? "fail"
+        : "warn";
+  const projectReadiness: ReadinessStatus =
+    hasActiveProject === true || liveContext?.hasActiveTarget === true ? "pass" : "warn";
+  const targetReadiness: ReadinessStatus = liveContext?.hasActiveTarget === true ? "pass" : "warn";
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!showMcpModal) {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+      setCopyStatus("idle");
+      return undefined;
+    }
+
+    function handleWindowKeyDown(event: globalThis.KeyboardEvent) {
+      if (event.key === "Escape") {
+        setShowMcpModal(false);
+      }
+    }
+
+    window.addEventListener("keydown", handleWindowKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleWindowKeyDown);
+    };
+  }, [showMcpModal]);
+
+  useEffect(() => {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    setCopyStatus("idle");
+  }, [effectiveMcpConfigJson]);
+
+  async function handleCopyMcpConfig() {
+    const ok = await copyTextWithFallback(effectiveMcpConfigJson);
+    if (!isMountedRef.current) {
+      return;
+    }
+    setCopyStatus(ok ? "copied" : "failed");
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      if (isMountedRef.current) {
+        setCopyStatus("idle");
+      }
+      copyTimerRef.current = null;
+    }, 1500);
+  }
 
   function handleTabKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number) {
     let nextIndex: number | null = null;
@@ -175,6 +316,13 @@ export function PanelShell({
           </div>
 
           <div className="pulse-header-actions">
+            <button
+              type="button"
+              className="pulse-btn pulse-btn--sm pulse-btn--ghost"
+              onClick={() => setShowMcpModal(true)}
+            >
+              MCP Config
+            </button>
             {onToggleLock ? (
               <button
                 type="button"
@@ -190,13 +338,48 @@ export function PanelShell({
         </div>
 
         <div className="pulse-header-meta">
-          <span className={`pulse-status pulse-status--${status.tone}`} role="status">
-            <span className="pulse-status-dot" aria-hidden="true" />
-            <span>{status.label}</span>
-          </span>
+          <div className="pulse-header-status-group">
+            <span className={`pulse-status pulse-status--${status.tone}`} role="status">
+              <span className="pulse-status-dot" aria-hidden="true" />
+              <span>{status.label}</span>
+            </span>
+
+            {isLocked && lockedRefusedCount > 0 ? (
+              <span className="pulse-refused-badge" data-testid="lock-refused-count">
+                {lockedRefusedCount} refused
+              </span>
+            ) : null}
+          </div>
 
           <span className="pulse-endpoint">
             {port != null ? `:${port}` : "local"} · {connectedClients.length} live
+          </span>
+        </div>
+
+        <div className="pulse-readiness" role="group" aria-label="Readiness checks">
+          <span
+            className={`pulse-readiness-pill pulse-readiness-pill--${bridgeReadiness}`}
+            data-readiness-check="bridge"
+            data-status={bridgeReadiness}
+          >
+            <span className="pulse-readiness-dot" aria-hidden="true" />
+            <span>Bridge</span>
+          </span>
+          <span
+            className={`pulse-readiness-pill pulse-readiness-pill--${projectReadiness}`}
+            data-readiness-check="project"
+            data-status={projectReadiness}
+          >
+            <span className="pulse-readiness-dot" aria-hidden="true" />
+            <span>Project</span>
+          </span>
+          <span
+            className={`pulse-readiness-pill pulse-readiness-pill--${targetReadiness}`}
+            data-readiness-check="target"
+            data-status={targetReadiness}
+          >
+            <span className="pulse-readiness-dot" aria-hidden="true" />
+            <span>Active Target</span>
           </span>
         </div>
 
@@ -324,6 +507,55 @@ export function PanelShell({
       >
         {children}
       </main>
+
+      {showMcpModal ? (
+        <div
+          className="pulse-modal-backdrop"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) {
+              setShowMcpModal(false);
+            }
+          }}
+        >
+          <div
+            className="pulse-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={mcpModalTitleId}
+          >
+            <div className="pulse-modal-header">
+              <h2 id={mcpModalTitleId} className="pulse-modal-title">
+                MCP Client Config
+              </h2>
+            </div>
+
+            <pre className="pulse-modal-code">{effectiveMcpConfigJson}</pre>
+
+            <div className="pulse-modal-actions">
+              <button
+                type="button"
+                className="pulse-btn pulse-btn--sm pulse-btn--primary"
+                onClick={() => {
+                  void handleCopyMcpConfig();
+                }}
+              >
+                {copyStatus === "copied"
+                  ? "Copied"
+                  : copyStatus === "failed"
+                    ? "Copy failed"
+                    : "Copy JSON"}
+              </button>
+              <button
+                type="button"
+                className="pulse-btn pulse-btn--sm pulse-btn--ghost"
+                onClick={() => setShowMcpModal(false)}
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

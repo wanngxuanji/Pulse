@@ -1130,3 +1130,105 @@ export const PremiereGetEditContextResultSchema = z
   })
   .strict();
 export type PremiereGetEditContextResult = z.infer<typeof PremiereGetEditContextResultSchema>;
+
+export const PremiereDuckSpeechRegionSchema = z
+  .object({
+    startSec: z.number().finite().nonnegative(),
+    endSec: z.number().finite().positive(),
+  })
+  .strict()
+  .refine((val) => val.endSec > val.startSec, {
+    message: "endSec must be greater than startSec",
+    path: ["endSec"],
+  });
+export type PremiereDuckSpeechRegion = z.infer<typeof PremiereDuckSpeechRegionSchema>;
+
+export const PremiereDuckKeyframeSchema = z
+  .object({
+    sequenceSec: z.number().finite().nonnegative(),
+    sequenceTicks: z.string().regex(TICKS_RE),
+    sourceSec: z.number().finite().nonnegative(),
+    sourceTicks: z.string().regex(TICKS_RE),
+    timeOffsetSec: z.number().finite().nonnegative(),
+    volumeDb: z.number().finite(),
+    linearLevel: z.number().finite().min(0).max(1),
+    interpolation: z.enum(["linear", "bezier", "hold"]),
+  })
+  .strict();
+export type PremiereDuckKeyframe = z.infer<typeof PremiereDuckKeyframeSchema>;
+
+export const PremiereDuckMusicParamsSchema = z
+  .object({
+    sequenceId: z.string().min(1).optional(),
+    musicTarget: PremiereClipTargetSchema,
+    dialogueMediaPath: z.string().trim().min(1).optional(),
+    speechRegions: z.array(PremiereDuckSpeechRegionSchema).optional(),
+    silenceThresholdDb: z.number().finite().default(-32),
+    silenceMinDurationSec: z.number().finite().positive().default(0.35),
+    speechOffsetSec: z.number().finite().default(0),
+    normalDb: z.number().finite().min(-96).max(15).default(0),
+    duckDb: z.number().finite().min(-96).max(15).default(-14),
+    attackSec: z.number().finite().nonnegative().default(0.25),
+    holdBeforeSec: z.number().finite().nonnegative().default(0.1),
+    holdAfterSec: z.number().finite().nonnegative().default(0.25),
+    releaseSec: z.number().finite().nonnegative().default(0.4),
+    mergeGapSec: z.number().finite().nonnegative().default(0.5),
+    minSpeechDurationSec: z.number().finite().nonnegative().default(0.15),
+    interpolation: z.enum(["linear", "bezier", "hold"]).default("bezier"),
+    dryRun: z.boolean().default(false),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    if (val.musicTarget.mediaType !== "audio") {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["musicTarget", "mediaType"],
+        message: "musicTarget.mediaType must be 'audio'",
+      });
+    }
+    if (val.duckDb > val.normalDb) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["duckDb"],
+        message: "duckDb must be less than or equal to normalDb",
+      });
+    }
+    if (val.dialogueMediaPath === undefined && val.speechRegions === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["dialogueMediaPath"],
+        message: "Either dialogueMediaPath or speechRegions must be provided",
+      });
+    }
+    if (val.dialogueMediaPath !== undefined && val.dialogueMediaPath.includes("\u0000")) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["dialogueMediaPath"],
+        message: "dialogueMediaPath must not contain NUL bytes",
+      });
+    }
+    if (val.sequenceId !== undefined && val.sequenceId.includes("\u0000")) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["sequenceId"],
+        message: "sequenceId must not contain NUL bytes",
+      });
+    }
+  });
+export type PremiereDuckMusicParams = z.infer<typeof PremiereDuckMusicParamsSchema>;
+
+export const PremiereDuckMusicResultSchema = z
+  .object({
+    dryRun: z.boolean(),
+    sequenceId: z.string().min(1),
+    clipName: z.string(),
+    trackIndex: z.number().int().nonnegative(),
+    clipIndex: z.number().int().nonnegative(),
+    mergedSpeechRegionCount: z.number().int().nonnegative(),
+    keyframeCount: z.number().int().nonnegative(),
+    keyframes: z.array(PremiereDuckKeyframeSchema),
+    applied: z.boolean(),
+    warnings: z.array(z.string()).default([]),
+  })
+  .strict();
+export type PremiereDuckMusicResult = z.infer<typeof PremiereDuckMusicResultSchema>;

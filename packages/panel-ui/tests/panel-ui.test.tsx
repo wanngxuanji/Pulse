@@ -16,6 +16,7 @@ import {
   PluginCatalogView,
   PulsePanelApp,
   SecuritySettingsView,
+  buildDefaultMcpConfigSnippet,
   type ActivePairingDisplay,
   type PulsePanelProps,
 } from "../src/index.js";
@@ -910,5 +911,285 @@ describe("LiveContextBar", () => {
     await user.click(within(region).getByRole("button", { name: /^snapshot$/i }));
     expect(onRefreshContext).toHaveBeenCalledTimes(1);
     expect(onQuickAction).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("PanelShell UX polish (Review Focus #4)", () => {
+  const activeContext: LiveContextSummary = {
+    app: "after-effects",
+    hasActiveTarget: true,
+    targetName: "Hero_Intro_1080p",
+    timecode: "00:00:04:12",
+    playheadSec: 4.4,
+    selectionCount: 1,
+    selectionLabels: ["Title Text"],
+    updatedAt: 1_735_300_060_000,
+  };
+
+  it("renders 3-check readiness strip (Bridge, Project, Active Target) with pass/warn/fail tones", () => {
+    const { rerender } = render(
+      <PanelShell
+        app="after-effects"
+        connectionState="connected"
+        connectedClients={["claude-code"]}
+        activeTab="activity"
+        onTabChange={vi.fn()}
+        pendingApproval={null}
+        onResolveApproval={vi.fn()}
+        hasActiveProject={true}
+        liveContext={activeContext}
+      >
+        <div>Body</div>
+      </PanelShell>,
+    );
+
+    const group = screen.getByRole("group", { name: "Readiness checks" });
+    const bridgePill = group.querySelector('[data-readiness-check="bridge"]');
+    const projectPill = group.querySelector('[data-readiness-check="project"]');
+    const targetPill = group.querySelector('[data-readiness-check="target"]');
+
+    expect(bridgePill).toHaveTextContent("Bridge");
+    expect(bridgePill).toHaveAttribute("data-status", "pass");
+    expect(projectPill).toHaveTextContent("Project");
+    expect(projectPill).toHaveAttribute("data-status", "pass");
+    expect(targetPill).toHaveTextContent("Active Target");
+    expect(targetPill).toHaveAttribute("data-status", "pass");
+
+    // Listening without active project or target -> bridge pass, project warn, target warn
+    rerender(
+      <PanelShell
+        app="after-effects"
+        connectionState="listening"
+        connectedClients={[]}
+        activeTab="activity"
+        onTabChange={vi.fn()}
+        pendingApproval={null}
+        onResolveApproval={vi.fn()}
+        hasActiveProject={false}
+        liveContext={null}
+      >
+        <div>Body</div>
+      </PanelShell>,
+    );
+    expect(group.querySelector('[data-readiness-check="bridge"]')).toHaveAttribute(
+      "data-status",
+      "pass",
+    );
+    expect(group.querySelector('[data-readiness-check="project"]')).toHaveAttribute(
+      "data-status",
+      "warn",
+    );
+    expect(group.querySelector('[data-readiness-check="target"]')).toHaveAttribute(
+      "data-status",
+      "warn",
+    );
+
+    // Locked with active target infers Project pass even when hasActiveProject is omitted
+    rerender(
+      <PanelShell
+        app="after-effects"
+        connectionState="locked"
+        connectedClients={[]}
+        activeTab="activity"
+        onTabChange={vi.fn()}
+        pendingApproval={null}
+        onResolveApproval={vi.fn()}
+        liveContext={activeContext}
+      >
+        <div>Body</div>
+      </PanelShell>,
+    );
+    expect(group.querySelector('[data-readiness-check="bridge"]')).toHaveAttribute(
+      "data-status",
+      "warn",
+    );
+    expect(group.querySelector('[data-readiness-check="project"]')).toHaveAttribute(
+      "data-status",
+      "pass",
+    );
+    expect(group.querySelector('[data-readiness-check="target"]')).toHaveAttribute(
+      "data-status",
+      "pass",
+    );
+
+    // Pairing required -> bridge warn; Error -> bridge fail
+    rerender(
+      <PanelShell
+        app="after-effects"
+        connectionState="pairing_required"
+        connectedClients={[]}
+        activeTab="activity"
+        onTabChange={vi.fn()}
+        pendingApproval={null}
+        onResolveApproval={vi.fn()}
+      >
+        <div>Body</div>
+      </PanelShell>,
+    );
+    expect(group.querySelector('[data-readiness-check="bridge"]')).toHaveAttribute(
+      "data-status",
+      "warn",
+    );
+
+    rerender(
+      <PanelShell
+        app="after-effects"
+        connectionState="error"
+        connectedClients={[]}
+        activeTab="activity"
+        onTabChange={vi.fn()}
+        pendingApproval={null}
+        onResolveApproval={vi.fn()}
+      >
+        <div>Body</div>
+      </PanelShell>,
+    );
+    expect(group.querySelector('[data-readiness-check="bridge"]')).toHaveAttribute(
+      "data-status",
+      "fail",
+    );
+  });
+
+  it("displays lock-mode 'N refused' badge only when locked with count > 0 and derives count in PulsePanelApp", () => {
+    const lockLogs: ActionLogEntry[] = [
+      ...sampleLogs,
+      {
+        id: "log-lock-1",
+        app: "after-effects",
+        clientId: "codex",
+        method: "ae.add_layer",
+        tier: "mutate",
+        summary: "Refused while locked",
+        status: "blocked",
+        startedAt: 1_735_300_020_000,
+        errorCode: "ERR_PERMISSION_DENIED",
+        errorMessage: "Bridge is locked by user",
+      },
+      {
+        id: "log-lock-2",
+        app: "after-effects",
+        clientId: "claude-code",
+        method: "ae.set_property",
+        tier: "mutate",
+        summary: "Request refused: bridge lock active",
+        status: "blocked",
+        startedAt: 1_735_300_025_000,
+      },
+    ];
+
+    // Unlocked: hidden even with lock-blocked logs and explicit lockedRefusedCount
+    const { rerender } = render(
+      <PulsePanelApp
+        {...createBaseProps({
+          connectionState: "connected",
+          actionLogs: lockLogs,
+          lockedRefusedCount: 5,
+        })}
+      />,
+    );
+    expect(screen.queryByTestId("lock-refused-count")).not.toBeInTheDocument();
+
+    // Locked with count 0: hidden
+    rerender(
+      <PulsePanelApp
+        {...createBaseProps({
+          connectionState: "locked",
+          actionLogs: sampleLogs,
+        })}
+      />,
+    );
+    expect(screen.queryByTestId("lock-refused-count")).not.toBeInTheDocument();
+
+    // Locked with 2 lock-blocked entries (ignoring non-lock destructive block): shows "2 refused"
+    rerender(
+      <PulsePanelApp
+        {...createBaseProps({
+          connectionState: "locked",
+          actionLogs: lockLogs,
+        })}
+      />,
+    );
+    expect(screen.getByTestId("lock-refused-count")).toHaveTextContent("2 refused");
+
+    // Explicit lockedRefusedCount overrides derived count
+    rerender(
+      <PulsePanelApp
+        {...createBaseProps({
+          connectionState: "locked",
+          actionLogs: lockLogs,
+          lockedRefusedCount: 3,
+        })}
+      />,
+    );
+    expect(screen.getByTestId("lock-refused-count")).toHaveTextContent("3 refused");
+  });
+
+  it("opens accessible MCP Config modal with secret-free JSON, copies with clipboard/fallback, and dismisses via Close and Escape", async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    // Verify default snippets for both apps contain valid JSON and ZERO secrets
+    const aeSnippet = buildDefaultMcpConfigSnippet("after-effects");
+    const prSnippet = buildDefaultMcpConfigSnippet("premiere");
+    const aeParsed = JSON.parse(aeSnippet) as {
+      mcpServers: Record<string, { command: string; args: string[]; env: Record<string, string> }>;
+    };
+    const prParsed = JSON.parse(prSnippet) as {
+      mcpServers: Record<string, { command: string; args: string[]; env: Record<string, string> }>;
+    };
+    expect(aeParsed.mcpServers["pulse-ae"]).toEqual({
+      command: "node",
+      args: ["<path-to-pulse>/apps/pulse-ae/mcp-server/dist/cli.js"],
+      env: { PULSE_CLIENT_ID: "antigravity" },
+    });
+    expect(prParsed.mcpServers["pulse-premiere"]).toEqual({
+      command: "node",
+      args: ["<path-to-pulse>/apps/pulse-premiere/mcp-server/dist/cli.js"],
+      env: { PULSE_CLIENT_ID: "antigravity" },
+    });
+    for (const snippet of [aeSnippet, prSnippet]) {
+      expect(snippet).not.toMatch(/secret|token|pin|pairingKey|password|bearer/i);
+    }
+
+    const { rerender } = render(<PulsePanelApp {...createBaseProps({ app: "after-effects" })} />);
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "MCP Config" }));
+    const dialog = screen.getByRole("dialog", { name: "MCP Client Config" });
+    expect(dialog).toHaveAttribute("aria-modal", "true");
+    expect(dialog).toHaveTextContent("pulse-ae");
+    expect(dialog).toHaveTextContent("<path-to-pulse>/apps/pulse-ae/mcp-server/dist/cli.js");
+
+    // Copy JSON via navigator.clipboard.writeText
+    await user.click(within(dialog).getByRole("button", { name: "Copy JSON" }));
+    expect(writeText).toHaveBeenCalledWith(aeSnippet);
+    expect(within(dialog).getByRole("button", { name: "Copied" })).toBeInTheDocument();
+
+    // Dismiss via Close button
+    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    // Reopen for Premiere with execCommand fallback and dismiss via Escape
+    const execCommand = vi.fn().mockReturnValue(true);
+    Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+    Object.defineProperty(document, "execCommand", { value: execCommand, configurable: true });
+
+    rerender(<PulsePanelApp {...createBaseProps({ app: "premiere" })} />);
+    await user.click(screen.getByRole("button", { name: "MCP Config" }));
+    const prDialog = screen.getByRole("dialog", { name: "MCP Client Config" });
+    expect(prDialog).toHaveTextContent("pulse-premiere");
+
+    await user.click(within(prDialog).getByRole("button", { name: "Copy JSON" }));
+    expect(execCommand).toHaveBeenCalledWith("copy");
+    expect(within(prDialog).getByRole("button", { name: "Copied" })).toBeInTheDocument();
+    expect(document.querySelectorAll("textarea")).toHaveLength(0);
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 });

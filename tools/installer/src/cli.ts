@@ -16,6 +16,7 @@ import {
 } from "@pulse/protocol";
 import type { SecretStore } from "@pulse/security";
 import type { ExecFileFn } from "./cep-deploy.js";
+import { formatDiagnosticsReport, runDiagnostics } from "./commands/diagnostics.js";
 import { formatDoctorReport, runDoctor } from "./commands/doctor.js";
 import {
   formatPairResult,
@@ -36,8 +37,9 @@ import {
   type RunUxpBridgeOptions,
 } from "./commands/uxp-bridge.js";
 import { resolvePulsePaths } from "./paths.js";
+import { PULSE_CLI_VERSION } from "./version.js";
 
-export const PULSE_CLI_VERSION = "1.3.0";
+export { PULSE_CLI_VERSION };
 
 export type ParsedCliCommand =
   | { kind: "help" }
@@ -89,6 +91,14 @@ export type ParsedCliCommand =
       json: boolean;
     }
   | {
+      kind: "diagnostics";
+      scope: SkillInstallScope;
+      clients?: SkillTargetAgent[];
+      projectDir?: string;
+      repoRoot?: string;
+      json: boolean;
+    }
+  | {
       kind: "skills-list";
       skillsRoot?: string;
       repoRoot?: string;
@@ -126,6 +136,7 @@ export interface CliRuntimeDeps {
   nodeVersion?: string;
   nodeExecPath?: string;
   adobeSearchDirs?: { premiere?: string[]; afterEffects?: string[] };
+  cepLogDirs?: string[];
   execFileImpl?: ExecFileFn;
   verifyClientFactory?: (opts: PairVerificationClientOptions) => PairVerificationClient;
   uxpBridgeFactory?: RunUxpBridgeOptions["bridgeFactory"];
@@ -141,6 +152,7 @@ export function getCliHelpText(): string {
     "  pulse uxp-bridge [options]      Run the local Premiere Pro 25.6+ UXP sidecar bridge",
     "  pulse pair --key <k> --pin <p>  Pair an agent client using a Pulse panel pairing bundle",
     "  pulse doctor [--json]           Run read-only environment and integration diagnostics",
+    "  pulse diagnostics [--json]      Generate a strictly redacted support diagnostics report",
     "  pulse skills list [--json]      List available local Pulse skills",
     "  pulse skills install [options]  Install skills into project (default) or user scope",
     "",
@@ -468,7 +480,7 @@ export function parseCliCommand(argv: string[]): ParsedCliCommand {
     };
   }
 
-  if (first === "doctor") {
+  if (first === "doctor" || first === "diagnostics") {
     let scope: SkillInstallScope = "project";
     let clients: SkillTargetAgent[] | undefined;
     let projectDir: string | undefined;
@@ -496,12 +508,12 @@ export function parseCliCommand(argv: string[]): ParsedCliCommand {
       } else if (arg === "--json") {
         json = true;
       } else {
-        throw new PulseError("ERR_INVALID_PARAMS", `Unknown option for 'doctor': ${arg}`);
+        throw new PulseError("ERR_INVALID_PARAMS", `Unknown option for '${first}': ${arg}`);
       }
     }
 
     return {
-      kind: "doctor",
+      kind: first,
       scope,
       ...(clients !== undefined ? { clients } : {}),
       ...(projectDir !== undefined ? { projectDir } : {}),
@@ -756,9 +768,38 @@ export async function runCli(argv: string[], deps: CliRuntimeDeps = {}): Promise
           env: deps.env,
           nodeVersion: deps.nodeVersion,
           adobeSearchDirs: deps.adobeSearchDirs,
+          cepLogDirs: deps.cepLogDirs,
           execFileImpl: deps.execFileImpl,
         });
         stdout(command.json ? `${JSON.stringify(report, null, 2)}\n` : formatDoctorReport(report));
+        return report.ok ? 0 : 1;
+      }
+
+      case "diagnostics": {
+        const report = await runDiagnostics({
+          cliVersion: PULSE_CLI_VERSION,
+          scope: command.scope,
+          clients: command.clients,
+          projectDir: command.projectDir ?? deps.cwd,
+          repoRoot: command.repoRoot,
+          homeDir: deps.homeDir,
+          extensionsDir: deps.extensionsDir,
+          endpointsFile: deps.endpointsFile,
+          uxpStagingDir: deps.uxpStagingDir,
+          uxpSessionFile: deps.uxpSessionFile,
+          udtSearchPaths: deps.udtSearchPaths,
+          premiereVersionOverride: deps.premiereVersionOverride,
+          secretStore: deps.secretStore,
+          platform: deps.platform,
+          env: deps.env,
+          nodeVersion: deps.nodeVersion,
+          adobeSearchDirs: deps.adobeSearchDirs,
+          cepLogDirs: deps.cepLogDirs,
+          execFileImpl: deps.execFileImpl,
+        });
+        stdout(
+          command.json ? `${JSON.stringify(report, null, 2)}\n` : formatDiagnosticsReport(report),
+        );
         return report.ok ? 0 : 1;
       }
 

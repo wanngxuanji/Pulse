@@ -1157,6 +1157,150 @@
   }
 }
 
+/* Header status group, lock refusal badge & 3-check readiness strip */
+.pulse-header-status-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.pulse-refused-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-family: var(--pulse-font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--pulse-warning);
+  background-color: var(--pulse-warning-bg);
+  border: 1px solid rgba(229, 169, 60, 0.32);
+  white-space: nowrap;
+}
+
+.pulse-readiness {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pulse-readiness-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: var(--pulse-radius-sm);
+  font-size: 11px;
+  font-weight: 500;
+  background-color: var(--pulse-surface);
+  border: 1px solid var(--pulse-border);
+  color: var(--pulse-text-secondary);
+  white-space: nowrap;
+}
+
+.pulse-readiness-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.pulse-readiness-pill--pass {
+  border-color: rgba(76, 195, 138, 0.28);
+  background-color: var(--pulse-success-bg);
+  color: var(--pulse-success);
+}
+
+.pulse-readiness-pill--pass .pulse-readiness-dot {
+  background-color: var(--pulse-success);
+}
+
+.pulse-readiness-pill--warn {
+  border-color: rgba(229, 169, 60, 0.28);
+  background-color: var(--pulse-warning-bg);
+  color: var(--pulse-warning);
+}
+
+.pulse-readiness-pill--warn .pulse-readiness-dot {
+  background-color: var(--pulse-warning);
+}
+
+.pulse-readiness-pill--fail {
+  border-color: rgba(229, 72, 77, 0.32);
+  background-color: var(--pulse-danger-bg);
+  color: var(--pulse-danger-soft);
+}
+
+.pulse-readiness-pill--fail .pulse-readiness-dot {
+  background-color: var(--pulse-danger);
+}
+
+/* MCP Config Modal */
+.pulse-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background-color: rgba(0, 0, 0, 0.68);
+}
+
+.pulse-modal {
+  width: 100%;
+  max-width: 440px;
+  max-height: calc(100vh - 32px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  background-color: var(--pulse-surface-elevated);
+  border: 1px solid var(--pulse-border-strong);
+  border-radius: var(--pulse-radius-lg);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+}
+
+.pulse-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pulse-modal-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--pulse-text);
+}
+
+.pulse-modal-code {
+  margin: 0;
+  padding: 10px;
+  max-height: 240px;
+  overflow: auto;
+  background-color: var(--pulse-surface-input);
+  border: 1px solid var(--pulse-border);
+  border-radius: var(--pulse-radius-md);
+  font-family: var(--pulse-font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--pulse-text-secondary);
+  white-space: pre;
+}
+
+.pulse-modal-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .pulse-tab,
   .pulse-input,
