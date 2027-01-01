@@ -2657,8 +2657,10 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     const env = createMockPremiereVm(bundle);
 
     const cases = [
-      { db: 0, expected: 0.17782794 },
-      { db: -6, expected: 0.17782794 * Math.pow(10, -6 / 20) },
+      { db: 0, expected: Math.pow(10, -15 / 20) },
+      { db: -6, expected: Math.pow(10, -21 / 20) },
+      { db: -14, expected: Math.pow(10, -29 / 20) },
+      { db: 15, expected: 1 },
       { db: -96, expected: 0 },
       { db: 20, expected: 1 },
     ];
@@ -2685,7 +2687,7 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
       PremiereSetClipMotionResultSchema.parse(raw.data);
       const write = env.motionWrites.find((w) => w.prop === "Level");
       expect(write).toBeDefined();
-      expect(Number(write!.value)).toBeCloseTo(c.expected, 4);
+      expect(Math.abs(Number(write!.value) - c.expected)).toBeLessThan(1e-9);
     }
 
     // Also verify volumeDb keyframes use normalized linear gain

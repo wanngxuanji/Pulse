@@ -802,7 +802,7 @@ export function dbToPremiereLinearVolume(db: number): number {
   if (!isFinite(db) || db <= -96) {
     return 0;
   }
-  return Math.max(0, Math.min(1, 0.17782794 * Math.pow(10, db / 20)));
+  return Math.max(0, Math.min(1, Math.pow(10, (db - 15) / 20)));
 }
 
 function normalizeMotionValue(

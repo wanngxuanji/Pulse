@@ -63,6 +63,7 @@ const EXPECTED_TOOL_NAMES = [
   "premiere_place_mogrt",
   "premiere_batch_execute",
   "premiere_extract_project_style",
+  "premiere_duck_music",
   "media_probe",
   "media_detect_silences",
   "media_detect_beats",
@@ -294,13 +295,13 @@ function getTextBlock(content: ToolResultContent): string {
 }
 
 describe("@pulse/premiere-mcp tools", () => {
-  it("registers all 32 exact tools with schemas and accurate MCP annotations", async () => {
+  it("registers all 33 exact tools with schemas and accurate MCP annotations", async () => {
     const { client } = await createHarness();
     const { tools } = await client.listTools();
 
     const names = tools.map((t) => t.name).sort();
     expect(names).toEqual([...EXPECTED_TOOL_NAMES].sort());
-    expect(tools).toHaveLength(32);
+    expect(tools).toHaveLength(33);
 
     const byName = new Map(tools.map((t) => [t.name, t]));
 
@@ -384,6 +385,7 @@ describe("@pulse/premiere-mcp tools", () => {
       "premiere_create_caption_track",
       "premiere_export_sequence",
       "premiere_place_mogrt",
+      "premiere_duck_music",
       "media_search_sfx",
     ]) {
       expect(byName.get(name)?.annotations?.readOnlyHint, `${name} readOnlyHint`).toBe(false);
@@ -1685,7 +1687,7 @@ describe("@pulse/premiere-mcp tools", () => {
   it("emits tuple-free JSON Schemas (no prefixItems or array-typed items) for full Gemini/Antigravity MCP compatibility", async () => {
     const { client } = await createHarness();
     const { tools } = await client.listTools();
-    expect(tools).toHaveLength(32);
+    expect(tools).toHaveLength(33);
 
     const editCtxTool = tools.find((t) => t.name === "premiere_get_edit_context");
     expect(Object.keys(editCtxTool?.inputSchema.properties ?? {}).sort()).toEqual([
@@ -1925,5 +1927,259 @@ describe("@pulse/premiere-mcp tools", () => {
     expect(batchProgress).toHaveLength(2);
     expect(batchProgress[0]).toMatchObject({ progress: 0, total: 100 });
     expect(batchProgress[1]).toMatchObject({ progress: 100, total: 100 });
+  });
+
+  describe("premiere_duck_music (Review Focus #3)", () => {
+    const makeTimelineState = (
+      clipStartSec = 0,
+      clipEndSec = 15,
+      inPointSec = 2,
+      outPointSec = 17,
+    ) => ({
+      sequence: {
+        sequenceId: "seq-1",
+        name: "Main Edit",
+        width: 1920,
+        height: 1080,
+        frameRate: 30,
+        timebaseTicks: "8467200000",
+        durationSec: 20,
+        videoTrackCount: 1,
+        audioTrackCount: 2,
+      },
+      playheadSec: 0,
+      playheadTicks: "0",
+      videoTracks: [],
+      audioTracks: [
+        {
+          index: 0,
+          mediaType: "audio",
+          name: "A1 Dialogue",
+          muted: false,
+          locked: false,
+          clips: [],
+        },
+        {
+          index: 1,
+          mediaType: "audio",
+          name: "A2 Music",
+          muted: false,
+          locked: false,
+          clips: [
+            {
+              clipIndex: 0,
+              name: "BackgroundMusic.wav",
+              nodeId: "node-bgm-1",
+              mediaPath: "C:\\Media\\BackgroundMusic.wav",
+              startSec: clipStartSec,
+              endSec: clipEndSec,
+              startTicks: String(BigInt(Math.round(clipStartSec * 1000)) * 254_016_000n),
+              endTicks: String(BigInt(Math.round(clipEndSec * 1000)) * 254_016_000n),
+              inPointSec,
+              outPointSec,
+              disabled: false,
+              effects: ["Volume"],
+            },
+          ],
+        },
+      ],
+      markers: [],
+      undoStackIndex: 2,
+    });
+
+    it("supports dryRun: true without calling SET_CLIP_MOTION", async () => {
+      const { client, invokeMock } = await createHarness(async (method) => {
+        if (method === PREMIERE_METHODS.GET_TIMELINE_STATE) {
+          return makeTimelineState(0, 15, 2, 17);
+        }
+        throw new Error(`Unexpected RPC call: ${method}`);
+      });
+
+      const res = await client.callTool({
+        name: "premiere_duck_music",
+        arguments: {
+          musicTarget: { mediaType: "audio", trackIndex: 1, clipIndex: 0 },
+          speechRegions: [{ startSec: 3.0, endSec: 6.0 }],
+          dryRun: true,
+        },
+      });
+
+      expect(res.isError).toBeFalsy();
+      const body = JSON.parse(getTextBlock(res.content as ToolResultContent));
+      expect(body).toMatchObject({
+        dryRun: true,
+        sequenceId: "seq-1",
+        clipName: "BackgroundMusic.wav",
+        trackIndex: 1,
+        clipIndex: 0,
+        mergedSpeechRegionCount: 1,
+        keyframeCount: 4,
+        applied: false,
+      });
+      expect(body.keyframes).toHaveLength(4);
+      expect(invokeMock).toHaveBeenCalledTimes(1);
+      expect(invokeMock).toHaveBeenCalledWith(
+        PREMIERE_METHODS.GET_TIMELINE_STATE,
+        expect.objectContaining({ includeMarkers: false, includeEffects: false }),
+        { tier: "read", timeoutMs: 30_000 },
+      );
+    });
+
+    it("applies volumeDb keyframes via SET_CLIP_MOTION when dryRun: false", async () => {
+      const { client, invokeMock } = await createHarness(async (method) => {
+        if (method === PREMIERE_METHODS.GET_TIMELINE_STATE) {
+          return makeTimelineState(0, 15, 2, 17);
+        }
+        if (method === PREMIERE_METHODS.SET_CLIP_MOTION) {
+          return {
+            sequenceId: "seq-1",
+            updated: [
+              {
+                index: 0,
+                mediaType: "audio",
+                trackIndex: 1,
+                updatedProperties: ["volumeDb"],
+                keyframesSet: 4,
+              },
+            ],
+            warnings: [],
+          };
+        }
+        return {};
+      });
+
+      const res = await client.callTool({
+        name: "premiere_duck_music",
+        arguments: {
+          musicTarget: { mediaType: "audio", trackIndex: 1, clipIndex: 0 },
+          speechRegions: [{ startSec: 3.0, endSec: 6.0 }],
+          normalDb: 0,
+          duckDb: -16,
+          interpolation: "linear",
+          dryRun: false,
+        },
+      });
+
+      expect(res.isError).toBeFalsy();
+      const body = JSON.parse(getTextBlock(res.content as ToolResultContent));
+      expect(body).toMatchObject({
+        dryRun: false,
+        applied: true,
+        keyframeCount: 4,
+        mergedSpeechRegionCount: 1,
+      });
+      expect(invokeMock).toHaveBeenCalledWith(
+        PREMIERE_METHODS.SET_CLIP_MOTION,
+        {
+          sequenceId: "seq-1",
+          items: [
+            {
+              target: { mediaType: "audio", trackIndex: 1, clipIndex: 0 },
+              keyframes: [
+                { property: "volumeDb", timeOffsetSec: 2.65, value: 0, interpolation: "linear" },
+                { property: "volumeDb", timeOffsetSec: 2.9, value: -16, interpolation: "linear" },
+                { property: "volumeDb", timeOffsetSec: 6.25, value: -16, interpolation: "linear" },
+                { property: "volumeDb", timeOffsetSec: 6.65, value: 0, interpolation: "linear" },
+              ],
+            },
+          ],
+        },
+        { tier: "mutate", timeoutMs: 75_000 },
+      );
+    });
+
+    it("auto-runs detectSilences when dialogueMediaPath is provided", async () => {
+      const { client, invokeMock, mediaServices } = await createHarness(async (method) => {
+        if (method === PREMIERE_METHODS.GET_TIMELINE_STATE) {
+          return makeTimelineState(0, 15, 0, 15);
+        }
+        if (method === PREMIERE_METHODS.SET_CLIP_MOTION) {
+          return {
+            sequenceId: "seq-1",
+            updated: [
+              {
+                index: 0,
+                mediaType: "audio",
+                trackIndex: 1,
+                updatedProperties: ["volumeDb"],
+                keyframesSet: 6,
+              },
+            ],
+            warnings: [],
+          };
+        }
+        return {};
+      });
+
+      const res = await client.callTool({
+        name: "premiere_duck_music",
+        arguments: {
+          musicTarget: { mediaType: "audio", trackIndex: 1, clipIndex: 0 },
+          dialogueMediaPath: "C:\\Media\\interview.mp4",
+          silenceThresholdDb: -30,
+          silenceMinDurationSec: 0.4,
+        },
+      });
+
+      expect(res.isError).toBeFalsy();
+      expect(mediaServices.detectSilences).toHaveBeenCalledWith("C:\\Media\\interview.mp4", {
+        thresholdDb: -30,
+        minDurationSec: 0.4,
+      });
+      const body = JSON.parse(getTextBlock(res.content as ToolResultContent));
+      expect(body.applied).toBe(true);
+      expect(body.keyframeCount).toBeGreaterThan(0);
+      expect(invokeMock).toHaveBeenCalledWith(PREMIERE_METHODS.SET_CLIP_MOTION, expect.anything(), {
+        tier: "mutate",
+        timeoutMs: 75_000,
+      });
+    });
+
+    it("skips SET_CLIP_MOTION and returns applied: false with warning when 0 speech regions overlap the music clip", async () => {
+      const { client, invokeMock } = await createHarness(async (method) => {
+        if (method === PREMIERE_METHODS.GET_TIMELINE_STATE) {
+          return makeTimelineState(10, 20, 0, 10);
+        }
+        throw new Error(`Unexpected RPC call: ${method}`);
+      });
+
+      const res = await client.callTool({
+        name: "premiere_duck_music",
+        arguments: {
+          musicTarget: { mediaType: "audio", trackIndex: 1, clipIndex: 0 },
+          speechRegions: [{ startSec: 1.0, endSec: 3.0 }],
+          dryRun: false,
+        },
+      });
+
+      expect(res.isError).toBeFalsy();
+      const body = JSON.parse(getTextBlock(res.content as ToolResultContent));
+      expect(body).toMatchObject({
+        dryRun: false,
+        applied: false,
+        keyframeCount: 0,
+        keyframes: [],
+      });
+      expect(body.warnings.length).toBeGreaterThan(0);
+      expect(invokeMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("rejects video mediaType target cleanly with ERR_INVALID_PARAMS without calling host", async () => {
+      const { client, invokeMock } = await createHarness();
+
+      const res = await client.callTool({
+        name: "premiere_duck_music",
+        arguments: {
+          musicTarget: { mediaType: "video", trackIndex: 0, clipIndex: 0 },
+          speechRegions: [{ startSec: 1.0, endSec: 3.0 }],
+        },
+      });
+
+      expect(res.isError).toBe(true);
+      const text = getTextBlock(res.content as ToolResultContent);
+      expect(text).toContain("ERR_INVALID_PARAMS");
+      expect(text).toContain("musicTarget.mediaType must be 'audio'");
+      expect(invokeMock).not.toHaveBeenCalled();
+    });
   });
 });

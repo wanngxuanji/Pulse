@@ -13,6 +13,10 @@ import {
   PremiereCreateCaptionTrackResultSchema,
   PremiereCreateSequenceParamsSchema,
   PremiereCreateSequenceResultSchema,
+  PremiereDuckKeyframeSchema,
+  PremiereDuckMusicParamsSchema,
+  PremiereDuckMusicResultSchema,
+  PremiereDuckSpeechRegionSchema,
   PremiereEditClipsParamsSchema,
   PremiereEditClipsResultSchema,
   PremiereExportSequenceParamsSchema,
@@ -871,6 +875,134 @@ describe("@pulse/protocol Premiere Pro domain schemas", () => {
           commitState: "pending",
         }),
       ).toThrow();
+    });
+  });
+
+  describe("v1.4 speech-aware music ducking schemas", () => {
+    it("validates PremiereDuckSpeechRegionSchema and PremiereDuckKeyframeSchema", () => {
+      expect(PremiereDuckSpeechRegionSchema.parse({ startSec: 1.5, endSec: 4.0 })).toEqual({
+        startSec: 1.5,
+        endSec: 4.0,
+      });
+      expect(() => PremiereDuckSpeechRegionSchema.parse({ startSec: 4.0, endSec: 4.0 })).toThrow();
+      expect(() => PremiereDuckSpeechRegionSchema.parse({ startSec: -1, endSec: 2.0 })).toThrow();
+
+      const kf = PremiereDuckKeyframeSchema.parse({
+        sequenceSec: 5.65,
+        sequenceTicks: "1435190400000",
+        sourceSec: 5.65,
+        sourceTicks: "1435190400000",
+        timeOffsetSec: 5.65,
+        volumeDb: -14,
+        linearLevel: Math.pow(10, -29 / 20),
+        interpolation: "bezier",
+      });
+      expect(kf.volumeDb).toBe(-14);
+      expect(() =>
+        PremiereDuckKeyframeSchema.parse({
+          sequenceSec: 1,
+          sequenceTicks: "not-ticks",
+          sourceSec: 1,
+          sourceTicks: "254016000000",
+          timeOffsetSec: 1,
+          volumeDb: 0,
+          linearLevel: 0.1778,
+          interpolation: "linear",
+        }),
+      ).toThrow();
+    });
+
+    it("validates PremiereDuckMusicParamsSchema defaults, audio-only target, dB ordering, source requirement, and NUL-byte rejection", () => {
+      const parsed = PremiereDuckMusicParamsSchema.parse({
+        musicTarget: { mediaType: "audio", trackIndex: 1, clipIndex: 0 },
+        dialogueMediaPath: "C:\\Media\\dialogue.wav",
+      });
+      expect(parsed).toMatchObject({
+        silenceThresholdDb: -32,
+        silenceMinDurationSec: 0.35,
+        speechOffsetSec: 0,
+        normalDb: 0,
+        duckDb: -14,
+        attackSec: 0.25,
+        holdBeforeSec: 0.1,
+        holdAfterSec: 0.25,
+        releaseSec: 0.4,
+        mergeGapSec: 0.5,
+        minSpeechDurationSec: 0.15,
+        interpolation: "bezier",
+        dryRun: false,
+      });
+
+      // Rejects video target
+      const videoRes = PremiereDuckMusicParamsSchema.safeParse({
+        musicTarget: { mediaType: "video", trackIndex: 0, clipIndex: 0 },
+        speechRegions: [{ startSec: 1, endSec: 3 }],
+      });
+      expect(videoRes.success).toBe(false);
+      if (!videoRes.success) {
+        expect(videoRes.error.issues[0]?.message).toContain(
+          "musicTarget.mediaType must be 'audio'",
+        );
+      }
+
+      // Rejects duckDb > normalDb
+      expect(() =>
+        PremiereDuckMusicParamsSchema.parse({
+          musicTarget: { mediaType: "audio", trackIndex: 1, clipIndex: 0 },
+          speechRegions: [{ startSec: 1, endSec: 3 }],
+          normalDb: -10,
+          duckDb: -6,
+        }),
+      ).toThrow();
+
+      // Rejects when neither dialogueMediaPath nor speechRegions provided
+      expect(() =>
+        PremiereDuckMusicParamsSchema.parse({
+          musicTarget: { mediaType: "audio", trackIndex: 1, clipIndex: 0 },
+        }),
+      ).toThrow();
+
+      // Rejects NUL bytes in dialogueMediaPath and sequenceId
+      expect(() =>
+        PremiereDuckMusicParamsSchema.parse({
+          musicTarget: { mediaType: "audio", trackIndex: 1, clipIndex: 0 },
+          dialogueMediaPath: "C:\\Media\\bad\u0000.wav",
+        }),
+      ).toThrow();
+      expect(() =>
+        PremiereDuckMusicParamsSchema.parse({
+          sequenceId: "seq-\u00001",
+          musicTarget: { mediaType: "audio", trackIndex: 1, clipIndex: 0 },
+          speechRegions: [{ startSec: 1, endSec: 3 }],
+        }),
+      ).toThrow();
+    });
+
+    it("validates PremiereDuckMusicResultSchema", () => {
+      const res = PremiereDuckMusicResultSchema.parse({
+        dryRun: true,
+        sequenceId: "seq-001",
+        clipName: "BGM.wav",
+        trackIndex: 1,
+        clipIndex: 0,
+        mergedSpeechRegionCount: 1,
+        keyframeCount: 4,
+        keyframes: [
+          {
+            sequenceSec: 1.65,
+            sequenceTicks: "419126400000",
+            sourceSec: 1.65,
+            sourceTicks: "419126400000",
+            timeOffsetSec: 1.65,
+            volumeDb: 0,
+            linearLevel: Math.pow(10, -15 / 20),
+            interpolation: "bezier",
+          },
+        ],
+        applied: false,
+      });
+      expect(res.warnings).toEqual([]);
+      expect(res.applied).toBe(false);
     });
   });
 });
