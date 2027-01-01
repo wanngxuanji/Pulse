@@ -9,7 +9,7 @@ import {
 } from "./introspect";
 import { type UndoGroupOptions } from "./pro-motion";
 
-interface LayoutRect {
+export interface LayoutRect {
   left: number;
   top: number;
   width: number;
@@ -348,7 +348,7 @@ function applyAffinePoint(mat: number[], x: number, y: number): [number, number]
   return [nx, ny];
 }
 
-function computeCompBounds(
+export function computeLayerCompBounds(
   layer: AeLayer,
   time: number,
   includeExtents: boolean,
@@ -711,7 +711,7 @@ function handleGetBounds(
 
   for (var i = 0; i < targetLayers.length; i += 1) {
     var layer = targetLayers[i]!;
-    var computed = computeCompBounds(layer, evalTime, includeExtents, warnings);
+    var computed = computeLayerCompBounds(layer, evalTime, includeExtents, warnings);
     bounds.push({
       layerIndex: layer.index,
       layerName: String(layer.name || ""),
@@ -920,7 +920,7 @@ function handleAlignLayers(
   var warnings: string[] = [];
   var boundsList: LayoutRect[] = [];
   for (var i = 0; i < targetLayers.length; i += 1) {
-    var computed = computeCompBounds(targetLayers[i]!, evalTime, includeExtents, warnings);
+    var computed = computeLayerCompBounds(targetLayers[i]!, evalTime, includeExtents, warnings);
     boundsList.push(computed.compBounds);
   }
 
@@ -1034,7 +1034,7 @@ function handleDistributeLayers(
 
   var entries: Array<{ layer: AeLayer; bounds: LayoutRect; origOrder: number }> = [];
   for (var i = 0; i < targetLayers.length; i += 1) {
-    var computed = computeCompBounds(targetLayers[i]!, evalTime, includeExtents, warnings);
+    var computed = computeLayerCompBounds(targetLayers[i]!, evalTime, includeExtents, warnings);
     entries.push({
       layer: targetLayers[i]!,
       bounds: computed.compBounds,

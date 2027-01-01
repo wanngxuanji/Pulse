@@ -30,6 +30,7 @@ import {
   handleStyleText,
   handleTextAnimate,
 } from "./pro-motion";
+import { handleListFonts, handleSampleComp } from "./rich-text-and-sample";
 import { handleScene3d } from "./scene-3d";
 import { handleShapeOps } from "./shape-ops";
 import { handleCaptureFrame, handleRenderOverlay } from "./vision";
@@ -112,6 +113,12 @@ function dispatch(jsonPayload: string): string {
           break;
         case "ae.list_effects":
           data = handleListEffects(params);
+          break;
+        case "ae.list_fonts":
+          data = handleListFonts(params);
+          break;
+        case "ae.sample_comp":
+          data = handleSampleComp(params);
           break;
         case "ae.get_comp_detail":
           data = handleGetCompDetail(params);

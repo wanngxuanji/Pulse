@@ -53,6 +53,8 @@ export const AE_METHODS = {
   LAYOUT: "ae.layout",
   SHAPE_OPS: "ae.shape_ops",
   SCENE_3D: "ae.scene_3d",
+  LIST_FONTS: "ae.list_fonts",
+  SAMPLE_COMP: "ae.sample_comp",
 } as const;
 
 export type AeMethod = (typeof AE_METHODS)[keyof typeof AE_METHODS];
@@ -703,13 +705,118 @@ export const AePrecomposeResultSchema = z.object({
 });
 export type AePrecomposeResult = z.infer<typeof AePrecomposeResultSchema>;
 
+export const AeTextCharacterRangeStyleSchema = z
+  .object({
+    startIndex: z.number().int().nonnegative().optional(),
+    endIndex: z.number().int().positive().optional(),
+    substring: z.string().min(1).optional(),
+    occurrence: z.number().int().positive().default(1),
+    font: z.string().min(1).optional(),
+    fontSize: z.number().finite().positive().optional(),
+    fillColor: AeColorRgbSchema.optional(),
+    applyFill: z.boolean().optional(),
+    strokeColor: AeColorRgbSchema.optional(),
+    strokeWidth: z.number().finite().nonnegative().optional(),
+    applyStroke: z.boolean().optional(),
+    strokeOverFill: z.boolean().optional(),
+    tracking: z.number().finite().optional(),
+    baselineShift: z.number().finite().optional(),
+    allCaps: z.boolean().optional(),
+    smallCaps: z.boolean().optional(),
+    fauxBold: z.boolean().optional(),
+    fauxItalic: z.boolean().optional(),
+    horizontalScale: z.number().finite().positive().optional(),
+    verticalScale: z.number().finite().positive().optional(),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    const hasStart = val.startIndex !== undefined;
+    const hasEnd = val.endIndex !== undefined;
+    const hasAnyIndex = hasStart || hasEnd;
+    const hasSubstring = val.substring !== undefined;
+
+    if (hasSubstring && hasAnyIndex) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Provide either startIndex/endIndex or substring, not both",
+      });
+    } else if (!hasSubstring) {
+      if (!hasStart && !hasEnd) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "Either startIndex/endIndex or substring must be provided",
+        });
+      } else if (!hasStart) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["startIndex"],
+          message: "startIndex is required when endIndex is provided",
+        });
+      } else if (!hasEnd) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["endIndex"],
+          message: "endIndex is required when startIndex is provided",
+        });
+      } else if (val.endIndex! <= val.startIndex!) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["endIndex"],
+          message: "endIndex must be greater than startIndex",
+        });
+      }
+    }
+
+    const hasStyleProp =
+      val.font !== undefined ||
+      val.fontSize !== undefined ||
+      val.fillColor !== undefined ||
+      val.applyFill !== undefined ||
+      val.strokeColor !== undefined ||
+      val.strokeWidth !== undefined ||
+      val.applyStroke !== undefined ||
+      val.strokeOverFill !== undefined ||
+      val.tracking !== undefined ||
+      val.baselineShift !== undefined ||
+      val.allCaps !== undefined ||
+      val.smallCaps !== undefined ||
+      val.fauxBold !== undefined ||
+      val.fauxItalic !== undefined ||
+      val.horizontalScale !== undefined ||
+      val.verticalScale !== undefined;
+
+    if (!hasStyleProp) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "At least one character range style property must be provided",
+      });
+    }
+  });
+export type AeTextCharacterRangeStyle = z.infer<typeof AeTextCharacterRangeStyleSchema>;
+
 export const AeStyleTextParamsSchema = AeTextStyleInputSchema.extend({
   compId: z.number().int().positive().optional(),
   compName: z.string().min(1).optional(),
   layerIndex: z.number().int().positive().optional(),
   layerName: z.string().min(1).optional(),
-}).refine(
-  (val) =>
+  characterRanges: z.array(AeTextCharacterRangeStyleSchema).min(1).max(50).optional(),
+}).superRefine((val, ctx) => {
+  if (val.compName !== undefined && val.compName.includes("\0")) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["compName"],
+      message: "compName must not contain NUL bytes",
+    });
+  }
+  if (val.layerName !== undefined && val.layerName.includes("\0")) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["layerName"],
+      message: "layerName must not contain NUL bytes",
+    });
+  }
+
+  const hasAnyStyleOrRange =
     val.text !== undefined ||
     val.font !== undefined ||
     val.fontSize !== undefined ||
@@ -727,11 +834,17 @@ export const AeStyleTextParamsSchema = AeTextStyleInputSchema.extend({
     val.smallCaps !== undefined ||
     val.fauxBold !== undefined ||
     val.fauxItalic !== undefined ||
-    val.baselineShift !== undefined,
-  {
-    message: "At least one text content or style property must be provided",
-  },
-);
+    val.baselineShift !== undefined ||
+    (val.characterRanges !== undefined && val.characterRanges.length > 0);
+
+  if (!hasAnyStyleOrRange) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message:
+        "At least one text content, style property, or characterRanges entry must be provided",
+    });
+  }
+});
 export type AeStyleTextParams = z.infer<typeof AeStyleTextParamsSchema>;
 
 export const AeStyleTextResultSchema = z.object({
@@ -741,6 +854,7 @@ export const AeStyleTextResultSchema = z.object({
   appliedProperties: z.array(z.string()),
   font: z.string().optional(),
   fontSize: z.number().finite().positive().optional(),
+  characterRangesApplied: z.number().int().nonnegative().optional(),
 });
 export type AeStyleTextResult = z.infer<typeof AeStyleTextResultSchema>;
 
@@ -1961,3 +2075,138 @@ export const AeScene3dResultSchema = z
   })
   .strict();
 export type AeScene3dResult = z.infer<typeof AeScene3dResultSchema>;
+
+export const AeFontInfoSchema = z
+  .object({
+    postScriptName: z.string().min(1),
+    familyName: z.string(),
+    styleName: z.string(),
+    location: z.string().optional(),
+    technology: z.string().optional(),
+    isSubstitute: z.boolean().optional(),
+  })
+  .strict();
+export type AeFontInfo = z.infer<typeof AeFontInfoSchema>;
+
+export const AeListFontsParamsSchema = z
+  .object({
+    search: z.string().optional(),
+    family: z.string().optional(),
+    includeSubstitutes: z.boolean().default(false),
+    offset: z.number().int().nonnegative().default(0),
+    limit: z.number().int().min(1).max(500).default(100),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    if (val.search !== undefined && val.search.includes("\0")) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["search"],
+        message: "search must not contain NUL bytes",
+      });
+    }
+    if (val.family !== undefined && val.family.includes("\0")) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["family"],
+        message: "family must not contain NUL bytes",
+      });
+    }
+  });
+export type AeListFontsParams = z.infer<typeof AeListFontsParamsSchema>;
+
+export const AeListFontsResultSchema = z
+  .object({
+    available: z.boolean(),
+    fonts: z.array(AeFontInfoSchema),
+    totalCount: z.number().int().nonnegative(),
+    nextOffset: z.number().int().nonnegative().nullable(),
+    warnings: z.array(z.string()).default([]),
+  })
+  .strict();
+export type AeListFontsResult = z.infer<typeof AeListFontsResultSchema>;
+
+export const AeSampleCompParamsSchema = z
+  .object({
+    compId: z.number().int().positive().optional(),
+    compName: z.string().min(1).optional(),
+    times: z.array(z.number().finite()).min(1).max(30),
+    layerIndices: z.array(z.number().int().positive()).min(1).max(50).optional(),
+    propertyPaths: z
+      .array(z.array(AePropertyPathSegmentSchema).min(1))
+      .max(20)
+      .default([
+        ["ADBE Transform Group", "ADBE Position"],
+        ["ADBE Transform Group", "ADBE Scale"],
+        ["ADBE Transform Group", "ADBE Opacity"],
+      ]),
+    preExpression: z.boolean().default(false),
+    includeBounds: z.boolean().default(false),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    if (val.compName !== undefined && val.compName.includes("\0")) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["compName"],
+        message: "compName must not contain NUL bytes",
+      });
+    }
+    for (let i = 0; i < val.propertyPaths.length; i += 1) {
+      const propPath = val.propertyPaths[i]!;
+      for (let j = 0; j < propPath.length; j += 1) {
+        const segment = propPath[j];
+        if (typeof segment === "string" && segment.includes("\0")) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["propertyPaths", i, j],
+            message: "propertyPaths segment must not contain NUL bytes",
+          });
+        }
+      }
+    }
+  });
+export type AeSampleCompParams = z.infer<typeof AeSampleCompParamsSchema>;
+
+export const AeSampledPropertySchema = z
+  .object({
+    path: z.array(AePropertyPathSegmentSchema).min(1),
+    value: z.unknown().optional(),
+    missing: z.boolean().optional(),
+  })
+  .strict();
+export type AeSampledProperty = z.infer<typeof AeSampledPropertySchema>;
+
+export const AeSampledLayerSchema = z
+  .object({
+    layerIndex: z.number().int().positive(),
+    layerName: z.string(),
+    layerType: z.string().min(1),
+    active: z.boolean(),
+    properties: z.array(AeSampledPropertySchema),
+    compBounds: AeLayoutRectSchema.optional(),
+  })
+  .strict();
+export type AeSampledLayer = z.infer<typeof AeSampledLayerSchema>;
+
+export const AeCompTimeSampleSchema = z
+  .object({
+    time: z.number().finite(),
+    layers: z.array(AeSampledLayerSchema),
+  })
+  .strict();
+export type AeCompTimeSample = z.infer<typeof AeCompTimeSampleSchema>;
+
+export const AeSampleCompResultSchema = z
+  .object({
+    compName: z.string().min(1),
+    compWidth: z.number().int().positive(),
+    compHeight: z.number().int().positive(),
+    duration: z.number().finite().nonnegative(),
+    frameRate: z.number().finite().positive(),
+    times: z.array(z.number().finite()),
+    samples: z.array(AeCompTimeSampleSchema),
+    warnings: z.array(z.string()).default([]),
+  })
+  .strict();
+export type AeSampleCompResult = z.infer<typeof AeSampleCompResultSchema>;

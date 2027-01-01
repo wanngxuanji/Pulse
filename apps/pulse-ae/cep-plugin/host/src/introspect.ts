@@ -570,7 +570,7 @@ export function propertyValueTypeName(valueType: number): string {
   return "UNKNOWN";
 }
 
-function sanitizePropertyValue(value: unknown, typeName: string): unknown {
+export function sanitizePropertyValue(value: unknown, typeName: string): unknown {
   if (typeName === "TEXT_DOCUMENT" && value && typeof value === "object") {
     var doc = value as AeTextDocument;
     return typeof doc.text === "string" ? doc.text : undefined;

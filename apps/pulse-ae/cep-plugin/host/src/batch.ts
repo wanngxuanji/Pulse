@@ -25,6 +25,7 @@ import {
   handleTextAnimate,
   type UndoGroupOptions,
 } from "./pro-motion";
+import { handleListFonts, handleSampleComp } from "./rich-text-and-sample";
 import { handleScene3d } from "./scene-3d";
 import { handleShapeOps } from "./shape-ops";
 
@@ -244,6 +245,14 @@ function resolveBatchHandler(method: string): AeBatchHandler | null {
     case "ae.list_effects":
       return function (p) {
         return handleListEffects(p);
+      };
+    case "ae.list_fonts":
+      return function (p) {
+        return handleListFonts(p);
+      };
+    case "ae.sample_comp":
+      return function (p) {
+        return handleSampleComp(p);
       };
     case "ae.get_comp_detail":
       return function (p) {

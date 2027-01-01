@@ -47,6 +47,26 @@ interface AeEffectInfoItem {
   version?: string;
 }
 
+interface AeCharacterRange {
+  font?: string;
+  fontSize?: number;
+  fillColor?: number[];
+  applyFill?: boolean;
+  strokeColor?: number[];
+  strokeWidth?: number;
+  applyStroke?: boolean;
+  strokeOverFill?: boolean;
+  tracking?: number;
+  baselineShift?: number;
+  allCaps?: boolean;
+  smallCaps?: boolean;
+  fontCapsOption?: number;
+  fauxBold?: boolean;
+  fauxItalic?: boolean;
+  horizontalScale?: number;
+  verticalScale?: number;
+}
+
 interface AeTextDocument {
   text: string;
   font?: string;
@@ -69,6 +89,20 @@ interface AeTextDocument {
   fontCapsOption?: number;
   fauxBold?: boolean;
   fauxItalic?: boolean;
+  characterRange?(startIndex: number, endIndex: number): AeCharacterRange;
+}
+
+interface AeFontObject {
+  postScriptName?: string;
+  familyName?: string;
+  styleName?: string;
+  location?: string;
+  technology?: string;
+  isSubstitute?: boolean;
+}
+
+interface AeFontsCollection {
+  allFonts?: AeFontObject[][] | AeFontObject[];
 }
 
 interface AeShapeObject {
@@ -299,6 +333,7 @@ interface AeProject {
 interface AeApplication {
   version: string;
   effects?: AeEffectInfoItem[];
+  fonts?: AeFontsCollection;
   preferences?: AePreferences;
   project: AeProject | null;
   beginUndoGroup(undoString: string): void;

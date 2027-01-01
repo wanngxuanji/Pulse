@@ -53,6 +53,8 @@ const EXPECTED_TOOL_NAMES = [
   "ae_layout",
   "ae_shape_ops",
   "ae_scene_3d",
+  "ae_list_fonts",
+  "ae_sample_comp",
   "ae_extract_project_style",
 ] as const;
 
@@ -145,13 +147,13 @@ function getTextBlock(content: ToolResultContent): string {
 }
 
 describe("@pulse/ae-mcp tools", () => {
-  it("lists all 26 exact AE tools with descriptions and JSON schemas", async () => {
+  it("lists all 28 exact AE tools with descriptions and JSON schemas", async () => {
     const { client } = await createHarness();
     const { tools } = await client.listTools();
 
     const names = tools.map((t) => t.name).sort();
     expect(names).toEqual([...EXPECTED_TOOL_NAMES].sort());
-    expect(tools).toHaveLength(26);
+    expect(tools).toHaveLength(28);
 
     for (const tool of tools) {
       expect(typeof tool.description).toBe("string");
@@ -248,6 +250,7 @@ describe("@pulse/ae-mcp tools", () => {
         "fillColor",
         "tracking",
         "justification",
+        "characterRanges",
       ]),
     );
 
@@ -1882,7 +1885,7 @@ describe("@pulse/ae-mcp tools", () => {
   it("emits tuple-free JSON Schemas (no prefixItems or array-typed items) for full Gemini/Antigravity MCP compatibility", async () => {
     const { client } = await createHarness();
     const { tools } = await client.listTools();
-    expect(tools).toHaveLength(26);
+    expect(tools).toHaveLength(28);
 
     const hasTupleSchema = (node: unknown): boolean => {
       if (node === null || typeof node !== "object") return false;
@@ -2788,5 +2791,166 @@ describe("@pulse/ae-mcp tools", () => {
     });
     expect(invalidRes.isError).toBe(true);
     expect(invokeMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("Review Focus #3: registers ae_list_fonts (27th) and ae_sample_comp (28th) with READ_ANNOTATIONS and read permission tier, plus ae_style_text characterRanges", async () => {
+    expect(resolveAeToolTier(AE_METHODS.LIST_FONTS)).toBe("read");
+    expect(resolveAeToolTier(AE_METHODS.SAMPLE_COMP)).toBe("read");
+
+    const { client, invokeMock } = await createHarness(async (method) => {
+      if (method === AE_METHODS.LIST_FONTS) {
+        return {
+          available: true,
+          fonts: [
+            {
+              postScriptName: "Inter-Bold",
+              familyName: "Inter",
+              styleName: "Bold",
+              isSubstitute: false,
+            },
+          ],
+          totalCount: 1,
+          nextOffset: null,
+          warnings: [],
+        };
+      }
+      if (method === AE_METHODS.SAMPLE_COMP) {
+        return {
+          compName: "Main",
+          compWidth: 1920,
+          compHeight: 1080,
+          duration: 10,
+          frameRate: 30,
+          times: [0, 1],
+          samples: [
+            {
+              time: 0,
+              layers: [
+                {
+                  layerIndex: 1,
+                  layerName: "Title",
+                  layerType: "text",
+                  active: true,
+                  properties: [
+                    { path: ["ADBE Transform Group", "ADBE Position"], value: [960, 540] },
+                  ],
+                },
+              ],
+            },
+            {
+              time: 1,
+              layers: [
+                {
+                  layerIndex: 1,
+                  layerName: "Title",
+                  layerType: "text",
+                  active: true,
+                  properties: [
+                    { path: ["ADBE Transform Group", "ADBE Position"], value: [960, 440] },
+                  ],
+                },
+              ],
+            },
+          ],
+          warnings: [],
+        };
+      }
+      return {
+        compName: "Main",
+        layerIndex: 1,
+        layerName: "Title",
+        appliedProperties: ["characterRanges"],
+        characterRangesApplied: 1,
+      };
+    });
+
+    const { tools } = await client.listTools();
+    const listFontsTool = tools.find((t) => t.name === "ae_list_fonts");
+    expect(listFontsTool?.annotations?.readOnlyHint).toBe(true);
+    expect(listFontsTool?.annotations?.idempotentHint).toBe(true);
+    expect(Object.keys(listFontsTool?.inputSchema.properties ?? {}).sort()).toEqual([
+      "family",
+      "includeSubstitutes",
+      "limit",
+      "offset",
+      "search",
+    ]);
+
+    const sampleCompTool = tools.find((t) => t.name === "ae_sample_comp");
+    expect(sampleCompTool?.annotations?.readOnlyHint).toBe(true);
+    expect(sampleCompTool?.annotations?.idempotentHint).toBe(true);
+    expect(Object.keys(sampleCompTool?.inputSchema.properties ?? {}).sort()).toEqual([
+      "compId",
+      "compName",
+      "includeBounds",
+      "layerIndices",
+      "preExpression",
+      "propertyPaths",
+      "times",
+    ]);
+
+    const fontsRes = await client.callTool({
+      name: "ae_list_fonts",
+      arguments: { search: "Inter" },
+    });
+    expect(fontsRes.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      AE_METHODS.LIST_FONTS,
+      { search: "Inter", includeSubstitutes: false, offset: 0, limit: 100 },
+      { tier: "read", timeoutMs: 30_000 },
+    );
+
+    const sampleRes = await client.callTool({
+      name: "ae_sample_comp",
+      arguments: { times: [0, 1] },
+    });
+    expect(sampleRes.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      AE_METHODS.SAMPLE_COMP,
+      {
+        times: [0, 1],
+        propertyPaths: [
+          ["ADBE Transform Group", "ADBE Position"],
+          ["ADBE Transform Group", "ADBE Scale"],
+          ["ADBE Transform Group", "ADBE Opacity"],
+        ],
+        preExpression: false,
+        includeBounds: false,
+      },
+      { tier: "read", timeoutMs: 30_000 },
+    );
+
+    const richTextRes = await client.callTool({
+      name: "ae_style_text",
+      arguments: {
+        layerIndex: 1,
+        characterRanges: [{ substring: "Pulse", fillColor: [0.2, 0.8, 1] }],
+      },
+    });
+    expect(richTextRes.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      AE_METHODS.STYLE_TEXT,
+      {
+        layerIndex: 1,
+        characterRanges: [{ substring: "Pulse", occurrence: 1, fillColor: [0.2, 0.8, 1] }],
+      },
+      { tier: "mutate", timeoutMs: 75_000 },
+    );
+
+    // Invalid params rejected before invoking host
+    const badSearch = await client.callTool({
+      name: "ae_list_fonts",
+      arguments: { search: "Bad\0Font" },
+    });
+    expect(badSearch.isError).toBe(true);
+    const badRanges = await client.callTool({
+      name: "ae_style_text",
+      arguments: {
+        layerIndex: 1,
+        characterRanges: [{ startIndex: 0, endIndex: 5, substring: "Both", fauxBold: true }],
+      },
+    });
+    expect(badRanges.isError).toBe(true);
+    expect(invokeMock).toHaveBeenCalledTimes(3);
   });
 });

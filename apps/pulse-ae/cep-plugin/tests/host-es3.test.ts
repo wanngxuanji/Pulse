@@ -13,8 +13,11 @@ import {
   AeGetEditContextResultSchema,
   AeLayerPropertiesResultSchema,
   AeLayoutResultSchema,
+  AeListFontsResultSchema,
+  AeSampleCompResultSchema,
   AeScene3dResultSchema,
   AeShapeOpsResultSchema,
+  AeStyleTextResultSchema,
   PulseError,
   type ExecutionContext,
 } from "@pulse/protocol";
@@ -8026,5 +8029,699 @@ describe("ae.scene_3d host, camera rigs, lights, and comp 3D renderer (Task 2.3)
     expect(env.undoEvents).toEqual(["begin:Pulse: 3D scene setup", "end"]);
     const cam = env.layers.find((l) => l.name === "Batch Cam")!;
     expect(cam._transform.property("ADBE Position")?.keys).toHaveLength(2);
+  });
+});
+
+describe("AE rich text characterRanges, ae.list_fonts, and ae.sample_comp (Task 2.4)", () => {
+  interface MockCharRange {
+    startIndex: number;
+    endIndex: number;
+    font?: string;
+    fontSize?: number;
+    fillColor?: number[];
+    applyFill?: boolean;
+    strokeColor?: number[];
+    strokeWidth?: number;
+    applyStroke?: boolean;
+    strokeOverFill?: boolean;
+    tracking?: number;
+    baselineShift?: number;
+    allCaps?: boolean;
+    smallCaps?: boolean;
+    fontCapsOption?: number;
+    fauxBold?: boolean;
+    fauxItalic?: boolean;
+    horizontalScale?: number;
+    verticalScale?: number;
+  }
+
+  function createRichTextAndSampleHarness(
+    bundle: string,
+    opts?: {
+      supportsCharacterRange?: boolean;
+      initialText?: string;
+      fontsMode?: "nested2d" | "flat" | "missing";
+      extraEnabledLayers?: number;
+    },
+  ) {
+    const undoEvents: string[] = [];
+    const PropertyTypeConst = { PROPERTY: 6212, INDEXED_GROUP: 6213, NAMED_GROUP: 6214 };
+    const PropertyValueTypeConst = {
+      NO_VALUE: 6412,
+      ThreeD_SPATIAL: 6413,
+      ThreeD: 6414,
+      TwoD_SPATIAL: 6415,
+      TwoD: 6416,
+      OneD: 6417,
+      COLOR: 6418,
+      TEXT_DOCUMENT: 6424,
+    };
+    const FontCapsOptionConst = {
+      FONT_NORMAL_CAPS: 7612,
+      FONT_ALL_CAPS: 7613,
+      FONT_ALL_SMALL_CAPS: 7614,
+      FONT_SMALL_CAPS: 7615,
+    };
+
+    class MockCompItem {
+      id = 1;
+      name = "RichComp";
+      width = 1920;
+      height = 1080;
+      frameRate = 30;
+      duration = 10;
+      pixelAspect = 1;
+      time = 0;
+      selectedLayers: MockLayer[] = [];
+      resolutionFactor: [number, number] = [1, 1];
+      _layers: MockLayer[] = [];
+      get numLayers() {
+        return this._layers.length;
+      }
+      layer(idx: number) {
+        return this._layers[idx - 1];
+      }
+    }
+
+    class MockTextLayer {}
+    class MockShapeLayer {}
+    class MockAVLayer {}
+    class MockCameraLayer {}
+    class MockLightLayer {}
+
+    const createdRanges: MockCharRange[] = [];
+    let setValueCalls = 0;
+    const textDoc: Record<string, unknown> = {
+      text: opts?.initialText ?? "Hello Pulse Studio Pulse",
+      font: "Inter-Regular",
+      fontSize: 48,
+      fillColor: [1, 1, 1],
+      applyFill: true,
+      applyStroke: false,
+      tracking: 0,
+      baselineShift: 0,
+    };
+    if (opts?.supportsCharacterRange !== false) {
+      textDoc.characterRange = (startIndex: number, endIndex: number) => {
+        const rangeObj: MockCharRange = { startIndex, endIndex };
+        createdRanges.push(rangeObj);
+        return rangeObj;
+      };
+    }
+
+    const sourceTextProp = {
+      name: "Source Text",
+      matchName: "ADBE Text Document",
+      propertyIndex: 1,
+      propertyType: PropertyTypeConst.PROPERTY,
+      propertyValueType: PropertyValueTypeConst.TEXT_DOCUMENT,
+      value: textDoc as unknown,
+      numKeys: 0,
+      expressionEnabled: false,
+      expression: "",
+      setValue(v: unknown) {
+        setValueCalls += 1;
+        this.value = v;
+      },
+      valueAtTime() {
+        return this.value;
+      },
+      property() {
+        return null;
+      },
+    };
+
+    const makeAnimProp = (
+      matchName: string,
+      valueType: number,
+      evalFn: (t: number, preExpression: boolean) => unknown,
+    ) => ({
+      name: matchName,
+      matchName,
+      propertyIndex: 1,
+      propertyType: PropertyTypeConst.PROPERTY,
+      propertyValueType: valueType,
+      get value() {
+        return evalFn(0, false);
+      },
+      numKeys: 2,
+      expressionEnabled: true,
+      expression: "value",
+      valueAtTime(t: number, preExpression: boolean) {
+        return evalFn(t, preExpression);
+      },
+      property() {
+        return null;
+      },
+    });
+
+    interface MockLayer {
+      index: number;
+      name: string;
+      enabled: boolean;
+      inPoint: number;
+      outPoint: number;
+      startTime: number;
+      parent: MockLayer | null;
+      source?: { width: number; height: number } | null;
+      numProperties: number;
+      property(key: string | number): unknown;
+      sourceRectAtTime?(
+        time: number,
+        extents: boolean,
+      ): { left: number; top: number; width: number; height: number };
+    }
+
+    const comp = new MockCompItem();
+
+    const makeTextLayer = (index: number, name: string, inPt: number, outPt: number): MockLayer => {
+      const layer = Object.create(MockTextLayer.prototype) as MockLayer;
+      layer.index = index;
+      layer.name = name;
+      layer.enabled = true;
+      layer.inPoint = inPt;
+      layer.outPoint = outPt;
+      layer.startTime = 0;
+      layer.parent = null;
+      layer.numProperties = 2;
+      layer.sourceRectAtTime = () => ({ left: 0, top: -40, width: 400, height: 60 });
+      const transformProps: Record<string, unknown> = {
+        "ADBE Anchor Point": makeAnimProp("ADBE Anchor Point", PropertyValueTypeConst.TwoD, () => [
+          0, 0,
+        ]),
+        "ADBE Position": makeAnimProp(
+          "ADBE Position",
+          PropertyValueTypeConst.TwoD_SPATIAL,
+          (t, pre) => (pre ? [100 + t * 50, 200] : [100 + t * 100, 200]),
+        ),
+        "ADBE Scale": makeAnimProp("ADBE Scale", PropertyValueTypeConst.TwoD, (t) => [
+          100 + t * 10,
+          100 + t * 10,
+        ]),
+        "ADBE Rotate Z": makeAnimProp("ADBE Rotate Z", PropertyValueTypeConst.OneD, () => 0),
+        "ADBE Opacity": makeAnimProp("ADBE Opacity", PropertyValueTypeConst.OneD, (t) =>
+          Math.min(100, t * 50),
+        ),
+      };
+      const transformGroup = {
+        name: "Transform",
+        matchName: "ADBE Transform Group",
+        propertyIndex: 1,
+        propertyType: PropertyTypeConst.NAMED_GROUP,
+        numProperties: 5,
+        property(key: string | number) {
+          return typeof key === "string" ? (transformProps[key] ?? null) : null;
+        },
+      };
+      const textGroup = {
+        name: "Text",
+        matchName: "ADBE Text Properties",
+        propertyIndex: 2,
+        propertyType: PropertyTypeConst.NAMED_GROUP,
+        numProperties: 1,
+        property(key: string | number) {
+          return key === "ADBE Text Document" ? sourceTextProp : null;
+        },
+      };
+      layer.property = (key: string | number) => {
+        if (key === "ADBE Transform Group" || key === "Transform") return transformGroup;
+        if (key === "ADBE Text Properties") return textGroup;
+        return null;
+      };
+      return layer;
+    };
+
+    const parentLayer = makeTextLayer(1, "Headline", 0, 5);
+    comp._layers.push(parentLayer);
+
+    const childLayer = Object.create(MockShapeLayer.prototype) as MockLayer;
+    childLayer.index = 2;
+    childLayer.name = "Accent Bar";
+    childLayer.enabled = true;
+    childLayer.inPoint = 1;
+    childLayer.outPoint = 4;
+    childLayer.startTime = 0;
+    childLayer.parent = parentLayer;
+    childLayer.numProperties = 1;
+    childLayer.sourceRectAtTime = () => ({ left: 0, top: 0, width: 100, height: 20 });
+    const childTransformProps: Record<string, unknown> = {
+      "ADBE Anchor Point": makeAnimProp("ADBE Anchor Point", PropertyValueTypeConst.TwoD, () => [
+        0, 0,
+      ]),
+      "ADBE Position": makeAnimProp("ADBE Position", PropertyValueTypeConst.TwoD_SPATIAL, () => [
+        50, 80,
+      ]),
+      "ADBE Scale": makeAnimProp("ADBE Scale", PropertyValueTypeConst.TwoD, () => [100, 100]),
+      "ADBE Rotate Z": makeAnimProp("ADBE Rotate Z", PropertyValueTypeConst.OneD, () => 0),
+      "ADBE Opacity": makeAnimProp("ADBE Opacity", PropertyValueTypeConst.OneD, () => 100),
+    };
+    childLayer.property = (key: string | number) => {
+      if (key === "ADBE Transform Group" || key === "Transform") {
+        return {
+          name: "Transform",
+          matchName: "ADBE Transform Group",
+          propertyIndex: 1,
+          propertyType: PropertyTypeConst.NAMED_GROUP,
+          numProperties: 5,
+          property(k: string | number) {
+            return typeof k === "string" ? (childTransformProps[k] ?? null) : null;
+          },
+        };
+      }
+      return null;
+    };
+    comp._layers.push(childLayer);
+
+    const disabledLayer = makeTextLayer(3, "Hidden Guide", 0, 10);
+    disabledLayer.enabled = false;
+    comp._layers.push(disabledLayer);
+
+    if (opts?.extraEnabledLayers && opts.extraEnabledLayers > 0) {
+      for (let i = 0; i < opts.extraEnabledLayers; i += 1) {
+        const idx = comp._layers.length + 1;
+        comp._layers.push(makeTextLayer(idx, `Extra ${idx}`, 0, 10));
+      }
+    }
+
+    const sampleFonts2D = [
+      [
+        {
+          postScriptName: "Inter-Regular",
+          familyName: "Inter",
+          styleName: "Regular",
+          location: "C:/Windows/Fonts/Inter-Regular.ttf",
+          technology: "TRUETYPE",
+          isSubstitute: false,
+        },
+        {
+          postScriptName: "Inter-Bold",
+          familyName: "Inter",
+          styleName: "Bold",
+          location: "C:/Windows/Fonts/Inter-Bold.ttf",
+          technology: "TRUETYPE",
+          isSubstitute: false,
+        },
+        // Duplicate postScriptName should be deduplicated
+        {
+          postScriptName: "Inter-Bold",
+          familyName: "Inter",
+          styleName: "Bold Duplicate",
+          isSubstitute: false,
+        },
+      ],
+      [
+        {
+          postScriptName: "Roboto-Medium",
+          familyName: "Roboto",
+          styleName: "Medium",
+          technology: "OPENTYPE",
+          isSubstitute: false,
+        },
+        {
+          postScriptName: "MissingFont-Sub",
+          familyName: "MissingFont",
+          styleName: "Regular",
+          isSubstitute: true,
+        },
+      ],
+    ];
+
+    const fontsObj =
+      opts?.fontsMode === "missing"
+        ? undefined
+        : opts?.fontsMode === "flat"
+          ? { allFonts: sampleFonts2D.flat() }
+          : { allFonts: sampleFonts2D };
+
+    const context: Record<string, unknown> = {
+      $: { global: {} },
+      CompItem: MockCompItem,
+      TextLayer: MockTextLayer,
+      ShapeLayer: MockShapeLayer,
+      AVLayer: MockAVLayer,
+      CameraLayer: MockCameraLayer,
+      LightLayer: MockLightLayer,
+      PropertyType: PropertyTypeConst,
+      PropertyValueType: PropertyValueTypeConst,
+      FontCapsOption: FontCapsOptionConst,
+      app: {
+        version: "25.1.0",
+        fonts: fontsObj,
+        project: {
+          file: null,
+          numItems: 1,
+          activeItem: comp,
+          item: () => comp,
+          itemByID: (id: number) => (id === comp.id ? comp : null),
+        },
+        beginUndoGroup(name: string) {
+          undoEvents.push(`begin:${name}`);
+        },
+        endUndoGroup() {
+          undoEvents.push("end");
+        },
+      },
+    };
+
+    vm.createContext(context);
+    vm.runInContext(bundle, context);
+    const dispatchFn = (context.$ as { global: { __pulseAeDispatch: (s: string) => string } })
+      .global.__pulseAeDispatch;
+
+    return {
+      comp,
+      textDoc,
+      createdRanges,
+      getSetValueCalls: () => setValueCalls,
+      undoEvents,
+      dispatch(method: string, params: Record<string, unknown>) {
+        return JSON.parse(dispatchFn(JSON.stringify({ method, params }))) as {
+          ok: boolean;
+          data?: Record<string, unknown>;
+          error?: { code: string; message: string };
+        };
+      },
+    };
+  }
+
+  it("Review Focus #3: classifies ae.list_fonts and ae.sample_comp as 'read' tier in AeCepHostAdapter", async () => {
+    expect(resolveAeMethodTier(AE_METHODS.LIST_FONTS)).toBe("read");
+    expect(resolveAeMethodTier(AE_METHODS.LIST_FONTS, {})).toBe("read");
+    expect(resolveAeMethodTier(AE_METHODS.SAMPLE_COMP)).toBe("read");
+    expect(resolveAeMethodTier(AE_METHODS.SAMPLE_COMP, { times: [0] })).toBe("read");
+
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const env = createRichTextAndSampleHarness(bundle);
+    const adapter = new AeCepHostAdapter({
+      evalScript: async (script: string) => {
+        const match = script.match(/^__pulseAeDispatch\((.*)\)$/s);
+        const payload = JSON.parse(JSON.parse(match![1]!)) as {
+          method: string;
+          params: Record<string, unknown>;
+        };
+        return JSON.stringify(env.dispatch(payload.method, payload.params));
+      },
+    });
+
+    const readCtx: ExecutionContext = { requestId: "r1", clientId: "c1", tier: "read" };
+    const fonts = await adapter.execute(AE_METHODS.LIST_FONTS, {}, readCtx);
+    expect(AeListFontsResultSchema.parse(fonts).available).toBe(true);
+
+    const sampled = await adapter.execute(
+      AE_METHODS.SAMPLE_COMP,
+      { times: [0, 2], includeBounds: true },
+      readCtx,
+    );
+    expect(AeSampleCompResultSchema.parse(sampled).samples).toHaveLength(2);
+    expect(env.undoEvents).toEqual([]);
+  });
+
+  it("Review Focus #1: ae.style_text applies characterRanges (index & substring+occurrence) and guards AE < 24.3 & bounds before setValue", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+
+    // 1. Happy path: base styles + index range + substring occurrence 2
+    const env = createRichTextAndSampleHarness(bundle);
+    const res = env.dispatch(AE_METHODS.STYLE_TEXT, {
+      layerIndex: 1,
+      fontSize: 60,
+      characterRanges: [
+        {
+          startIndex: 0,
+          endIndex: 5,
+          font: "Inter-Bold",
+          fontSize: 72,
+          fillColor: [1, 0.2, 0.1],
+          strokeColor: [0, 0, 0],
+          strokeWidth: 2,
+          tracking: 30,
+          baselineShift: -3,
+          allCaps: true,
+          fauxBold: true,
+          fauxItalic: true,
+          horizontalScale: 110,
+          verticalScale: 95,
+        },
+        {
+          substring: "Pulse",
+          occurrence: 2,
+          fillColor: [0.1, 0.8, 1],
+          smallCaps: true,
+        },
+      ],
+    });
+    expect(res.ok).toBe(true);
+    const parsed = AeStyleTextResultSchema.parse(res.data);
+    expect(parsed.appliedProperties).toContain("fontSize");
+    expect(parsed.appliedProperties).toContain("characterRanges");
+    expect(parsed.characterRangesApplied).toBe(2);
+    expect(env.getSetValueCalls()).toBe(1);
+    expect(env.undoEvents).toEqual(["begin:Pulse: ae.style_text", "end"]);
+    expect(env.createdRanges).toHaveLength(2);
+    expect(env.createdRanges[0]).toMatchObject({
+      startIndex: 0,
+      endIndex: 5,
+      font: "Inter-Bold",
+      fontSize: 72,
+      fillColor: [1, 0.2, 0.1],
+      applyFill: true,
+      applyStroke: true,
+      strokeColor: [0, 0, 0],
+      strokeWidth: 2,
+      tracking: 30,
+      baselineShift: -3,
+      allCaps: true,
+      fauxBold: true,
+      fauxItalic: true,
+      horizontalScale: 110,
+      verticalScale: 95,
+    });
+    // "Hello Pulse Studio Pulse" -> 2nd "Pulse" starts at index 19, ends at 24
+    expect(env.createdRanges[1]).toMatchObject({
+      startIndex: 19,
+      endIndex: 24,
+      fillColor: [0.1, 0.8, 1],
+      applyFill: true,
+      smallCaps: true,
+    });
+
+    // 2. characterRanges alone (no top-level styles)
+    const rangesOnlyEnv = createRichTextAndSampleHarness(bundle);
+    const rangesOnlyRes = rangesOnlyEnv.dispatch(AE_METHODS.STYLE_TEXT, {
+      layerIndex: 1,
+      characterRanges: [{ substring: "Studio", fauxItalic: true }],
+    });
+    expect(rangesOnlyRes.ok).toBe(true);
+    expect(AeStyleTextResultSchema.parse(rangesOnlyRes.data).characterRangesApplied).toBe(1);
+    expect(rangesOnlyEnv.getSetValueCalls()).toBe(1);
+
+    // 3. AE < 24.3 (missing doc.characterRange) -> ERR_HOST_EXECUTION without mutating sourceTextProp
+    const legacyEnv = createRichTextAndSampleHarness(bundle, { supportsCharacterRange: false });
+    const legacyRes = legacyEnv.dispatch(AE_METHODS.STYLE_TEXT, {
+      layerIndex: 1,
+      fontSize: 90,
+      characterRanges: [{ startIndex: 0, endIndex: 5, fauxBold: true }],
+    });
+    expect(legacyRes.ok).toBe(false);
+    expect(legacyRes.error?.code).toBe("ERR_HOST_EXECUTION");
+    expect(legacyEnv.getSetValueCalls()).toBe(0);
+    expect(legacyEnv.undoEvents).toEqual(["begin:Pulse: ae.style_text", "end"]);
+
+    // 4. Out-of-bounds indices -> ERR_INVALID_PARAMS BEFORE setValue
+    const oobEnv = createRichTextAndSampleHarness(bundle, { initialText: "Short" });
+    const oobRes = oobEnv.dispatch(AE_METHODS.STYLE_TEXT, {
+      layerIndex: 1,
+      fontSize: 80,
+      characterRanges: [{ startIndex: 0, endIndex: 99, fauxBold: true }],
+    });
+    expect(oobRes.ok).toBe(false);
+    expect(oobRes.error?.code).toBe("ERR_INVALID_PARAMS");
+    expect(oobEnv.getSetValueCalls()).toBe(0);
+
+    // 5. Unmatched substring or occurrence out of range -> ERR_INVALID_PARAMS BEFORE setValue
+    const unmatchedEnv = createRichTextAndSampleHarness(bundle, { initialText: "Hello Pulse" });
+    const unmatchedRes = unmatchedEnv.dispatch(AE_METHODS.STYLE_TEXT, {
+      layerIndex: 1,
+      characterRanges: [{ substring: "Missing", fauxBold: true }],
+    });
+    expect(unmatchedRes.ok).toBe(false);
+    expect(unmatchedRes.error?.code).toBe("ERR_INVALID_PARAMS");
+    expect(unmatchedEnv.getSetValueCalls()).toBe(0);
+
+    const occOutRes = unmatchedEnv.dispatch(AE_METHODS.STYLE_TEXT, {
+      layerIndex: 1,
+      characterRanges: [{ substring: "Pulse", occurrence: 2, fauxBold: true }],
+    });
+    expect(occOutRes.ok).toBe(false);
+    expect(occOutRes.error?.code).toBe("ERR_INVALID_PARAMS");
+    expect(unmatchedEnv.getSetValueCalls()).toBe(0);
+  });
+
+  it("Review Focus #2: ae.list_fonts flattens 2D allFonts, deduplicates by postScriptName, filters substitutes/search/family, paginates, and degrades gracefully", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+
+    // 2D nested array, default exclude substitutes, deduplicate Inter-Bold
+    const env2d = createRichTextAndSampleHarness(bundle, { fontsMode: "nested2d" });
+    const resDefault = env2d.dispatch(AE_METHODS.LIST_FONTS, {});
+    expect(resDefault.ok).toBe(true);
+    const parsedDefault = AeListFontsResultSchema.parse(resDefault.data);
+    expect(parsedDefault.available).toBe(true);
+    expect(parsedDefault.totalCount).toBe(3);
+    expect(parsedDefault.fonts.map((f) => f.postScriptName)).toEqual([
+      "Inter-Regular",
+      "Inter-Bold",
+      "Roboto-Medium",
+    ]);
+    expect(parsedDefault.nextOffset).toBeNull();
+    expect(env2d.undoEvents).toEqual([]);
+
+    // includeSubstitutes: true
+    const resWithSubs = env2d.dispatch(AE_METHODS.LIST_FONTS, { includeSubstitutes: true });
+    expect(resWithSubs.ok).toBe(true);
+    const parsedSubs = AeListFontsResultSchema.parse(resWithSubs.data);
+    expect(parsedSubs.totalCount).toBe(4);
+    expect(parsedSubs.fonts.some((f) => f.postScriptName === "MissingFont-Sub")).toBe(true);
+
+    // family + search + pagination
+    const resFamily = env2d.dispatch(AE_METHODS.LIST_FONTS, {
+      family: "inter",
+      offset: 0,
+      limit: 1,
+    });
+    expect(resFamily.ok).toBe(true);
+    const parsedFamily = AeListFontsResultSchema.parse(resFamily.data);
+    expect(parsedFamily.totalCount).toBe(2);
+    expect(parsedFamily.fonts).toHaveLength(1);
+    expect(parsedFamily.nextOffset).toBe(1);
+
+    const resSearch = env2d.dispatch(AE_METHODS.LIST_FONTS, { search: "medium" });
+    expect(resSearch.ok).toBe(true);
+    expect(
+      AeListFontsResultSchema.parse(resSearch.data).fonts.map((f) => f.postScriptName),
+    ).toEqual(["Roboto-Medium"]);
+
+    // Flat array tolerance
+    const envFlat = createRichTextAndSampleHarness(bundle, { fontsMode: "flat" });
+    const resFlat = envFlat.dispatch(AE_METHODS.LIST_FONTS, {});
+    expect(resFlat.ok).toBe(true);
+    expect(AeListFontsResultSchema.parse(resFlat.data).totalCount).toBe(3);
+
+    // Unavailable app.fonts graceful fallback
+    const envMissing = createRichTextAndSampleHarness(bundle, { fontsMode: "missing" });
+    const resMissing = envMissing.dispatch(AE_METHODS.LIST_FONTS, {});
+    expect(resMissing.ok).toBe(true);
+    const parsedMissing = AeListFontsResultSchema.parse(resMissing.data);
+    expect(parsedMissing.available).toBe(false);
+    expect(parsedMissing.fonts).toEqual([]);
+    expect(parsedMissing.totalCount).toBe(0);
+    expect(parsedMissing.nextOffset).toBeNull();
+    expect(parsedMissing.warnings.length).toBeGreaterThanOrEqual(1);
+    expect(envMissing.undoEvents).toEqual([]);
+  });
+
+  it("ae.sample_comp evaluates multi-time properties, active state, preExpression, missing paths, compBounds, and layer caps with zero undo groups", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const env = createRichTextAndSampleHarness(bundle);
+
+    const res = env.dispatch(AE_METHODS.SAMPLE_COMP, {
+      times: [0, 2, 5],
+      propertyPaths: [
+        ["ADBE Transform Group", "ADBE Position"],
+        ["ADBE Transform Group", "ADBE Opacity"],
+        ["ADBE Effect Parade", "NonExistent"],
+      ],
+      preExpression: false,
+      includeBounds: true,
+    });
+    expect(res.ok).toBe(true);
+    const parsed = AeSampleCompResultSchema.parse(res.data);
+    expect(parsed.compName).toBe("RichComp");
+    expect(parsed.times).toEqual([0, 2, 5]);
+    expect(parsed.samples).toHaveLength(3);
+    // Default collects enabled layers only (layers 1 & 2, excluding disabled layer 3)
+    expect(parsed.samples[0]!.layers.map((l) => l.layerIndex)).toEqual([1, 2]);
+    // At t=0: layer 1 active (0..5), layer 2 inactive (1..4)
+    expect(parsed.samples[0]!.layers[0]!.active).toBe(true);
+    expect(parsed.samples[0]!.layers[1]!.active).toBe(false);
+    // At t=2: both active; layer 1 Position = [300, 200], Opacity = 100
+    expect(parsed.samples[1]!.layers[0]!.active).toBe(true);
+    expect(parsed.samples[1]!.layers[1]!.active).toBe(true);
+    expect(parsed.samples[1]!.layers[0]!.properties[0]).toEqual({
+      path: ["ADBE Transform Group", "ADBE Position"],
+      value: [300, 200],
+    });
+    expect(parsed.samples[1]!.layers[0]!.properties[2]).toEqual({
+      path: ["ADBE Effect Parade", "NonExistent"],
+      missing: true,
+    });
+    // Child layer compBounds at t=2 reflects parent transform (parent at [300,200], scale [120,120] -> child local [50,80] becomes [300+60, 200+96] = [360, 296])
+    expect(parsed.samples[1]!.layers[1]!.compBounds?.left).toBeCloseTo(360, 4);
+    expect(parsed.samples[1]!.layers[1]!.compBounds?.top).toBeCloseTo(296, 4);
+    // At t=5: layer 1 inactive because t < outPoint is strict (5 < 5 is false)
+    expect(parsed.samples[2]!.layers[0]!.active).toBe(false);
+    expect(env.undoEvents).toEqual([]);
+
+    // preExpression: true evaluates pre-expression value ([100 + 2*50, 200] = [200, 200])
+    const preRes = env.dispatch(AE_METHODS.SAMPLE_COMP, {
+      times: [2],
+      layerIndices: [1],
+      propertyPaths: [["ADBE Transform Group", "ADBE Position"]],
+      preExpression: true,
+    });
+    expect(preRes.ok).toBe(true);
+    const parsedPre = AeSampleCompResultSchema.parse(preRes.data);
+    expect(parsedPre.samples[0]!.layers[0]!.properties[0]?.value).toEqual([200, 200]);
+
+    // Out-of-range explicit layerIndex throws ERR_HOST_EXECUTION
+    const badIdxRes = env.dispatch(AE_METHODS.SAMPLE_COMP, {
+      times: [0],
+      layerIndices: [99],
+    });
+    expect(badIdxRes.ok).toBe(false);
+    expect(badIdxRes.error?.code).toBe("ERR_HOST_EXECUTION");
+
+    // > 50 enabled layers truncates to 50 with a warning
+    const bigEnv = createRichTextAndSampleHarness(bundle, { extraEnabledLayers: 52 });
+    const bigRes = bigEnv.dispatch(AE_METHODS.SAMPLE_COMP, {
+      times: [0],
+      propertyPaths: [["ADBE Transform Group", "ADBE Opacity"]],
+    });
+    expect(bigRes.ok).toBe(true);
+    const parsedBig = AeSampleCompResultSchema.parse(bigRes.data);
+    expect(parsedBig.samples[0]!.layers).toHaveLength(50);
+    expect(parsedBig.warnings.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("Review Focus #3: supports ae.list_fonts and ae.sample_comp inside ae.batch_execute", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const env = createRichTextAndSampleHarness(bundle);
+
+    const batchRes = env.dispatch(AE_METHODS.BATCH_EXECUTE, {
+      undoGroupName: "Pulse: inspect fonts & sample",
+      steps: [
+        {
+          id: "fonts",
+          method: AE_METHODS.LIST_FONTS,
+          params: { family: "Inter" },
+        },
+        {
+          id: "sample",
+          method: AE_METHODS.SAMPLE_COMP,
+          params: { times: [0, 1], layerIndices: [1] },
+        },
+      ],
+    });
+
+    expect(batchRes.ok).toBe(true);
+    expect(env.undoEvents).toEqual(["begin:Pulse: inspect fonts & sample", "end"]);
+    const receipts = batchRes.data?.receipts as Array<{
+      id?: string;
+      ok: boolean;
+      result?: Record<string, unknown>;
+    }>;
+    expect(receipts).toHaveLength(2);
+    expect(receipts[0]?.ok).toBe(true);
+    expect(receipts[0]?.result?.totalCount).toBe(2);
+    expect(receipts[1]?.ok).toBe(true);
+    expect((receipts[1]?.result?.samples as unknown[]).length).toBe(2);
   });
 });

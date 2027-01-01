@@ -809,6 +809,149 @@ export function handlePrecompose(
   }
 }
 
+function setRangeFontCapsOptionSafe(
+  rangeObj: AeCharacterRange,
+  mode: "normal" | "all" | "small",
+): void {
+  try {
+    if (typeof FontCapsOption !== "undefined" && FontCapsOption) {
+      if (mode === "all") {
+        rangeObj.fontCapsOption = FontCapsOption.FONT_ALL_CAPS;
+      } else if (mode === "small") {
+        rangeObj.fontCapsOption = FontCapsOption.FONT_SMALL_CAPS;
+      } else {
+        rangeObj.fontCapsOption = FontCapsOption.FONT_NORMAL_CAPS;
+      }
+    }
+  } catch (err) {
+    void err;
+  }
+}
+
+function hasAnyCharacterRangeStyleField(spec: Record<string, unknown>): boolean {
+  if (typeof spec.font === "string" && spec.font.length > 0) return true;
+  if (typeof spec.fontSize === "number" && isFinite(spec.fontSize) && spec.fontSize > 0) {
+    return true;
+  }
+  if (isArray(spec.fillColor)) return true;
+  if (typeof spec.applyFill === "boolean") return true;
+  if (isArray(spec.strokeColor)) return true;
+  if (typeof spec.strokeWidth === "number" && isFinite(spec.strokeWidth) && spec.strokeWidth >= 0) {
+    return true;
+  }
+  if (typeof spec.applyStroke === "boolean") return true;
+  if (typeof spec.strokeOverFill === "boolean") return true;
+  if (typeof spec.tracking === "number" && isFinite(spec.tracking)) return true;
+  if (typeof spec.baselineShift === "number" && isFinite(spec.baselineShift)) return true;
+  if (typeof spec.allCaps === "boolean") return true;
+  if (typeof spec.smallCaps === "boolean") return true;
+  if (typeof spec.fauxBold === "boolean") return true;
+  if (typeof spec.fauxItalic === "boolean") return true;
+  if (
+    typeof spec.horizontalScale === "number" &&
+    isFinite(spec.horizontalScale) &&
+    spec.horizontalScale > 0
+  ) {
+    return true;
+  }
+  if (
+    typeof spec.verticalScale === "number" &&
+    isFinite(spec.verticalScale) &&
+    spec.verticalScale > 0
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function applyCharacterRangeStyle(rangeObj: AeCharacterRange, spec: Record<string, unknown>): void {
+  if (typeof spec.font === "string" && spec.font.length > 0) {
+    rangeObj.font = spec.font;
+  }
+  if (typeof spec.fontSize === "number" && isFinite(spec.fontSize) && spec.fontSize > 0) {
+    rangeObj.fontSize = spec.fontSize;
+  }
+  if (typeof spec.applyFill === "boolean") {
+    rangeObj.applyFill = spec.applyFill;
+  }
+  if (isArray(spec.fillColor)) {
+    if (typeof spec.applyFill !== "boolean") {
+      rangeObj.applyFill = true;
+    }
+    rangeObj.fillColor = spec.fillColor as number[];
+  }
+
+  var hasStrokeColor = isArray(spec.strokeColor);
+  var hasStrokeWidth =
+    typeof spec.strokeWidth === "number" && isFinite(spec.strokeWidth) && spec.strokeWidth >= 0;
+  if (spec.applyStroke === false) {
+    rangeObj.applyStroke = false;
+  } else {
+    var shouldEnableStroke = spec.applyStroke === true || hasStrokeColor || hasStrokeWidth;
+    if (shouldEnableStroke) {
+      rangeObj.applyStroke = true;
+    }
+    if (hasStrokeColor) {
+      rangeObj.strokeColor = spec.strokeColor as number[];
+    }
+    if (hasStrokeWidth) {
+      rangeObj.strokeWidth = spec.strokeWidth as number;
+    }
+  }
+  if (typeof spec.strokeOverFill === "boolean") {
+    rangeObj.strokeOverFill = spec.strokeOverFill;
+  }
+  if (typeof spec.tracking === "number" && isFinite(spec.tracking)) {
+    rangeObj.tracking = spec.tracking;
+  }
+  if (typeof spec.baselineShift === "number" && isFinite(spec.baselineShift)) {
+    rangeObj.baselineShift = spec.baselineShift;
+  }
+  if (typeof spec.allCaps === "boolean" || typeof spec.smallCaps === "boolean") {
+    if (spec.allCaps === true) {
+      setRangeFontCapsOptionSafe(rangeObj, "all");
+    } else if (spec.smallCaps === true) {
+      setRangeFontCapsOptionSafe(rangeObj, "small");
+    } else {
+      setRangeFontCapsOptionSafe(rangeObj, "normal");
+    }
+    if (typeof spec.allCaps === "boolean") {
+      try {
+        rangeObj.allCaps = spec.allCaps;
+      } catch (allCapsErr) {
+        void allCapsErr;
+      }
+    }
+    if (typeof spec.smallCaps === "boolean") {
+      try {
+        rangeObj.smallCaps = spec.smallCaps;
+      } catch (smallCapsErr) {
+        void smallCapsErr;
+      }
+    }
+  }
+  if (typeof spec.fauxBold === "boolean") {
+    rangeObj.fauxBold = spec.fauxBold;
+  }
+  if (typeof spec.fauxItalic === "boolean") {
+    rangeObj.fauxItalic = spec.fauxItalic;
+  }
+  if (
+    typeof spec.horizontalScale === "number" &&
+    isFinite(spec.horizontalScale) &&
+    spec.horizontalScale > 0
+  ) {
+    rangeObj.horizontalScale = spec.horizontalScale;
+  }
+  if (
+    typeof spec.verticalScale === "number" &&
+    isFinite(spec.verticalScale) &&
+    spec.verticalScale > 0
+  ) {
+    rangeObj.verticalScale = spec.verticalScale;
+  }
+}
+
 export function handleStyleText(
   params: Record<string, unknown>,
   options?: UndoGroupOptions,
@@ -835,13 +978,167 @@ export function handleStyleText(
       requestedJustification = mapJustification(params.justification);
     }
     var doc = sourceTextProp.value as AeTextDocument;
+    var hasRanges = isArray(params.characterRanges) && params.characterRanges.length > 0;
+    var resolvedRanges: Array<{
+      start: number;
+      end: number;
+      spec: Record<string, unknown>;
+    }> = [];
+
+    if (hasRanges) {
+      if (typeof doc.characterRange !== "function") {
+        throw makeHostError(
+          "ERR_HOST_EXECUTION",
+          "TextDocument.characterRange() is unavailable (requires After Effects 24.3+)",
+        );
+      }
+
+      var targetText = "";
+      if (typeof params.text === "string") {
+        targetText = params.text;
+      } else if (typeof doc.text === "string") {
+        targetText = doc.text;
+      }
+
+      var rawRanges = params.characterRanges as unknown[];
+      for (var r = 0; r < rawRanges.length; r += 1) {
+        var rawEntry = rawRanges[r];
+        if (!rawEntry || typeof rawEntry !== "object") {
+          throw makeHostError(
+            "ERR_INVALID_PARAMS",
+            "characterRanges[" + String(r) + "] must be an object",
+          );
+        }
+        var rangeSpec = rawEntry as Record<string, unknown>;
+        if (!hasAnyCharacterRangeStyleField(rangeSpec)) {
+          throw makeHostError(
+            "ERR_INVALID_PARAMS",
+            "characterRanges[" + String(r) + "] must specify at least one character style property",
+          );
+        }
+
+        var hasSub = typeof rangeSpec.substring === "string" && rangeSpec.substring.length > 0;
+        var hasStart = typeof rangeSpec.startIndex === "number";
+        var hasEnd = typeof rangeSpec.endIndex === "number";
+        var hasAnyIdx = hasStart || hasEnd;
+
+        if (hasSub && hasAnyIdx) {
+          throw makeHostError(
+            "ERR_INVALID_PARAMS",
+            "characterRanges[" +
+              String(r) +
+              "] cannot specify both substring and startIndex/endIndex",
+          );
+        }
+
+        var startIdx = 0;
+        var endIdx = 0;
+        if (hasSub) {
+          var needle = rangeSpec.substring as string;
+          var occurrence = 1;
+          if (typeof rangeSpec.occurrence !== "undefined") {
+            var occOk =
+              typeof rangeSpec.occurrence === "number" &&
+              isFinite(rangeSpec.occurrence) &&
+              Math.floor(rangeSpec.occurrence) === rangeSpec.occurrence &&
+              rangeSpec.occurrence >= 1;
+            if (!occOk) {
+              throw makeHostError(
+                "ERR_INVALID_PARAMS",
+                "characterRanges[" + String(r) + "] occurrence must be a positive integer",
+              );
+            }
+            occurrence = rangeSpec.occurrence as number;
+          }
+
+          var searchFrom = 0;
+          var matchPos = -1;
+          var foundCount = 0;
+          while (foundCount < occurrence) {
+            matchPos = targetText.indexOf(needle, searchFrom);
+            if (matchPos === -1) {
+              break;
+            }
+            foundCount += 1;
+            if (foundCount < occurrence) {
+              searchFrom = matchPos + needle.length;
+            }
+          }
+          if (foundCount < occurrence || matchPos < 0) {
+            throw makeHostError(
+              "ERR_INVALID_PARAMS",
+              "characterRanges[" +
+                String(r) +
+                "] substring '" +
+                needle +
+                "' occurrence " +
+                String(occurrence) +
+                " was not found in text",
+            );
+          }
+          startIdx = matchPos;
+          endIdx = matchPos + needle.length;
+        } else {
+          if (!hasStart || !hasEnd) {
+            throw makeHostError(
+              "ERR_INVALID_PARAMS",
+              "characterRanges[" +
+                String(r) +
+                "] requires both startIndex and endIndex or substring",
+            );
+          }
+          var sVal = rangeSpec.startIndex as number;
+          var eVal = rangeSpec.endIndex as number;
+          var validBounds =
+            isFinite(sVal) &&
+            isFinite(eVal) &&
+            Math.floor(sVal) === sVal &&
+            Math.floor(eVal) === eVal &&
+            sVal >= 0 &&
+            eVal > sVal &&
+            eVal <= targetText.length;
+          if (!validBounds) {
+            throw makeHostError(
+              "ERR_INVALID_PARAMS",
+              "characterRanges[" +
+                String(r) +
+                "] bounds [" +
+                String(sVal) +
+                ", " +
+                String(eVal) +
+                ") are out of range for text length " +
+                String(targetText.length),
+            );
+          }
+          startIdx = sVal;
+          endIdx = eVal;
+        }
+
+        resolvedRanges.push({
+          start: startIdx,
+          end: endIdx,
+          spec: rangeSpec,
+        });
+      }
+    }
+
     var appliedProperties = applyTextStyleToDocument(doc, params);
-    if (appliedProperties.length === 0) {
+    if (appliedProperties.length === 0 && !hasRanges) {
       throw makeHostError(
         "ERR_INVALID_PARAMS",
         "At least one text content or style property must be provided",
       );
     }
+
+    if (hasRanges) {
+      for (var ar = 0; ar < resolvedRanges.length; ar += 1) {
+        var resolved = resolvedRanges[ar]!;
+        var charRange = doc.characterRange!(resolved.start, resolved.end);
+        applyCharacterRangeStyle(charRange, resolved.spec);
+      }
+      appliedProperties.push("characterRanges");
+    }
+
     sourceTextProp.setValue(doc);
 
     if (requestedJustification !== null) {
@@ -884,6 +1181,9 @@ export function handleStyleText(
     }
     if (typeof doc.fontSize === "number" && isFinite(doc.fontSize) && doc.fontSize > 0) {
       out.fontSize = doc.fontSize;
+    }
+    if (hasRanges) {
+      out.characterRangesApplied = resolvedRanges.length;
     }
     return out;
   } finally {

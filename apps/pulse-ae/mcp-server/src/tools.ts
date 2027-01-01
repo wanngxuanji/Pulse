@@ -29,6 +29,8 @@ import {
   AeLayoutResultSchema,
   AeListEffectsParamsSchema,
   AeListEffectsResultSchema,
+  AeListFontsParamsSchema,
+  AeListFontsResultSchema,
   AeMaskAndMatteParamsSchema,
   AeMaskAndMatteResultSchema,
   AeModifyLayerParamsSchema,
@@ -38,6 +40,8 @@ import {
   AeProjectStateSchema,
   AeRenderOverlayParamsSchema,
   AeRenderOverlayResultSchema,
+  AeSampleCompParamsSchema,
+  AeSampleCompResultSchema,
   AeScene3dParamsSchema,
   AeScene3dResultSchema,
   AeSetPropertyParamsSchema,
@@ -138,6 +142,8 @@ const READ_METHODS = new Set<string>([
   AE_METHODS.HEALTH_CHECK,
   AE_METHODS.GET_PROJECT_STATE,
   AE_METHODS.LIST_EFFECTS,
+  AE_METHODS.LIST_FONTS,
+  AE_METHODS.SAMPLE_COMP,
   AE_METHODS.GET_COMP_DETAIL,
   AE_METHODS.GET_LAYER_PROPERTIES,
   AE_METHODS.GET_LIVE_CONTEXT,
@@ -442,7 +448,7 @@ export interface RegisterAeToolsOptions {
   visionHandoffDir?: string;
 }
 
-/** Registers all 26 dedicated After Effects MCP tools on the provided `McpServer`. */
+/** Registers all 28 dedicated After Effects MCP tools on the provided `McpServer`. */
 export function registerAeTools(
   server: McpServer,
   invoker: AeRpcInvoker,
@@ -751,10 +757,11 @@ export function registerAeTools(
   registerJsonTool(server, invoker, {
     name: "ae_style_text",
     description:
-      "Style a text layer's typography (text, font, fontSize, fill/stroke, tracking, leading, justification, caps, faux bold/italic, baselineShift).",
+      "Style a text layer's typography (text, font, fontSize, fill/stroke, tracking, leading, justification, caps, faux bold/italic, baselineShift) and optionally apply per-substring rich text characterRanges (AE 24.3+ TextDocument.characterRange).",
     method: AE_METHODS.STYLE_TEXT,
     annotations: MUTATE_ANNOTATIONS,
     inputSchema: AeStyleTextParamsSchema,
+    advertisedSchema: (unwrapEffectsSchema(AeStyleTextParamsSchema) as z.AnyZodObject).shape,
     resultSchema: AeStyleTextResultSchema,
   });
 
@@ -851,6 +858,28 @@ export function registerAeTools(
     inputSchema: AeScene3dParamsSchema,
     advertisedSchema: (unwrapEffectsSchema(AeScene3dParamsSchema) as z.AnyZodObject).shape,
     resultSchema: AeScene3dResultSchema,
+  });
+
+  registerJsonTool(server, invoker, {
+    name: "ae_list_fonts",
+    description:
+      "List installed After Effects fonts via app.fonts.allFonts (AE 24.0+, read tier), flattened and deduplicated by PostScript name with optional family/search filtering, substitute font exclusion by default, and offset/limit pagination.",
+    method: AE_METHODS.LIST_FONTS,
+    annotations: READ_ANNOTATIONS,
+    inputSchema: AeListFontsParamsSchema,
+    advertisedSchema: (unwrapEffectsSchema(AeListFontsParamsSchema) as z.AnyZodObject).shape,
+    resultSchema: AeListFontsResultSchema,
+  });
+
+  registerJsonTool(server, invoker, {
+    name: "ae_sample_comp",
+    description:
+      "Sample After Effects composition layer property values, active state (enabled and inPoint <= t < outPoint), and optional 2D affine compBounds across multiple timestamps and layers in a single read-only round-trip.",
+    method: AE_METHODS.SAMPLE_COMP,
+    annotations: READ_ANNOTATIONS,
+    inputSchema: AeSampleCompParamsSchema,
+    advertisedSchema: (unwrapEffectsSchema(AeSampleCompParamsSchema) as z.AnyZodObject).shape,
+    resultSchema: AeSampleCompResultSchema,
   });
 
   server.registerTool(

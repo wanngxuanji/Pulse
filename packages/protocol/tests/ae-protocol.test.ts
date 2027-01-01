@@ -16,6 +16,7 @@ import {
   AeEssentialGraphicsParamsSchema,
   AeEssentialGraphicsPropertyInputSchema,
   AeEssentialGraphicsResultSchema,
+  AeFontInfoSchema,
   AeGetCompDetailParamsSchema,
   AeGetLayerPropertiesParamsSchema,
   AeHealthCheckResultSchema,
@@ -38,12 +39,19 @@ import {
   AeLayoutUpdatedLayerSchema,
   AeListEffectsParamsSchema,
   AeListEffectsResultSchema,
+  AeListFontsParamsSchema,
+  AeListFontsResultSchema,
   AeModifyLayerParamsSchema,
   AeProjectStateSchema,
   AePropertyKeyframeSchema,
   AePropertyNodeSchema,
   AeRenderOverlayParamsSchema,
   AeRenderOverlayResultSchema,
+  AeCompTimeSampleSchema,
+  AeSampleCompParamsSchema,
+  AeSampleCompResultSchema,
+  AeSampledLayerSchema,
+  AeSampledPropertySchema,
   AeCameraEaseSchema,
   AeCameraHandheldSchema,
   AeCameraMoveTypeSchema,
@@ -69,7 +77,10 @@ import {
   AeShapeValueSchema,
   AeStrokeLineCapSchema,
   AeStrokeLineJoinSchema,
+  AeStyleTextParamsSchema,
+  AeStyleTextResultSchema,
   AeTextAnimateParamsSchema,
+  AeTextCharacterRangeStyleSchema,
   AeTextDocumentSummarySchema,
   AeUndoLastResultSchema,
   AeVec3Schema,
@@ -79,18 +90,26 @@ import {
   type AeCameraMoveType,
   type AeCameraType,
   type AeComp3dRenderer,
+  type AeCompTimeSample,
   type AeEssentialGraphicsController,
   type AeEssentialGraphicsParams,
   type AeEssentialGraphicsPropertyInput,
   type AeEssentialGraphicsResult,
+  type AeFontInfo,
   type AeKeyframeInterpName,
   type AeLayerStyleName,
   type AeLayoutAction,
   type AeLayoutParams,
   type AeLayoutResult,
   type AeLightFalloff,
+  type AeListFontsParams,
+  type AeListFontsResult,
   type AePropertyKeyframe,
   type AePropertyNode,
+  type AeSampleCompParams,
+  type AeSampleCompResult,
+  type AeSampledLayer,
+  type AeSampledProperty,
   type AeScene3dAction,
   type AeScene3dParams,
   type AeScene3dResult,
@@ -99,6 +118,7 @@ import {
   type AeShapeOpsParams,
   type AeShapeOpsResult,
   type AeShapeValue,
+  type AeTextCharacterRangeStyle,
   type AeTextDocumentSummary,
 } from "../src/index.js";
 
@@ -511,7 +531,9 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
       expect(AE_METHODS.LAYOUT).toBe("ae.layout");
       expect(AE_METHODS.SHAPE_OPS).toBe("ae.shape_ops");
       expect(AE_METHODS.SCENE_3D).toBe("ae.scene_3d");
-      expect(Object.keys(AE_METHODS)).toHaveLength(25);
+      expect(AE_METHODS.LIST_FONTS).toBe("ae.list_fonts");
+      expect(AE_METHODS.SAMPLE_COMP).toBe("ae.sample_comp");
+      expect(Object.keys(AE_METHODS)).toHaveLength(27);
     });
 
     it("validates AeEssentialGraphicsPropertyInputSchema rules, defaults, NUL rejection, and .strict()", () => {
@@ -1891,6 +1913,333 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
       });
       expect(moveRes.keyframesSet).toBe(4);
       expect(() => AeScene3dResultSchema.parse({ ...moveRes, extra: true })).toThrow();
+    });
+  });
+
+  describe("v1.4 AE rich text characterRanges, font listing, and multi-time sampler schemas (Task 2.4)", () => {
+    it("exposes AE_METHODS.LIST_FONTS and AE_METHODS.SAMPLE_COMP", () => {
+      expect(AE_METHODS.LIST_FONTS).toBe("ae.list_fonts");
+      expect(AE_METHODS.SAMPLE_COMP).toBe("ae.sample_comp");
+    });
+
+    it("validates AeTextCharacterRangeStyleSchema targeting rules, style presence, and strictness", () => {
+      const byIndex: AeTextCharacterRangeStyle = AeTextCharacterRangeStyleSchema.parse({
+        startIndex: 0,
+        endIndex: 5,
+        font: "Inter-Bold",
+        fontSize: 72,
+        fillColor: [1, 0.2, 0.1],
+        applyFill: true,
+        strokeColor: [0, 0, 0],
+        strokeWidth: 3,
+        applyStroke: true,
+        strokeOverFill: false,
+        tracking: 40,
+        baselineShift: -4,
+        allCaps: true,
+        smallCaps: false,
+        fauxBold: false,
+        fauxItalic: true,
+        horizontalScale: 105,
+        verticalScale: 100,
+      });
+      expect(byIndex.occurrence).toBe(1);
+      expect(byIndex.font).toBe("Inter-Bold");
+
+      const bySubstring = AeTextCharacterRangeStyleSchema.parse({
+        substring: "Studio",
+        occurrence: 2,
+        fillColor: [0.1, 0.9, 0.5],
+      });
+      expect(bySubstring.substring).toBe("Studio");
+      expect(bySubstring.occurrence).toBe(2);
+
+      // Cannot provide both substring and startIndex/endIndex
+      expect(
+        AeTextCharacterRangeStyleSchema.safeParse({
+          startIndex: 0,
+          endIndex: 4,
+          substring: "Test",
+          fontSize: 48,
+        }).success,
+      ).toBe(false);
+
+      // Cannot provide only startIndex or only endIndex
+      expect(
+        AeTextCharacterRangeStyleSchema.safeParse({
+          startIndex: 0,
+          fontSize: 48,
+        }).success,
+      ).toBe(false);
+      expect(
+        AeTextCharacterRangeStyleSchema.safeParse({
+          endIndex: 5,
+          fontSize: 48,
+        }).success,
+      ).toBe(false);
+
+      // endIndex must be > startIndex
+      expect(
+        AeTextCharacterRangeStyleSchema.safeParse({
+          startIndex: 5,
+          endIndex: 5,
+          fontSize: 48,
+        }).success,
+      ).toBe(false);
+      expect(
+        AeTextCharacterRangeStyleSchema.safeParse({
+          startIndex: 6,
+          endIndex: 3,
+          fontSize: 48,
+        }).success,
+      ).toBe(false);
+
+      // Must provide either range or substring
+      expect(
+        AeTextCharacterRangeStyleSchema.safeParse({
+          fontSize: 48,
+        }).success,
+      ).toBe(false);
+
+      // Must provide at least one character style property
+      expect(
+        AeTextCharacterRangeStyleSchema.safeParse({
+          startIndex: 0,
+          endIndex: 4,
+        }).success,
+      ).toBe(false);
+      expect(
+        AeTextCharacterRangeStyleSchema.safeParse({
+          substring: "Hero",
+        }).success,
+      ).toBe(false);
+
+      // Strictness check
+      expect(() =>
+        AeTextCharacterRangeStyleSchema.parse({
+          substring: "Hero",
+          fontSize: 64,
+          unknownField: true,
+        }),
+      ).toThrow();
+    });
+
+    it("extends AeStyleTextParamsSchema and AeStyleTextResultSchema for characterRanges and NUL guards", () => {
+      // characterRanges alone is valid without top-level text/style props
+      const rangesOnly = AeStyleTextParamsSchema.parse({
+        layerIndex: 1,
+        characterRanges: [
+          {
+            substring: "Pulse",
+            fillColor: [0.2, 0.8, 1],
+          },
+        ],
+      });
+      expect(rangesOnly.characterRanges).toHaveLength(1);
+
+      // Empty characterRanges array is rejected
+      expect(
+        AeStyleTextParamsSchema.safeParse({
+          layerIndex: 1,
+          characterRanges: [],
+        }).success,
+      ).toBe(false);
+
+      // Exceeding 50 characterRanges is rejected
+      expect(
+        AeStyleTextParamsSchema.safeParse({
+          layerIndex: 1,
+          characterRanges: Array.from({ length: 51 }, (_, i) => ({
+            startIndex: i,
+            endIndex: i + 1,
+            fauxBold: true,
+          })),
+        }).success,
+      ).toBe(false);
+
+      // NUL byte rejection on compName and layerName
+      expect(
+        AeStyleTextParamsSchema.safeParse({
+          compName: "Bad\0Comp",
+          fontSize: 48,
+        }).success,
+      ).toBe(false);
+      expect(
+        AeStyleTextParamsSchema.safeParse({
+          layerName: "Bad\0Layer",
+          fontSize: 48,
+        }).success,
+      ).toBe(false);
+
+      // Result schema accepts characterRangesApplied
+      const res = AeStyleTextResultSchema.parse({
+        compName: "Main",
+        layerIndex: 1,
+        layerName: "Title",
+        appliedProperties: ["fontSize", "characterRanges"],
+        font: "Inter-Bold",
+        fontSize: 64,
+        characterRangesApplied: 2,
+      });
+      expect(res.characterRangesApplied).toBe(2);
+    });
+
+    it("validates AeFontInfoSchema, AeListFontsParamsSchema, and AeListFontsResultSchema", () => {
+      const defaults: AeListFontsParams = AeListFontsParamsSchema.parse({});
+      expect(defaults).toEqual({
+        includeSubstitutes: false,
+        offset: 0,
+        limit: 100,
+      });
+
+      const filtered = AeListFontsParamsSchema.parse({
+        search: "inter",
+        family: "Inter",
+        includeSubstitutes: true,
+        offset: 10,
+        limit: 500,
+      });
+      expect(filtered.limit).toBe(500);
+
+      // Out-of-range pagination
+      expect(() => AeListFontsParamsSchema.parse({ limit: 0 })).toThrow();
+      expect(() => AeListFontsParamsSchema.parse({ limit: 501 })).toThrow();
+      expect(() => AeListFontsParamsSchema.parse({ offset: -1 })).toThrow();
+
+      // NUL byte guards on search and family
+      const nulSearch = AeListFontsParamsSchema.safeParse({ search: "Inter\0Bold" });
+      expect(nulSearch.success).toBe(false);
+      if (!nulSearch.success) {
+        expect(nulSearch.error.issues[0]?.path).toEqual(["search"]);
+      }
+
+      const nulFamily = AeListFontsParamsSchema.safeParse({ family: "Roboto\0" });
+      expect(nulFamily.success).toBe(false);
+      if (!nulFamily.success) {
+        expect(nulFamily.error.issues[0]?.path).toEqual(["family"]);
+      }
+
+      // Strictness check
+      expect(() => AeListFontsParamsSchema.parse({ extra: true })).toThrow();
+
+      const fontInfo: AeFontInfo = AeFontInfoSchema.parse({
+        postScriptName: "Inter-Bold",
+        familyName: "Inter",
+        styleName: "Bold",
+        location: "C:/Windows/Fonts/Inter-Bold.ttf",
+        technology: "TRUETYPE",
+        isSubstitute: false,
+      });
+      expect(fontInfo.postScriptName).toBe("Inter-Bold");
+      expect(() => AeFontInfoSchema.parse({ ...fontInfo, extra: 1 })).toThrow();
+
+      const listResult: AeListFontsResult = AeListFontsResultSchema.parse({
+        available: true,
+        fonts: [fontInfo],
+        totalCount: 1,
+        nextOffset: null,
+      });
+      expect(listResult.warnings).toEqual([]);
+      expect(() => AeListFontsResultSchema.parse({ ...listResult, extra: true })).toThrow();
+    });
+
+    it("validates AeSampleCompParamsSchema and AeSampleCompResultSchema", () => {
+      const defaults: AeSampleCompParams = AeSampleCompParamsSchema.parse({
+        times: [0, 0.5, 1.0],
+      });
+      expect(defaults.preExpression).toBe(false);
+      expect(defaults.includeBounds).toBe(false);
+      expect(defaults.propertyPaths).toEqual([
+        ["ADBE Transform Group", "ADBE Position"],
+        ["ADBE Transform Group", "ADBE Scale"],
+        ["ADBE Transform Group", "ADBE Opacity"],
+      ]);
+
+      // Bounds validation
+      expect(() => AeSampleCompParamsSchema.parse({ times: [] })).toThrow();
+      expect(() =>
+        AeSampleCompParamsSchema.parse({ times: Array.from({ length: 31 }, (_, i) => i * 0.1) }),
+      ).toThrow();
+      expect(() => AeSampleCompParamsSchema.parse({ times: [0], layerIndices: [] })).toThrow();
+      expect(() =>
+        AeSampleCompParamsSchema.parse({
+          times: [0],
+          layerIndices: Array.from({ length: 51 }, (_, i) => i + 1),
+        }),
+      ).toThrow();
+      expect(() =>
+        AeSampleCompParamsSchema.parse({
+          times: [0],
+          propertyPaths: Array.from({ length: 21 }, () => ["ADBE Transform Group", "ADBE Opacity"]),
+        }),
+      ).toThrow();
+
+      // NUL byte guards on compName and propertyPaths string segments
+      const nulComp = AeSampleCompParamsSchema.safeParse({
+        compName: "Main\0Comp",
+        times: [0],
+      });
+      expect(nulComp.success).toBe(false);
+      if (!nulComp.success) {
+        expect(nulComp.error.issues[0]?.path).toEqual(["compName"]);
+      }
+
+      const nulPath = AeSampleCompParamsSchema.safeParse({
+        times: [0],
+        propertyPaths: [["ADBE Transform Group", "ADBE\0Position"]],
+      });
+      expect(nulPath.success).toBe(false);
+      if (!nulPath.success) {
+        expect(nulPath.error.issues[0]?.path).toEqual(["propertyPaths", 0, 1]);
+      }
+
+      // Strictness check
+      expect(() => AeSampleCompParamsSchema.parse({ times: [0], extra: 1 })).toThrow();
+
+      const propSample: AeSampledProperty = AeSampledPropertySchema.parse({
+        path: ["ADBE Transform Group", "ADBE Position"],
+        value: [960, 540],
+      });
+      const missingProp: AeSampledProperty = AeSampledPropertySchema.parse({
+        path: ["ADBE Effect Parade", "Missing"],
+        missing: true,
+      });
+      expect(missingProp.missing).toBe(true);
+
+      const layerSample: AeSampledLayer = AeSampledLayerSchema.parse({
+        layerIndex: 1,
+        layerName: "Headline",
+        layerType: "text",
+        active: true,
+        properties: [propSample, missingProp],
+        compBounds: {
+          left: 100,
+          top: 200,
+          width: 400,
+          height: 80,
+          right: 500,
+          bottom: 280,
+          centerX: 300,
+          centerY: 240,
+        },
+      });
+
+      const timeSample: AeCompTimeSample = AeCompTimeSampleSchema.parse({
+        time: 0.5,
+        layers: [layerSample],
+      });
+
+      const result: AeSampleCompResult = AeSampleCompResultSchema.parse({
+        compName: "Main",
+        compWidth: 1920,
+        compHeight: 1080,
+        duration: 10,
+        frameRate: 30,
+        times: [0.5],
+        samples: [timeSample],
+      });
+      expect(result.warnings).toEqual([]);
+      expect(() => AeSampleCompResultSchema.parse({ ...result, extra: true })).toThrow();
     });
   });
 });
