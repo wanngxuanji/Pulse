@@ -1232,6 +1232,24 @@ describe("pulse diagnostics & fail-closed secret redaction (Review Focus #5)", (
         input: "Authorization: Digest digest_scheme_secret_789",
         leaked: "digest_scheme_secret_789",
       },
+      {
+        input:
+          'Authorization: Digest username="Mufasa", realm="testrealm@host.com", nonce="dcd98b7102dd2f0e8b11d0f600bfb0c093", response="6629fae49393a05397450978507c4ef1"',
+        leaked: "6629fae49393a05397450978507c4ef1",
+      },
+      {
+        input:
+          "Authorization: AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE/20270101, Signature=abc123def456",
+        leaked: "abc123def456",
+      },
+      {
+        input: "Authorization: CustomScheme my_custom_secret_42",
+        leaked: "my_custom_secret_42",
+      },
+      {
+        input: '"Authorization": "Basic dXNlcjpwYXNz"',
+        leaked: "dXNlcjpwYXNz",
+      },
     ];
     for (const { input, leaked } of prefixedSamples) {
       const once = redactDiagnosticsString(input);
@@ -1239,6 +1257,40 @@ describe("pulse diagnostics & fail-closed secret redaction (Review Focus #5)", (
       expect(once).toContain(REDACTED_PLACEHOLDER);
       expect(redactDiagnosticsString(once)).toBe(once);
     }
+    const multiParamDigest =
+      'Authorization: Digest username="Mufasa", realm="testrealm@host.com", nonce="dcd98b7102dd2f0e8b11d0f600bfb0c093", response="6629fae49393a05397450978507c4ef1"';
+    const redactedDigest = redactDiagnosticsString(multiParamDigest);
+    expect(redactedDigest).toBe(`Authorization: Digest ${REDACTED_PLACEHOLDER}`);
+    expect(redactedDigest).not.toContain("Mufasa");
+    expect(redactedDigest).not.toContain("dcd98b7102dd2f0e8b11d0f600bfb0c093");
+    expect(redactedDigest).not.toContain("6629fae49393a05397450978507c4ef1");
+    expect(redactDiagnosticsString(redactedDigest)).toBe(redactedDigest);
+
+    const aws4Header =
+      "Authorization: AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE/20270101, Signature=abc123def456";
+    const redactedAws4 = redactDiagnosticsString(aws4Header);
+    expect(redactedAws4).toBe(`Authorization: ${REDACTED_PLACEHOLDER}`);
+    expect(redactedAws4).not.toContain("AKIAEXAMPLE");
+    expect(redactedAws4).not.toContain("abc123def456");
+    expect(redactDiagnosticsString(redactedAws4)).toBe(redactedAws4);
+
+    const customAuth = redactDiagnosticsString("Authorization: CustomScheme my_custom_secret_42");
+    expect(customAuth).toBe(`Authorization: ${REDACTED_PLACEHOLDER}`);
+    expect(redactDiagnosticsString(customAuth)).toBe(customAuth);
+
+    const quotedJsonAuth = redactDiagnosticsString(
+      '{"Authorization": "Basic dXNlcjpwYXNz", "status": 200}',
+    );
+    expect(quotedJsonAuth).toBe(`{"Authorization": "${REDACTED_PLACEHOLDER}", "status": 200}`);
+    expect(JSON.parse(quotedJsonAuth)).toEqual({
+      Authorization: REDACTED_PLACEHOLDER,
+      status: 200,
+    });
+    expect(redactDiagnosticsString(quotedJsonAuth)).toBe(quotedJsonAuth);
+
+    expect(redactDiagnosticsString("Authorization: Basic dXNlcjpwYXNzX3N5bnRo; status=401")).toBe(
+      `Authorization: Basic ${REDACTED_PLACEHOLDER}; status=401`,
+    );
     expect(redactDiagnosticsString("Authorization: Basic dXNlcjpwYXNzX3N5bnRo")).toBe(
       `Authorization: Basic ${REDACTED_PLACEHOLDER}`,
     );

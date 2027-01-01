@@ -13,7 +13,7 @@ const PEM_PRIVATE_KEY_PATTERN =
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g;
 
 const AUTH_HEADER_PATTERN =
-  /((?<![A-Za-z0-9_.-])(?:["'])?(?:[A-Za-z0-9_.-]*[_.-])?authorization(?:["'])?\s*[:=]\s*)(?:((?:Bearer|Basic|Token|ApiKey|Digest)[ \t]+)(?:\[REDACTED\]|"[^"]*"|'[^']*'|[^\s,;}\]]+)|(?:\[REDACTED\]|"[^"]*"|'[^']*'|[^\s,;}\]]+))/gi;
+  /((?<![A-Za-z0-9_.-])(?:["'])?(?:[A-Za-z0-9_.-]*[_.-])?authorization(?:["'])?\s*[:=]\s*)(?:(")[^"]*(")|(')[^']*(')|((?:Bearer|Basic|Token|ApiKey)[ \t]+)(?:\[REDACTED\]|[^\s,;}\]]+)|(Digest[ \t]+)(?:\[REDACTED\]|[^\r\n;}\]])+|(?:\[REDACTED\]|[^\r\n;}\]])+)/gi;
 
 const BEARER_TOKEN_PATTERN = /\b(Bearer[ \t]+)(?:\[REDACTED\]|[^\s,;}"']+)/gi;
 
@@ -53,8 +53,24 @@ export function redactDiagnosticsString(input: string): string {
     .replace(PEM_PRIVATE_KEY_PATTERN, REDACTED_PLACEHOLDER)
     .replace(
       AUTH_HEADER_PATTERN,
-      (_match, prefix: string, scheme: string | undefined) =>
-        `${prefix}${scheme ?? ""}${REDACTED_PLACEHOLDER}`,
+      (
+        _match,
+        prefix: string,
+        dqOpen: string | undefined,
+        dqClose: string | undefined,
+        sqOpen: string | undefined,
+        sqClose: string | undefined,
+        singleTokenScheme: string | undefined,
+        digestScheme: string | undefined,
+      ) => {
+        if (dqOpen && dqClose) {
+          return `${prefix}"${REDACTED_PLACEHOLDER}"`;
+        }
+        if (sqOpen && sqClose) {
+          return `${prefix}'${REDACTED_PLACEHOLDER}'`;
+        }
+        return `${prefix}${singleTokenScheme ?? digestScheme ?? ""}${REDACTED_PLACEHOLDER}`;
+      },
     )
     .replace(BEARER_TOKEN_PATTERN, `$1${REDACTED_PLACEHOLDER}`)
     .replace(KV_SECRET_PATTERN, `$1${REDACTED_PLACEHOLDER}`)
