@@ -104,7 +104,7 @@ export interface CreateAeMcpServerOptions {
 }
 
 /**
- * Creates an `McpServer` configured with all 23 dedicated After Effects and vision tools
+ * Creates an `McpServer` configured with all 28 dedicated After Effects and vision tools
  * plus the live context MCP resource (`pulse://ae/live-context`).
  */
 export function createAeMcpServer(opts: CreateAeMcpServerOptions): McpServer {

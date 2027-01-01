@@ -140,7 +140,9 @@ export function bootstrapPremiereKeepAlive(): void {
     });
 
     ipcHost.start();
-    void runtime.start().catch(() => undefined);
+    void runtime.start().catch((err) => {
+      console.error("Pulse keep-alive runtime failed to start:", err);
+    });
 
     let stopped = false;
     const shutdown = (): void => {

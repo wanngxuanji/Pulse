@@ -1174,20 +1174,40 @@ function handleSetupLight(
         }
       }
 
-      if (typeof params.falloff === "string") {
-        var falloffVal = mapLightFalloffValue(params.falloff);
-        if (falloffVal !== null) {
-          setPropOnGroup(lightOpts, "ADBE Light falloffType", falloffVal);
-          appliedFields.push("falloff");
+      if (effectiveType === "parallel") {
+        var skippedFalloff: string[] = [];
+        if (typeof params.falloff === "string") {
+          skippedFalloff.push("falloff");
         }
-      }
-      if (typeof params.radius === "number") {
-        setPropOnGroup(lightOpts, "ADBE Light falloffStart", params.radius);
-        appliedFields.push("radius");
-      }
-      if (typeof params.falloffDistance === "number") {
-        setPropOnGroup(lightOpts, "ADBE Light falloffDistance", params.falloffDistance);
-        appliedFields.push("falloffDistance");
+        if (typeof params.radius === "number") {
+          skippedFalloff.push("radius");
+        }
+        if (typeof params.falloffDistance === "number") {
+          skippedFalloff.push("falloffDistance");
+        }
+        if (skippedFalloff.length > 0) {
+          warnings.push(
+            "Skipped unsupported falloff options on 'parallel' light: " +
+              skippedFalloff.join(", ") +
+              " (parallel lights do not support distance falloff).",
+          );
+        }
+      } else {
+        if (typeof params.falloff === "string") {
+          var falloffVal = mapLightFalloffValue(params.falloff);
+          if (falloffVal !== null) {
+            setPropOnGroup(lightOpts, "ADBE Light falloffType", falloffVal);
+            appliedFields.push("falloff");
+          }
+        }
+        if (typeof params.radius === "number") {
+          setPropOnGroup(lightOpts, "ADBE Light falloffStart", params.radius);
+          appliedFields.push("radius");
+        }
+        if (typeof params.falloffDistance === "number") {
+          setPropOnGroup(lightOpts, "ADBE Light falloffDistance", params.falloffDistance);
+          appliedFields.push("falloffDistance");
+        }
       }
     }
 

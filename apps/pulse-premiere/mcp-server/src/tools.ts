@@ -1191,7 +1191,7 @@ export function registerPremiereTools(
               rawSet,
             );
             warnings.push(...setResult.warnings);
-            applied = true;
+            applied = setResult.updated.reduce((sum, item) => sum + item.keyframesSet, 0) > 0;
           } else if (warnings.length === 0) {
             warnings.push(
               "No ducking keyframes overlap the target music clip; skipped applying volume automation.",

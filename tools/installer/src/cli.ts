@@ -37,8 +37,9 @@ import {
   type RunUxpBridgeOptions,
 } from "./commands/uxp-bridge.js";
 import { resolvePulsePaths } from "./paths.js";
+import { PULSE_CLI_VERSION } from "./version.js";
 
-export const PULSE_CLI_VERSION = "1.3.0";
+export { PULSE_CLI_VERSION };
 
 export type ParsedCliCommand =
   | { kind: "help" }

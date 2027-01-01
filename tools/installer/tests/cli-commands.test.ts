@@ -5,7 +5,7 @@ import path from "node:path";
 import { AE_METHODS, PREMIERE_METHODS } from "@pulse/protocol";
 import { MemorySecretStore, createPairingBundle, writeEndpointDiscovery } from "@pulse/security";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { parseCliCommand, runCli } from "../src/cli.js";
+import { PULSE_CLI_VERSION, parseCliCommand, runCli } from "../src/cli.js";
 import {
   CSXS_REGISTRY_KEYS,
   CSXS_VERSIONS,
@@ -1328,6 +1328,10 @@ describe("pulse diagnostics & fail-closed secret redaction (Review Focus #5)", (
         passphrase: "passphrase_synth_007",
         user_pin: "554433",
         pin_code: "667788",
+        rawBytes: new Uint8Array([1, 2, 3]),
+        rawInt16: new Int16Array([4, 5]),
+        rawView: new DataView(new ArrayBuffer(8)),
+        rawBuffer: new ArrayBuffer(16),
         items: [{ message: `pin=${synthPin} secret=${synthSecret}` }],
       },
     };
@@ -1361,6 +1365,10 @@ describe("pulse diagnostics & fail-closed secret redaction (Review Focus #5)", (
       "passphrase",
       "user_pin",
       "pin_code",
+      "rawBytes",
+      "rawInt16",
+      "rawView",
+      "rawBuffer",
     ]) {
       expect(nested[key]).toBe(REDACTED_PLACEHOLDER);
     }
@@ -1463,6 +1471,8 @@ describe("pulse diagnostics & fail-closed secret redaction (Review Focus #5)", (
     });
 
     expect(report.redacted).toBe(true);
+    expect(report.cliVersion).toBe(PULSE_CLI_VERSION);
+    expect(report.environment.cliVersion).toBe(PULSE_CLI_VERSION);
     expect(report.ok).toBe(false); // CEP signature failure log triggered fail
     expect(Object.keys(report.environment.safeEnv).sort()).toEqual([
       "CI",

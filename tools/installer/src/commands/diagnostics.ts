@@ -1,8 +1,7 @@
+import { PULSE_CLI_VERSION } from "../version.js";
 import { formatDoctorReport, runDoctor, type DoctorOptions, type DoctorReport } from "./doctor.js";
 
 export const REDACTED_PLACEHOLDER = "[REDACTED]";
-
-const DEFAULT_CLI_VERSION = "1.3.0";
 
 const SAFE_ENV_ALLOWLIST = ["PULSE_CLIENT_ID", "PULSE_PREMIERE_RUNTIME", "CI", "NODE_ENV"] as const;
 
@@ -85,7 +84,7 @@ function redactRecursive(value: unknown, seen: WeakSet<object>): unknown {
   if (value === null || value === undefined || typeof value !== "object") {
     return value;
   }
-  if (value instanceof Uint8Array || value instanceof ArrayBuffer) {
+  if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) {
     return REDACTED_PLACEHOLDER;
   }
   if (value instanceof Date) {
@@ -142,7 +141,7 @@ function collectSafeEnv(env: NodeJS.ProcessEnv): Record<string, string> {
 export async function runDiagnostics(options: DiagnosticsOptions = {}): Promise<DiagnosticsReport> {
   const doctorReport = await runDoctor(options);
   const generatedAt = (options.now ? options.now() : new Date()).toISOString();
-  const cliVersion = options.cliVersion ?? DEFAULT_CLI_VERSION;
+  const cliVersion = options.cliVersion ?? PULSE_CLI_VERSION;
   const platform = options.platform ?? process.platform;
   const nodeVersion = options.nodeVersion ?? process.versions.node;
   const env = options.env ?? process.env;

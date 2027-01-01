@@ -6864,6 +6864,54 @@ describe("ae.shape_ops host, operators, conversion, layer styles, and batching (
     expect(dashes?.property?.("ADBE Vector Stroke Dash 2")).toBeNull();
   });
 
+  it("uses setValueAtTime(comp.time, ...) in set_stroke_style when a stroke property is keyframed (numKeys > 0)", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const env = createShapeOpsVmHarness(bundle);
+    const shapeLayer = env.addExistingLayer("shape", "AnimatedStroke");
+    env.comp.time = 1.75;
+
+    env.dispatch(AE_METHODS.SHAPE_OPS, {
+      action: "add_group",
+      layerIndex: 1,
+      groups: [
+        {
+          name: "KeyedGroup",
+          shapes: [{ type: "rect", size: [200, 120] }],
+          stroke: { color: [1, 1, 1], width: 3 },
+        },
+      ],
+    });
+
+    const rootVectors = shapeLayer._rootVectors as MockShapePropNode;
+    const stroke = rootVectors
+      .property?.("KeyedGroup")
+      ?.property?.("ADBE Vectors Group")
+      ?.property?.("ADBE Vector Graphic - Stroke");
+    const widthProp = stroke?.property?.("ADBE Vector Stroke Width");
+    expect(widthProp).toBeTruthy();
+
+    const setAtTimeCalls: Array<{ time: number; value: unknown }> = [];
+    widthProp!.numKeys = 2;
+    widthProp!.setValue = () => {
+      throw new Error("AE Error: Cannot call setValue() on a property with keyframes");
+    };
+    widthProp!.setValueAtTime = (t: number, v: unknown) => {
+      setAtTimeCalls.push({ time: t, value: v });
+      widthProp!.value = v;
+    };
+
+    const res = env.dispatch(AE_METHODS.SHAPE_OPS, {
+      action: "set_stroke_style",
+      layerIndex: 1,
+      groupName: "KeyedGroup",
+      stroke: { width: 12 },
+    });
+
+    expect(res.ok).toBe(true);
+    expect(setAtTimeCalls).toEqual([{ time: 1.75, value: 12 }]);
+    expect(widthProp!.value).toBe(12);
+  });
+
   it("Review Focus #2: isolates & restores selection on create_from_text (3781), create_from_vector (3973), and apply_layer_style (9000-9008), rejects wrong layer types, checks numLayers, and emits 3D/track-matte warnings", async () => {
     const bundle = await fs.readFile(hostBundlePath, "utf8");
 
@@ -7994,6 +8042,71 @@ describe("ae.scene_3d host, camera rigs, lights, and comp 3D renderer (Task 2.3)
     expect(pt._lightOpts?.property("ADBE Light Cone Angle")?.value).toBe(90);
   });
 
+  it("skips hidden falloff properties on parallel lights and emits a clear warning", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const env = createScene3dVmHarness(bundle);
+
+    // 1. Creating a parallel light with falloff, radius, and falloffDistance
+    const createRes = env.dispatch(AE_METHODS.SCENE_3D, {
+      action: "setup_light",
+      createLayer: true,
+      newLayerName: "Sun Parallel",
+      lightType: "parallel",
+      castsShadows: true,
+      falloff: "smooth",
+      radius: 200,
+      falloffDistance: 500,
+    });
+    expect(createRes.ok).toBe(true);
+    const parsedCreate = AeScene3dResultSchema.parse(createRes.data);
+    expect(parsedCreate.appliedFields).toContain("castsShadows");
+    expect(parsedCreate.appliedFields).not.toContain("falloff");
+    expect(parsedCreate.appliedFields).not.toContain("radius");
+    expect(parsedCreate.appliedFields).not.toContain("falloffDistance");
+    expect(
+      parsedCreate.warnings.some(
+        (w) =>
+          w.toLowerCase().includes("parallel") &&
+          w.includes("falloff") &&
+          w.includes("radius") &&
+          w.includes("falloffDistance"),
+      ),
+    ).toBe(true);
+
+    const parallel = env.layers.find((l) => l.name === "Sun Parallel")!;
+    expect(parallel.lightType).toBe(env.LightTypeConst.PARALLEL);
+    expect(parallel._lightOpts?.property("ADBE Casts Shadows")?.value).toBe(1);
+    expect(parallel._lightOpts?.property("ADBE Light falloffType")?.value).toBe(1);
+    expect(parallel._lightOpts?.property("ADBE Light falloffStart")?.value).toBe(500);
+    expect(parallel._lightOpts?.property("ADBE Light falloffDistance")?.value).toBe(500);
+
+    // 2. Existing parallel light where writing hidden falloff properties throws -> must never call setValue
+    for (const matchName of [
+      "ADBE Light falloffType",
+      "ADBE Light falloffStart",
+      "ADBE Light falloffDistance",
+    ]) {
+      const hiddenProp = parallel._lightOpts?.property(matchName);
+      expect(hiddenProp).toBeTruthy();
+      hiddenProp!.setValue = () => {
+        throw new Error(`Hidden property ${matchName} must not be written on parallel light`);
+      };
+    }
+
+    const updateRes = env.dispatch(AE_METHODS.SCENE_3D, {
+      action: "setup_light",
+      layerName: "Sun Parallel",
+      lightType: "parallel",
+      falloff: "smooth",
+      radius: 200,
+      falloffDistance: 500,
+    });
+    expect(updateRes.ok).toBe(true);
+    const parsedUpdate = AeScene3dResultSchema.parse(updateRes.data);
+    expect(parsedUpdate.appliedFields).toEqual(["lightType"]);
+    expect(parsedUpdate.warnings.some((w) => w.toLowerCase().includes("parallel"))).toBe(true);
+  });
+
   it("supports ae.scene_3d inside ae.batch_execute without opening nested undo groups", async () => {
     const bundle = await fs.readFile(hostBundlePath, "utf8");
     const env = createScene3dVmHarness(bundle);
@@ -8746,8 +8859,10 @@ describe("AE Expanded Deterministic Motion Proofing (Task 2.5)", () => {
   interface ProofingLayerSpec {
     index: number;
     name: string;
-    kind: "text" | "shape" | "solid" | "precomp" | "null" | "camera" | "light" | "adjustment";
+    kind:
+      "text" | "shape" | "solid" | "precomp" | "av" | "null" | "camera" | "light" | "adjustment";
     enabled?: boolean;
+    hasVideo?: boolean;
     inPoint?: number;
     outPoint?: number;
     startTime?: number;
@@ -8921,6 +9036,9 @@ describe("AE Expanded Deterministic Motion Proofing (Task 2.5)", () => {
       layer.index = spec.index;
       layer.name = spec.name;
       layer.enabled = spec.enabled ?? true;
+      if (typeof spec.hasVideo === "boolean") {
+        layer.hasVideo = spec.hasVideo;
+      }
       layer.inPoint = spec.inPoint ?? 0;
       layer.outPoint = spec.outPoint ?? comp.duration;
       layer.startTime = spec.startTime ?? 0;
@@ -9610,5 +9728,30 @@ describe("AE Expanded Deterministic Motion Proofing (Task 2.5)", () => {
     expect(resB.reviewFindings.some((f) => f.code === "upscaled_vector_no_collapse")).toBe(false);
     expect(resB.reviewFindings.some((f) => f.code === "empty_boundary_frame")).toBe(false);
     expect(resB.reviewFindings.some((f) => f.code === "dead_air_hold")).toBe(false);
+  });
+
+  it("excludes audio-only AV layers (hasVideo: false) from visual checks so empty_boundary_frame still triggers", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const env = createProofingVmHarness(
+      bundle,
+      [
+        {
+          index: 1,
+          name: "Voiceover.wav",
+          kind: "av",
+          enabled: true,
+          hasVideo: false,
+          motionBlur: true,
+          inPoint: 0,
+          outPoint: 5,
+        },
+      ],
+      { width: 1920, height: 1080, duration: 5, frameRate: 30, motionBlur: false },
+    );
+
+    const res = env.runReview();
+    const emptyBoundaries = res.reviewFindings.filter((f) => f.code === "empty_boundary_frame");
+    expect(emptyBoundaries).toHaveLength(2);
+    expect(res.reviewFindings.some((f) => f.code === "motion_blur_mismatch")).toBe(false);
   });
 });

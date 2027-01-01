@@ -2181,5 +2181,51 @@ describe("@pulse/premiere-mcp tools", () => {
       expect(text).toContain("musicTarget.mediaType must be 'audio'");
       expect(invokeMock).not.toHaveBeenCalled();
     });
+
+    it("returns applied: false when SET_CLIP_MOTION reports keyframesSet: 0 (e.g., missing Volume > Level)", async () => {
+      const { client, invokeMock } = await createHarness(async (method) => {
+        if (method === PREMIERE_METHODS.GET_TIMELINE_STATE) {
+          return makeTimelineState(0, 15, 0, 15);
+        }
+        if (method === PREMIERE_METHODS.SET_CLIP_MOTION) {
+          return {
+            sequenceId: "seq-1",
+            updated: [
+              {
+                index: 0,
+                mediaType: "audio",
+                trackIndex: 1,
+                updatedProperties: [],
+                keyframesSet: 0,
+              },
+            ],
+            warnings: ["Audio component 'Volume > Level' not found on clip 'BackgroundMusic.wav'"],
+          };
+        }
+        return {};
+      });
+
+      const res = await client.callTool({
+        name: "premiere_duck_music",
+        arguments: {
+          musicTarget: { mediaType: "audio", trackIndex: 1, clipIndex: 0 },
+          speechRegions: [{ startSec: 2.0, endSec: 5.0 }],
+          dryRun: false,
+        },
+      });
+
+      expect(res.isError).toBeFalsy();
+      const body = JSON.parse(getTextBlock(res.content as ToolResultContent));
+      expect(body.dryRun).toBe(false);
+      expect(body.keyframeCount).toBeGreaterThan(0);
+      expect(body.applied).toBe(false);
+      expect(body.warnings).toContain(
+        "Audio component 'Volume > Level' not found on clip 'BackgroundMusic.wav'",
+      );
+      expect(invokeMock).toHaveBeenCalledWith(PREMIERE_METHODS.SET_CLIP_MOTION, expect.anything(), {
+        tier: "mutate",
+        timeoutMs: 75_000,
+      });
+    });
   });
 });

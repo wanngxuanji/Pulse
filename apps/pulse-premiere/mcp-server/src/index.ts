@@ -175,7 +175,7 @@ export interface CreatePremiereMcpServerOptions {
 }
 
 /**
- * Creates an `McpServer` configured with all 32 Premiere Pro & local media/SFX tools
+ * Creates an `McpServer` configured with all 33 Premiere Pro & local media/SFX tools
  * plus the live context MCP resource (`pulse://premiere/live-context`).
  */
 export function createPremiereMcpServer(opts: CreatePremiereMcpServerOptions): McpServer {

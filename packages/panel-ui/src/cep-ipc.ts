@@ -216,9 +216,26 @@ interface PendingIpcCommand {
 const DEFAULT_COMMAND_TIMEOUT_MS = 15_000;
 const INITIAL_SYNC_RETRY_MS = 300;
 const VALID_APPROVAL_DECISIONS = new Set<string>(["approve", "approve_5m", "reject"]);
+const VALID_CONNECTION_STATES = new Set<string>([
+  "listening",
+  "connected",
+  "locked",
+  "pairing_required",
+  "error",
+]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isValidSnapshotShape(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.connectionState === "string" &&
+    VALID_CONNECTION_STATES.has(value.connectionState) &&
+    "pendingApproval" in value &&
+    Array.isArray(value.connectedClients)
+  );
 }
 
 function parseEventPayload(raw: unknown): Record<string, unknown> | null {
@@ -700,7 +717,7 @@ export class CepIpcPanelController<
   private triggerSyncState(): void {
     void this.sendCommand<unknown>("sync_state")
       .then((result) => {
-        if (this.started && !this.hydrated && isRecord(result)) {
+        if (this.started && !this.hydrated && isValidSnapshotShape(result)) {
           this.applySnapshot(result as unknown as TSnapshot);
         }
       })
@@ -749,7 +766,7 @@ export class CepIpcPanelController<
       return;
     }
     const payload = parseEventPayload(event?.data);
-    if (payload === null || payload.app !== this.app || !isRecord(payload.snapshot)) {
+    if (payload === null || payload.app !== this.app || !isValidSnapshotShape(payload.snapshot)) {
       return;
     }
     this.applySnapshot(payload.snapshot as unknown as TSnapshot);

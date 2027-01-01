@@ -30,7 +30,7 @@ Author crisp, readable, physically grounded motion graphics inside Adobe After E
 - **Auto-layout & bounds (`ae_layout`):**
   - Inspect local/comp bounds with `action: "get_bounds"` (read tier).
   - Recenter anchor points without shifting pixels on screen using `action: "set_anchor"` (`anchorPreset` or `anchorPoint` with `preserveVisualPosition: true` 2D affine compensation).
-  - Align (`align_layers` against `comp`, `selection`, `title_safe`, or `action_safe` with `marginPx`), distribute (`distribute_layers` by `gaps` or `centers`), and resize compositions (`resize_comp` with `anchorPin` and `scaleLayers`).
+  - Align (`align_layers` against `comp`, `selection`, `safe_title`, or `safe_action` with `marginPx`), distribute (`distribute_layers` by `gaps` or `centers`), and resize compositions (`resize_comp` with `anchorPin` and `scaleLayers`).
 - **Multi-group vector authoring & layer styles (`ae_shape_ops`):**
   - Build complex vector shapes with `add_group` (ordered front-to-back, optional `originCompTopLeft: true` for `[0, 0]` comp top-left coordinates), configure dashes/caps/joins (`set_stroke_style`), convert layers (`create_from_text`, `create_from_vector`), or apply Layer Styles (`apply_layer_style`: `drop_shadow`, `inner_shadow`, `outer_glow`, `inner_glow`, `bevel_emboss`, `satin`, `color_overlay`, `gradient_overlay`, `stroke`).
   - Add any of the 10 shape operators with `add_operator`: `trim_paths`, `repeater`, `round_corners`, `merge_paths`, `offset_paths`, `wiggle_paths`, `wiggle_transform`, `pucker_bloat`, `twist`, `zig_zag`.

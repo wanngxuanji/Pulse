@@ -769,4 +769,110 @@ describe("Review Focus #3 — Malformed CSEvent Resilience & Command Correlation
     await panel.stop();
     host.stop();
   });
+
+  it("ignores malformed or partial IPC snapshots on state events and sync_state until a valid snapshot arrives", async () => {
+    const bus = createMockCepBus();
+    const events = getCepIpcEventTypes("after-effects");
+    const initial = createInitialSnapshot({
+      connectionState: "pairing_required",
+      port: null,
+      connectedClients: [],
+      pendingApproval: null,
+    });
+
+    const panel = new CepIpcPanelController({
+      app: "after-effects",
+      bus,
+      initialSnapshot: initial,
+      panelId: "panel-validate",
+      role: "panel",
+      commandTimeoutMs: 5_000,
+    });
+
+    const listener = vi.fn();
+    const unsubscribe = panel.subscribe(listener);
+
+    // Intercept initial sync_state and return a malformed snapshot response
+    let syncRequestId: string | null = null;
+    const syncSpy = (evt: CepIpcEventLike) => {
+      if (typeof evt.data === "string") {
+        const parsed = JSON.parse(evt.data) as Record<string, unknown>;
+        if (parsed.command === "sync_state" && typeof parsed.requestId === "string") {
+          syncRequestId = parsed.requestId;
+        }
+      }
+    };
+    bus.addEventListener(events.command, syncSpy);
+
+    await panel.start();
+    bus.removeEventListener(events.command, syncSpy);
+
+    expect(syncRequestId).not.toBeNull();
+    bus.dispatchEvent({
+      type: events.response,
+      data: JSON.stringify({
+        app: "after-effects",
+        requestId: syncRequestId,
+        ok: true,
+        result: { broken: true },
+      }),
+    });
+    await Promise.resolve();
+
+    expect(panel.getSnapshot()).toEqual(initial);
+    expect(listener).not.toHaveBeenCalled();
+
+    const presenceBefore = bus.dispatchedEvents.filter(
+      (evt) => evt.type === events.presence,
+    ).length;
+
+    // Dispatch malformed/partial state events -> all must be ignored cleanly
+    const badSnapshots: unknown[] = [
+      { broken: true },
+      { connectionState: "bogus_state", pendingApproval: null, connectedClients: [] },
+      { connectionState: "listening", connectedClients: [] }, // missing pendingApproval
+      { connectionState: "listening", pendingApproval: null, connectedClients: "not-an-array" },
+    ];
+    for (const bad of badSnapshots) {
+      bus.dispatchEvent({
+        type: events.state,
+        data: JSON.stringify({ app: "after-effects", snapshot: bad }),
+      });
+    }
+
+    expect(panel.getSnapshot()).toEqual(initial);
+    expect(listener).not.toHaveBeenCalled();
+    expect(bus.dispatchedEvents.filter((evt) => evt.type === events.presence).length).toBe(
+      presenceBefore,
+    );
+
+    // Now dispatch a valid snapshot -> panel hydrates, updates state, notifies, and re-announces presence
+    const valid = createInitialSnapshot({
+      connectionState: "connected",
+      port: 19422,
+      connectedClients: ["claude-code"],
+      pendingApproval: null,
+    });
+    bus.dispatchEvent({
+      type: events.state,
+      data: JSON.stringify({ app: "after-effects", snapshot: valid }),
+    });
+
+    expect(panel.getSnapshot()).toEqual(valid);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(bus.dispatchedEvents.filter((evt) => evt.type === events.presence).length).toBe(
+      presenceBefore + 1,
+    );
+
+    // Subsequent malformed snapshot must NOT overwrite the valid snapshot
+    bus.dispatchEvent({
+      type: events.state,
+      data: JSON.stringify({ app: "after-effects", snapshot: { broken: true } }),
+    });
+    expect(panel.getSnapshot()).toEqual(valid);
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    unsubscribe();
+    await panel.stop();
+  });
 });

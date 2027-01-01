@@ -114,13 +114,25 @@ function assertNoUnscriptableGradient(params: Record<string, unknown>): void {
   }
 }
 
-function setPropOnGroup(group: AePropertyGroup | null, matchName: string, value: unknown): void {
+function setPropOnGroup(
+  group: AePropertyGroup | null,
+  matchName: string,
+  value: unknown,
+  evalTime?: number,
+): void {
   if (!group) {
     return;
   }
   var prop = group.property(matchName);
   if (prop && prop.propertyType === PropertyType.PROPERTY) {
-    (prop as AeProperty).setValue(value);
+    var aeProp = prop as AeProperty;
+    var hasKeys = typeof aeProp.numKeys === "number" && aeProp.numKeys > 0;
+    var hasEvalTime = typeof evalTime === "number" && isFinite(evalTime);
+    if (hasKeys && hasEvalTime) {
+      aeProp.setValueAtTime(evalTime as number, value);
+    } else {
+      aeProp.setValue(value);
+    }
   }
 }
 
@@ -198,26 +210,30 @@ function copyVec2Array(raw: unknown): number[][] {
   return out;
 }
 
-function applyStrokeStyle(strokeGroup: AePropertyGroup, spec: Record<string, unknown>): void {
+function applyStrokeStyle(
+  strokeGroup: AePropertyGroup,
+  spec: Record<string, unknown>,
+  evalTime?: number,
+): void {
   if (isArray(spec.color)) {
-    setPropOnGroup(strokeGroup, "ADBE Vector Stroke Color", spec.color);
+    setPropOnGroup(strokeGroup, "ADBE Vector Stroke Color", spec.color, evalTime);
   }
   if (typeof spec.width === "number") {
-    setPropOnGroup(strokeGroup, "ADBE Vector Stroke Width", spec.width);
+    setPropOnGroup(strokeGroup, "ADBE Vector Stroke Width", spec.width, evalTime);
   }
   if (typeof spec.opacity === "number") {
-    setPropOnGroup(strokeGroup, "ADBE Vector Stroke Opacity", spec.opacity);
+    setPropOnGroup(strokeGroup, "ADBE Vector Stroke Opacity", spec.opacity, evalTime);
   }
   var capVal = mapLineCap(spec.lineCap);
   if (capVal !== null) {
-    setPropOnGroup(strokeGroup, "ADBE Vector Stroke Line Cap", capVal);
+    setPropOnGroup(strokeGroup, "ADBE Vector Stroke Line Cap", capVal, evalTime);
   }
   var joinVal = mapLineJoin(spec.lineJoin);
   if (joinVal !== null) {
-    setPropOnGroup(strokeGroup, "ADBE Vector Stroke Line Join", joinVal);
+    setPropOnGroup(strokeGroup, "ADBE Vector Stroke Line Join", joinVal, evalTime);
   }
   if (typeof spec.miterLimit === "number") {
-    setPropOnGroup(strokeGroup, "ADBE Vector Stroke Miter Limit", spec.miterLimit);
+    setPropOnGroup(strokeGroup, "ADBE Vector Stroke Miter Limit", spec.miterLimit, evalTime);
   }
 
   var hasDashes = isArray(spec.dashes);
@@ -252,8 +268,15 @@ function applyStrokeStyle(strokeGroup: AePropertyGroup, spec: Record<string, unk
         if (!offsetProp) {
           offsetProp = dashesGroup.addProperty("ADBE Vector Stroke Offset") as AeProperty;
         }
-        if (offsetProp && typeof offsetProp.setValue === "function") {
-          offsetProp.setValue(spec.dashOffset);
+        if (offsetProp) {
+          var offsetHasKeys = typeof offsetProp.numKeys === "number" && offsetProp.numKeys > 0;
+          var offsetHasTime = typeof evalTime === "number" && isFinite(evalTime);
+          var canSetAtTime = typeof offsetProp.setValueAtTime === "function";
+          if (offsetHasKeys && offsetHasTime && canSetAtTime) {
+            offsetProp.setValueAtTime(evalTime as number, spec.dashOffset);
+          } else if (typeof offsetProp.setValue === "function") {
+            offsetProp.setValue(spec.dashOffset);
+          }
         }
       }
     }
@@ -821,7 +844,7 @@ export function handleShapeOps(
 
         if (grpSpec.stroke && typeof grpSpec.stroke === "object") {
           var strokeGroup = contents.addProperty("ADBE Vector Graphic - Stroke") as AePropertyGroup;
-          applyStrokeStyle(strokeGroup, grpSpec.stroke as Record<string, unknown>);
+          applyStrokeStyle(strokeGroup, grpSpec.stroke as Record<string, unknown>, comp.time);
         }
 
         if (isArray(grpSpec.operators)) {
@@ -949,7 +972,7 @@ export function handleShapeOps(
       app.beginUndoGroup("Pulse: ae.shape_ops");
     }
     try {
-      applyStrokeStyle(targetStroke, params.stroke as Record<string, unknown>);
+      applyStrokeStyle(targetStroke, params.stroke as Record<string, unknown>, comp.time);
     } finally {
       if (manageUndo) {
         app.endUndoGroup();

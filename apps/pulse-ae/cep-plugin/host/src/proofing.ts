@@ -51,7 +51,7 @@ function roundTo2(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
-function isVisualLayerType(layerType: string): boolean {
+function isVisualLayerType(layer: AeLayer, layerType: string): boolean {
   if (layerType === "camera") {
     return false;
   }
@@ -63,6 +63,12 @@ function isVisualLayerType(layerType: string): boolean {
   }
   if (layerType === "adjustment") {
     return false;
+  }
+  if (layerType === "av") {
+    var hasVideoFlag = readLayerBoolSafe(layer, "hasVideo");
+    if (hasVideoFlag === false) {
+      return false;
+    }
   }
   return true;
 }
@@ -219,7 +225,7 @@ function readOpacityAtTimeSafe(transform: AePropertyGroup | null, time: number):
 
 function readLayerBoolSafe(
   layer: AeLayer,
-  key: "solo" | "shy" | "locked" | "motionBlur" | "collapseTransformation",
+  key: "solo" | "shy" | "locked" | "motionBlur" | "collapseTransformation" | "hasVideo",
 ): boolean | undefined {
   try {
     var val = layer[key];
@@ -773,7 +779,7 @@ export function runDeterministicMotionReview(
     }
 
     var layerType = detectLayerType(layer);
-    var isVisual = isVisualLayerType(layerType);
+    var isVisual = isVisualLayerType(layer, layerType);
     var transform = getTransformGroup(layer);
     var isFlaggedOffScreen = false;
     var midT = clampNumber((layer.inPoint + layer.outPoint) / 2, 0, compDuration);
