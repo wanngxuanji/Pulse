@@ -21,6 +21,9 @@ export function PulsePanelApp({
   approveAllUntil,
   activePairing,
   liveContext,
+  hasActiveProject,
+  lockedRefusedCount,
+  mcpConfigJson,
   isRefreshingContext,
   onRefreshContext,
   onQuickAction,
@@ -41,6 +44,17 @@ export function PulsePanelApp({
     () =>
       actionLogs.filter((entry) => entry.status === "error" || entry.status === "blocked").length,
     [actionLogs],
+  );
+
+  const effectiveLockedRefusedCount = useMemo(
+    () =>
+      lockedRefusedCount ??
+      actionLogs.filter(
+        (entry) =>
+          entry.status === "blocked" &&
+          /\block(?:ed)?\b/i.test(entry.errorMessage ?? entry.summary),
+      ).length,
+    [actionLogs, lockedRefusedCount],
   );
 
   let activeView = null;
@@ -83,6 +97,9 @@ export function PulsePanelApp({
     pendingApproval,
     approveAllUntil,
     liveContext,
+    hasActiveProject,
+    lockedRefusedCount: effectiveLockedRefusedCount,
+    mcpConfigJson,
     isRefreshingContext,
     onRefreshContext,
     onQuickAction,
@@ -97,7 +114,7 @@ export function PulsePanelApp({
 
 export { ActionLogView } from "./components/ActionLogView.js";
 export { LiveContextBar } from "./components/LiveContextBar.js";
-export { PanelShell } from "./components/PanelShell.js";
+export { PanelShell, buildDefaultMcpConfigSnippet } from "./components/PanelShell.js";
 export { PluginCatalogView } from "./components/PluginCatalogView.js";
 export { SecuritySettingsView } from "./components/SecuritySettingsView.js";
 export type {

@@ -45,6 +45,9 @@ export interface PulsePanelProps {
   approveAllUntil?: number | null;
   activePairing: ActivePairingDisplay | null;
   liveContext?: LiveContextSummary | null;
+  hasActiveProject?: boolean;
+  lockedRefusedCount?: number;
+  mcpConfigJson?: string;
   isRefreshingContext?: boolean;
   onRefreshContext?: () => void | Promise<void>;
   onQuickAction?: () => void | Promise<void>;
@@ -70,6 +73,9 @@ export interface PanelShellProps {
   pendingApproval: ApprovalRequest | null;
   approveAllUntil?: number | null;
   liveContext?: LiveContextSummary | null;
+  hasActiveProject?: boolean;
+  lockedRefusedCount?: number;
+  mcpConfigJson?: string;
   isRefreshingContext?: boolean;
   onRefreshContext?: () => void | Promise<void>;
   onQuickAction?: () => void | Promise<void>;
