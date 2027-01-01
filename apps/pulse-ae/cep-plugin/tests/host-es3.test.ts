@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { deflateSync, inflateSync } from "node:zlib";
 import {
   AE_METHODS,
+  AeBatchExecuteResultSchema,
   AeCaptureFrameResultSchema,
   AeCompDetailResultSchema,
   AeGetEditContextResultSchema,
@@ -8723,5 +8724,891 @@ describe("AE rich text characterRanges, ae.list_fonts, and ae.sample_comp (Task 
     expect(receipts[0]?.result?.totalCount).toBe(2);
     expect(receipts[1]?.ok).toBe(true);
     expect((receipts[1]?.result?.samples as unknown[]).length).toBe(2);
+  });
+});
+
+describe("AE Expanded Deterministic Motion Proofing (Task 2.5)", () => {
+  interface ProofingPropSpec {
+    value: unknown;
+    keyframes?: Array<{
+      time: number;
+      value: unknown;
+      inInterp?: number;
+      outInterp?: number;
+    }>;
+    expressionEnabled?: boolean;
+    expression?: string;
+    expressionError?: string;
+    dimensionsSeparated?: boolean;
+    throwOnValue?: boolean;
+  }
+
+  interface ProofingLayerSpec {
+    index: number;
+    name: string;
+    kind: "text" | "shape" | "solid" | "precomp" | "null" | "camera" | "light" | "adjustment";
+    enabled?: boolean;
+    inPoint?: number;
+    outPoint?: number;
+    startTime?: number;
+    parentIndex?: number;
+    solo?: boolean;
+    shy?: boolean;
+    locked?: boolean;
+    motionBlur?: boolean;
+    collapseTransformation?: boolean;
+    localRect?: { left: number; top: number; width: number; height: number };
+    anchor?: ProofingPropSpec;
+    position?: ProofingPropSpec;
+    posX?: ProofingPropSpec;
+    posY?: ProofingPropSpec;
+    scale?: ProofingPropSpec;
+    rotation?: ProofingPropSpec;
+    opacity?: ProofingPropSpec;
+    effectExpressionError?: string;
+    effectKeyframes?: Array<{ time: number; value: unknown }>;
+    effectExpressionEnabled?: boolean;
+    textDoc?: { text: string; fontSize?: number };
+  }
+
+  function createProofingVmHarness(
+    bundle: string,
+    specs: ProofingLayerSpec[],
+    compOpts?: {
+      width?: number;
+      height?: number;
+      duration?: number;
+      frameRate?: number;
+      motionBlur?: boolean;
+    },
+  ) {
+    const PropertyTypeConst = { PROPERTY: 6212, INDEXED_GROUP: 6213, NAMED_GROUP: 6214 };
+    const PropertyValueTypeConst = {
+      NO_VALUE: 6412,
+      ThreeD_SPATIAL: 6413,
+      ThreeD: 6414,
+      TwoD_SPATIAL: 6415,
+      TwoD: 6416,
+      OneD: 6417,
+      TEXT_DOCUMENT: 6424,
+    };
+    const KeyframeInterpolationTypeConst = { LINEAR: 6612, BEZIER: 6613, HOLD: 6614 };
+
+    class MockCompItem {
+      id = 1;
+      name = "ProofComp";
+      width = compOpts?.width ?? 1920;
+      height = compOpts?.height ?? 1080;
+      frameRate = compOpts?.frameRate ?? 30;
+      duration = compOpts?.duration ?? 5;
+      pixelAspect = 1;
+      time = 0;
+      motionBlur = compOpts?.motionBlur ?? false;
+      _layers: Array<Record<string, unknown>> = [];
+      selectedLayers: Array<Record<string, unknown>> = [];
+      get numLayers() {
+        return this._layers.length;
+      }
+      layer(idx: number) {
+        return this._layers[idx - 1] ?? null;
+      }
+    }
+
+    class MockAVLayer {}
+    class MockTextLayer extends MockAVLayer {}
+    class MockShapeLayer extends MockAVLayer {}
+    class MockCameraLayer {}
+    class MockLightLayer {}
+
+    function evalKeyframesAtTime(
+      keyframes: Array<{ time: number; value: unknown }>,
+      t: number,
+    ): unknown {
+      if (keyframes.length === 0) return undefined;
+      if (t <= keyframes[0]!.time) return keyframes[0]!.value;
+      const last = keyframes[keyframes.length - 1]!;
+      if (t >= last.time) return last.value;
+      for (let i = 0; i < keyframes.length - 1; i += 1) {
+        const a = keyframes[i]!;
+        const b = keyframes[i + 1]!;
+        if (t >= a.time && t <= b.time) {
+          const span = b.time - a.time;
+          const frac = span > 0 ? (t - a.time) / span : 0;
+          if (typeof a.value === "number" && typeof b.value === "number") {
+            return a.value + (b.value - a.value) * frac;
+          }
+          if (Array.isArray(a.value) && Array.isArray(b.value)) {
+            return a.value.map((v, idx) => {
+              const bv = (b.value as number[])[idx] ?? v;
+              return (v as number) + (bv - (v as number)) * frac;
+            });
+          }
+          return a.value;
+        }
+      }
+      return last.value;
+    }
+
+    function makeMockProp(
+      name: string,
+      matchName: string,
+      valueType: number,
+      spec: ProofingPropSpec,
+    ) {
+      const kfs = spec.keyframes ?? [];
+      const prop: Record<string, unknown> = {
+        name,
+        matchName,
+        propertyIndex: 1,
+        propertyType: PropertyTypeConst.PROPERTY,
+        propertyValueType: valueType,
+        numKeys: kfs.length,
+        expressionEnabled: spec.expressionEnabled ?? false,
+        expression: spec.expression ?? "",
+        expressionError: spec.expressionError ?? "",
+        dimensionsSeparated: spec.dimensionsSeparated ?? false,
+        valueAtTime(t: number) {
+          if (kfs.length > 0) {
+            return evalKeyframesAtTime(kfs, t);
+          }
+          return spec.value;
+        },
+        keyTime(k: number) {
+          return kfs[k - 1]!.time;
+        },
+        keyValue(k: number) {
+          return kfs[k - 1]!.value;
+        },
+        keyInInterpolationType(k: number) {
+          return kfs[k - 1]?.inInterp ?? KeyframeInterpolationTypeConst.LINEAR;
+        },
+        keyOutInterpolationType(k: number) {
+          return kfs[k - 1]?.outInterp ?? KeyframeInterpolationTypeConst.LINEAR;
+        },
+      };
+      if (spec.throwOnValue) {
+        Object.defineProperty(prop, "value", {
+          get() {
+            throw new Error("Position dimensions are separated");
+          },
+          enumerable: true,
+        });
+      } else {
+        prop.value = spec.value;
+      }
+      return prop;
+    }
+
+    const textDocReadCounts = new Map<number, number>();
+    const textDocValueAtTimeCounts = new Map<number, number>();
+
+    const comp = new MockCompItem();
+    const layersByIndex = new Map<number, Record<string, unknown>>();
+
+    for (const spec of specs) {
+      const proto =
+        spec.kind === "text"
+          ? MockTextLayer.prototype
+          : spec.kind === "shape"
+            ? MockShapeLayer.prototype
+            : spec.kind === "camera"
+              ? MockCameraLayer.prototype
+              : spec.kind === "light"
+                ? MockLightLayer.prototype
+                : MockAVLayer.prototype;
+
+      const layer = Object.create(proto) as Record<string, unknown>;
+      layer.index = spec.index;
+      layer.name = spec.name;
+      layer.enabled = spec.enabled ?? true;
+      layer.inPoint = spec.inPoint ?? 0;
+      layer.outPoint = spec.outPoint ?? comp.duration;
+      layer.startTime = spec.startTime ?? 0;
+      layer.parent = null;
+      layer.solo = spec.solo ?? false;
+      layer.shy = spec.shy ?? false;
+      layer.locked = spec.locked ?? false;
+      layer.motionBlur = spec.motionBlur ?? false;
+      layer.collapseTransformation = spec.collapseTransformation ?? spec.kind === "shape";
+      layer.adjustmentLayer = spec.kind === "adjustment";
+      layer.nullLayer = spec.kind === "null";
+
+      if (spec.kind === "solid") {
+        layer.source = {
+          width: comp.width,
+          height: comp.height,
+          mainSource: { color: [0, 0, 0] },
+        };
+      } else if (spec.kind === "precomp") {
+        const subComp = new MockCompItem();
+        subComp.id = 100 + spec.index;
+        subComp.name = `${spec.name}_SourceComp`;
+        layer.source = subComp;
+      } else {
+        layer.source = null;
+      }
+
+      if (spec.localRect) {
+        const lr = spec.localRect;
+        layer.sourceRectAtTime = () => ({ ...lr });
+      }
+
+      const anchorProp = makeMockProp(
+        "Anchor Point",
+        "ADBE Anchor Point",
+        PropertyValueTypeConst.TwoD,
+        spec.anchor ?? { value: [0, 0] },
+      );
+      const posProp = makeMockProp(
+        "Position",
+        "ADBE Position",
+        PropertyValueTypeConst.TwoD_SPATIAL,
+        spec.position ?? { value: [960, 540] },
+      );
+      const posXProp = makeMockProp(
+        "X Position",
+        "ADBE Position_0",
+        PropertyValueTypeConst.OneD,
+        spec.posX ?? { value: 960 },
+      );
+      const posYProp = makeMockProp(
+        "Y Position",
+        "ADBE Position_1",
+        PropertyValueTypeConst.OneD,
+        spec.posY ?? { value: 540 },
+      );
+      const scaleProp = makeMockProp(
+        "Scale",
+        "ADBE Scale",
+        PropertyValueTypeConst.TwoD,
+        spec.scale ?? { value: [100, 100] },
+      );
+      const rotProp = makeMockProp(
+        "Rotation",
+        "ADBE Rotate Z",
+        PropertyValueTypeConst.OneD,
+        spec.rotation ?? { value: 0 },
+      );
+      const opacityProp = makeMockProp(
+        "Opacity",
+        "ADBE Opacity",
+        PropertyValueTypeConst.OneD,
+        spec.opacity ?? { value: 100 },
+      );
+
+      const transformOrdered = [anchorProp, posProp, scaleProp, rotProp, opacityProp];
+      if (spec.position?.dimensionsSeparated) {
+        transformOrdered.push(posXProp, posYProp);
+      }
+      const transformByName: Record<string, Record<string, unknown>> = {
+        "ADBE Anchor Point": anchorProp,
+        "ADBE Position": posProp,
+        "ADBE Position_0": posXProp,
+        "ADBE Position_1": posYProp,
+        "ADBE Scale": scaleProp,
+        "ADBE Rotate Z": rotProp,
+        "ADBE Opacity": opacityProp,
+      };
+      const transformGroup = {
+        name: "Transform",
+        matchName: "ADBE Transform Group",
+        propertyIndex: 1,
+        propertyType: PropertyTypeConst.NAMED_GROUP,
+        numProperties: transformOrdered.length,
+        property(key: string | number) {
+          if (typeof key === "number") return transformOrdered[key - 1] ?? null;
+          return transformByName[key] ?? null;
+        },
+      };
+
+      const effectParam = makeMockProp(
+        "Blurriness",
+        "ADBE Gaussian Blur 2-0001",
+        PropertyValueTypeConst.OneD,
+        {
+          value: 10,
+          expressionError: spec.effectExpressionError ?? "",
+          expressionEnabled: spec.effectExpressionEnabled ?? false,
+          keyframes: spec.effectKeyframes ?? [],
+        },
+      );
+      const effectGroup = {
+        name: "Gaussian Blur",
+        matchName: "ADBE Gaussian Blur 2",
+        propertyIndex: 1,
+        propertyType: PropertyTypeConst.NAMED_GROUP,
+        numProperties: 1,
+        property(key: string | number) {
+          return key === 1 || key === "ADBE Gaussian Blur 2-0001" ? effectParam : null;
+        },
+      };
+      const hasEffect =
+        Boolean(spec.effectExpressionError) ||
+        Boolean(spec.effectExpressionEnabled) ||
+        (spec.effectKeyframes !== undefined && spec.effectKeyframes.length > 0);
+      const effectParade = {
+        name: "Effects",
+        matchName: "ADBE Effect Parade",
+        propertyIndex: 2,
+        propertyType: PropertyTypeConst.INDEXED_GROUP,
+        numProperties: hasEffect ? 1 : 0,
+        property(key: string | number) {
+          if (!hasEffect) return null;
+          return key === 1 || key === "ADBE Gaussian Blur 2" ? effectGroup : null;
+        },
+      };
+
+      let textGroup: Record<string, unknown> | null = null;
+      if (spec.kind === "text") {
+        textDocReadCounts.set(spec.index, 0);
+        textDocValueAtTimeCounts.set(spec.index, 0);
+        const docVal = {
+          text: spec.textDoc?.text ?? "Hello",
+          fontSize: spec.textDoc?.fontSize ?? 48,
+        };
+        const sourceTextProp: Record<string, unknown> = {
+          name: "Source Text",
+          matchName: "ADBE Text Document",
+          propertyIndex: 1,
+          propertyType: PropertyTypeConst.PROPERTY,
+          propertyValueType: PropertyValueTypeConst.TEXT_DOCUMENT,
+          numKeys: 0,
+          expressionEnabled: false,
+          expression: "",
+          expressionError: "",
+          valueAtTime() {
+            textDocValueAtTimeCounts.set(
+              spec.index,
+              (textDocValueAtTimeCounts.get(spec.index) ?? 0) + 1,
+            );
+            return docVal;
+          },
+        };
+        Object.defineProperty(sourceTextProp, "value", {
+          get() {
+            textDocReadCounts.set(spec.index, (textDocReadCounts.get(spec.index) ?? 0) + 1);
+            return docVal;
+          },
+          enumerable: true,
+        });
+        textGroup = {
+          name: "Text",
+          matchName: "ADBE Text Properties",
+          propertyIndex: 3,
+          propertyType: PropertyTypeConst.NAMED_GROUP,
+          numProperties: 1,
+          property(key: string | number) {
+            return key === 1 || key === "ADBE Text Document" ? sourceTextProp : null;
+          },
+        };
+      }
+
+      layer.numProperties = textGroup ? 3 : 2;
+      layer.property = (key: string | number) => {
+        if (key === "ADBE Transform Group" || key === "Transform") return transformGroup;
+        if (key === "ADBE Effect Parade") return effectParade;
+        if (key === "ADBE Text Properties") return textGroup;
+        return null;
+      };
+
+      comp._layers.push(layer);
+      layersByIndex.set(spec.index, layer);
+    }
+
+    for (const spec of specs) {
+      if (spec.parentIndex !== undefined) {
+        const child = layersByIndex.get(spec.index);
+        const parent = layersByIndex.get(spec.parentIndex);
+        if (child && parent) {
+          child.parent = parent;
+        }
+      }
+    }
+
+    const undoEvents: string[] = [];
+    const sandbox: Record<string, unknown> = {
+      CompItem: MockCompItem,
+      AVLayer: MockAVLayer,
+      TextLayer: MockTextLayer,
+      ShapeLayer: MockShapeLayer,
+      CameraLayer: MockCameraLayer,
+      LightLayer: MockLightLayer,
+      PropertyType: PropertyTypeConst,
+      PropertyValueType: PropertyValueTypeConst,
+      KeyframeInterpolationType: KeyframeInterpolationTypeConst,
+      $: { global: {} as Record<string, unknown> },
+      app: {
+        version: "27.0.0",
+        project: {
+          file: { name: "Proof.aep", fsName: "D:\\Projects\\Proof.aep" },
+          numItems: 1,
+          activeItem: comp,
+          item(i: number) {
+            return i === 1 ? comp : null;
+          },
+          itemByID(id: number) {
+            return id === 1 ? comp : null;
+          },
+        },
+        beginUndoGroup(name: string) {
+          undoEvents.push(`begin:${name}`);
+        },
+        endUndoGroup() {
+          undoEvents.push("end");
+        },
+      },
+    };
+
+    const vmCtx = vm.createContext(sandbox);
+    vm.runInContext(
+      [
+        "delete Array.prototype.indexOf;",
+        "delete Array.prototype.forEach;",
+        "delete Array.prototype.map;",
+        "delete Array.prototype.filter;",
+        "delete Array.isArray;",
+        "delete Object.keys;",
+        "delete String.prototype.trim;",
+      ].join("\n"),
+      vmCtx,
+    );
+    vm.runInContext(bundle, vmCtx);
+    const dispatchFn = (sandbox.$ as { global: Record<string, unknown> }).global
+      .__pulseAeDispatch as (payload: string) => string;
+
+    const runReview = () => {
+      const raw = dispatchFn(
+        JSON.stringify({
+          method: AE_METHODS.BATCH_EXECUTE,
+          params: {
+            reviewMotion: true,
+            steps: [{ method: AE_METHODS.GET_PROJECT_STATE, params: {} }],
+          },
+        }),
+      );
+      const parsed = JSON.parse(raw) as {
+        ok: boolean;
+        data?: Record<string, unknown>;
+        error?: { code: string; message: string };
+      };
+      expect(parsed.ok).toBe(true);
+      return AeBatchExecuteResultSchema.parse(parsed.data);
+    };
+
+    return {
+      comp,
+      undoEvents,
+      textDocReadCounts,
+      textDocValueAtTimeCounts,
+      runReview,
+      KeyframeInterpolationTypeConst,
+    };
+  }
+
+  it("Review Focus #4: enforces AE 27.0 TextDocument crash guard across 12 text layers (<=1 read/layer, <=10 total, 0 valueAtTime, sourceRectAtTime fallback on layers #11-#12)", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const specs: ProofingLayerSpec[] = [];
+    for (let i = 1; i <= 12; i += 1) {
+      const isBeyondCap = i > 10;
+      specs.push({
+        index: i,
+        name: `Text_${i}`,
+        kind: "text",
+        inPoint: 0,
+        outPoint: 10,
+        position: {
+          value: [100 + ((i - 1) % 4) * 450, 150 + Math.floor((i - 1) / 4) * 300],
+          keyframes: [
+            {
+              time: 0,
+              value: [100 + ((i - 1) % 4) * 450, 150 + Math.floor((i - 1) / 4) * 300],
+              inInterp: 6613,
+              outInterp: 6613,
+            },
+            {
+              time: 5,
+              value: [120 + ((i - 1) % 4) * 450, 150 + Math.floor((i - 1) / 4) * 300],
+              inInterp: 6613,
+              outInterp: 6613,
+            },
+            {
+              time: 10,
+              value: [100 + ((i - 1) % 4) * 450, 150 + Math.floor((i - 1) / 4) * 300],
+              inInterp: 6613,
+              outInterp: 6613,
+            },
+          ],
+        },
+        localRect: {
+          left: 0,
+          top: 0,
+          width: 200,
+          // Layers #11 and #12 have small visual height (< 23.76px) to verify sourceRectAtTime fallback!
+          height: isBeyondCap ? 16 : 60,
+        },
+        textDoc: {
+          text:
+            i === 2 ? "This sentence has way too many characters for a tiny visible window!" : "Hi",
+          // Layer #1 has small fontSize (< 23.76px) caught via single-shot doc read
+          fontSize: i === 1 ? 18 : 48,
+        },
+      });
+    }
+
+    const env = createProofingVmHarness(bundle, specs, {
+      width: 1920,
+      height: 1080,
+      duration: 10,
+    });
+    const batchResult = env.runReview();
+
+    let totalReads = 0;
+    let totalValueAtTimeCalls = 0;
+    for (let i = 1; i <= 12; i += 1) {
+      const reads = env.textDocReadCounts.get(i) ?? 0;
+      const vat = env.textDocValueAtTimeCounts.get(i) ?? 0;
+      expect(reads).toBeLessThanOrEqual(1);
+      expect(vat).toBe(0);
+      totalReads += reads;
+      totalValueAtTimeCalls += vat;
+    }
+
+    expect(totalReads).toBeLessThanOrEqual(10);
+    expect(totalReads).toBe(10);
+    expect(env.textDocReadCounts.get(11)).toBe(0);
+    expect(env.textDocReadCounts.get(12)).toBe(0);
+    expect(totalValueAtTimeCalls).toBe(0);
+
+    // Layers #1, #11, and #12 all emit small_text (#1 via fontSize, #11 & #12 via sourceRectAtTime!)
+    const smallTextLayers = batchResult.reviewFindings
+      .filter((f) => f.code === "small_text")
+      .map((f) => f.layerIndex);
+    expect(smallTextLayers).toContain(1);
+    expect(smallTextLayers).toContain(11);
+    expect(smallTextLayers).toContain(12);
+    expect(smallTextLayers).not.toContain(3);
+  });
+
+  it("Review Focus #5: preserves all 5 legacy reviewMotion checks and uses shared 2D affine computeLayerCompBounds for rotated/scaled/parented bbox_clipping and bbox_overlap", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+
+    // 1. Legacy 5 checks parity
+    const legacyEnv = createProofingVmHarness(
+      bundle,
+      [
+        {
+          index: 1,
+          name: "ZeroDur",
+          kind: "solid",
+          inPoint: 2,
+          outPoint: 2,
+          position: { value: [960, 540] },
+        },
+        {
+          index: 2,
+          name: "Offscreen",
+          kind: "solid",
+          inPoint: 0,
+          outPoint: 5,
+          position: { value: [-300, 540] },
+        },
+        {
+          index: 3,
+          name: "LinearMoved",
+          kind: "solid",
+          inPoint: 0,
+          outPoint: 5,
+          position: { value: [960, 540] },
+          opacity: {
+            value: 100,
+            keyframes: [
+              { time: 0, value: 0, inInterp: 6612, outInterp: 6612 },
+              { time: 1, value: 100, inInterp: 6612, outInterp: 6612 },
+            ],
+          },
+          effectExpressionError: "ReferenceError: badVar is not defined",
+        },
+        {
+          index: 4,
+          name: "UnisonThird",
+          kind: "solid",
+          inPoint: 0,
+          outPoint: 5,
+          position: { value: [960, 540] },
+        },
+      ],
+      { width: 1920, height: 1080, duration: 5 },
+    );
+
+    const legacyResult = legacyEnv.runReview();
+    const legacyCodes = legacyResult.reviewFindings.map((f) => f.code);
+    expect(legacyCodes).toContain("zero_duration_layer");
+    expect(legacyCodes).toContain("off_screen_bounds");
+    expect(legacyCodes).toContain("linear_only_keyframes");
+    expect(legacyCodes).toContain("expression_error");
+    expect(legacyCodes).toContain("unison_start_times");
+    // Unparented off-screen solid should NOT double-emit bbox_clipping
+    expect(
+      legacyResult.reviewFindings.filter(
+        (f) => f.code === "bbox_clipping" && f.layerName === "Offscreen",
+      ),
+    ).toHaveLength(0);
+
+    // 2. Rotated/scaled/parented bbox_clipping + bbox_overlap via shared computeLayerCompBounds
+    const affineEnv = createProofingVmHarness(
+      bundle,
+      [
+        // Layer 1: Rotated 45° + scaled 200% shape near right edge (position inside comp [1800, 540], bounds extend > 1920!)
+        {
+          index: 1,
+          name: "RotatedEdgeShape",
+          kind: "shape",
+          inPoint: 0,
+          outPoint: 5,
+          position: { value: [1800, 540] },
+          anchor: { value: [0, 0] },
+          scale: { value: [200, 200] },
+          rotation: { value: 45 },
+          collapseTransformation: true,
+          localRect: { left: 0, top: 0, width: 120, height: 80 },
+        },
+        // Layer 2: Parent null at [500, 400] rotated 90° and scaled 200%
+        {
+          index: 2,
+          name: "RigNull",
+          kind: "null",
+          inPoint: 0,
+          outPoint: 5,
+          position: { value: [500, 400] },
+          scale: { value: [200, 200] },
+          rotation: { value: 90 },
+        },
+        // Layer 3: Parented text (local pos [50, 0] -> rotated 90° & scaled 2x around [500,400] => comp [500, 500], rect extends to y=500..700, x=380..500)
+        {
+          index: 3,
+          name: "ParentedTextA",
+          kind: "text",
+          parentIndex: 2,
+          inPoint: 0,
+          outPoint: 5,
+          position: { value: [50, 0] },
+          anchor: { value: [0, 0] },
+          localRect: { left: 0, top: 0, width: 100, height: 60 },
+          textDoc: { text: "Title A", fontSize: 48 },
+        },
+        // Layer 4: Static text sitting directly over ParentedTextA's transformed comp bounds ([380..500, 500..700])
+        {
+          index: 4,
+          name: "StaticTextB",
+          kind: "text",
+          inPoint: 0,
+          outPoint: 5,
+          position: { value: [390, 520] },
+          anchor: { value: [0, 0] },
+          localRect: { left: 0, top: 0, width: 100, height: 120 },
+          textDoc: { text: "Title B", fontSize: 48 },
+        },
+        // Layer 5: Non-overlapping time text at exact same position as StaticTextB (must NOT trigger bbox_overlap)
+        {
+          index: 5,
+          name: "LaterTextC",
+          kind: "text",
+          inPoint: 5.5,
+          outPoint: 9.5,
+          position: { value: [390, 520] },
+          anchor: { value: [0, 0] },
+          localRect: { left: 0, top: 0, width: 100, height: 120 },
+          textDoc: { text: "Title C", fontSize: 48 },
+        },
+        // Layer 6: Zero-opacity text over StaticTextB (must NOT trigger bbox_overlap)
+        {
+          index: 6,
+          name: "HiddenOpacityTextD",
+          kind: "text",
+          inPoint: 0,
+          outPoint: 5,
+          position: { value: [390, 520] },
+          anchor: { value: [0, 0] },
+          opacity: { value: 0 },
+          localRect: { left: 0, top: 0, width: 100, height: 120 },
+          textDoc: { text: "Title D", fontSize: 48 },
+        },
+        // Layer 7: Parent null near left edge pushing parented child past left=-1
+        {
+          index: 7,
+          name: "LeftEdgeParent",
+          kind: "null",
+          inPoint: 0,
+          outPoint: 5,
+          position: { value: [20, 300] },
+        },
+        // Layer 8: Parented text whose local pos [10, 0] is positive, rotated 180° so rect extends to x = -70 (< -1)
+        {
+          index: 8,
+          name: "ParentedClippedText",
+          kind: "text",
+          parentIndex: 7,
+          inPoint: 0,
+          outPoint: 5,
+          position: { value: [10, 0] },
+          rotation: { value: 180 },
+          anchor: { value: [0, 0] },
+          localRect: { left: 0, top: 0, width: 100, height: 60 },
+          textDoc: { text: "Clip", fontSize: 48 },
+        },
+      ],
+      { width: 1920, height: 1080, duration: 10 },
+    );
+
+    const affineResult = affineEnv.runReview();
+    const clippingFindings = affineResult.reviewFindings.filter((f) => f.code === "bbox_clipping");
+    expect(clippingFindings.some((f) => f.layerName === "RotatedEdgeShape")).toBe(true);
+    expect(clippingFindings.some((f) => f.layerName === "ParentedClippedText")).toBe(true);
+    expect(affineResult.reviewFindings.filter((f) => f.code === "off_screen_bounds")).toHaveLength(
+      0,
+    );
+
+    const overlapFindings = affineResult.reviewFindings.filter((f) => f.code === "bbox_overlap");
+    expect(overlapFindings).toHaveLength(1);
+    expect(overlapFindings[0]!.message).toContain("ParentedTextA");
+    expect(overlapFindings[0]!.message).toContain("StaticTextB");
+  });
+
+  it("detects all remaining expanded proofing checks: layer_flag_left_on, motion_blur_mismatch, upscaled_vector_no_collapse, insufficient_read_time, empty_boundary_frame, and dead_air_hold", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+
+    // A. Flags (including disabled shy/locked), motionBlur mismatch (compBlur=false), upscaled vector no collapse,
+    // insufficient_read_time, empty_boundary_frame (both first and last frame), dead_air_hold
+    const envA = createProofingVmHarness(
+      bundle,
+      [
+        {
+          index: 1,
+          name: "DisabledFlagged",
+          kind: "solid",
+          enabled: false,
+          shy: true,
+          locked: true,
+          inPoint: 0,
+          outPoint: 6,
+        },
+        {
+          index: 2,
+          name: "SoloBlurVector",
+          kind: "precomp",
+          enabled: true,
+          solo: true,
+          motionBlur: true,
+          collapseTransformation: false,
+          inPoint: 0.5,
+          outPoint: 5.5,
+          position: { value: [960, 540] },
+          scale: {
+            value: [100, 100],
+            keyframes: [
+              { time: 0.5, value: [100, 100], inInterp: 6613, outInterp: 6613 },
+              { time: 1.5, value: [140, 140], inInterp: 6613, outInterp: 6613 },
+              { time: 4.5, value: [140, 140], inInterp: 6613, outInterp: 6613 },
+              { time: 5.5, value: [100, 100], inInterp: 6613, outInterp: 6613 },
+            ],
+          },
+        },
+        {
+          index: 3,
+          name: "FastSubtitle",
+          kind: "text",
+          enabled: true,
+          inPoint: 1,
+          outPoint: 2,
+          position: { value: [400, 500] },
+          localRect: { left: 0, top: 0, width: 600, height: 60 },
+          textDoc: {
+            text: "This caption is definitely way too long to be read inside one single second!",
+            fontSize: 48,
+          },
+        },
+      ],
+      { width: 1920, height: 1080, duration: 6, frameRate: 30, motionBlur: false },
+    );
+
+    const resA = envA.runReview();
+    const flags = resA.reviewFindings.filter((f) => f.code === "layer_flag_left_on");
+    expect(flags.some((f) => f.layerName === "SoloBlurVector" && f.severity === "warning")).toBe(
+      true,
+    );
+    expect(
+      flags.filter((f) => f.layerName === "DisabledFlagged" && f.severity === "info"),
+    ).toHaveLength(2);
+
+    expect(
+      resA.reviewFindings.some(
+        (f) => f.code === "motion_blur_mismatch" && f.layerName === "SoloBlurVector",
+      ),
+    ).toBe(true);
+
+    expect(
+      resA.reviewFindings.some(
+        (f) => f.code === "upscaled_vector_no_collapse" && f.layerName === "SoloBlurVector",
+      ),
+    ).toBe(true);
+
+    expect(
+      resA.reviewFindings.some(
+        (f) => f.code === "insufficient_read_time" && f.layerName === "FastSubtitle",
+      ),
+    ).toBe(true);
+
+    const emptyBoundaries = resA.reviewFindings.filter((f) => f.code === "empty_boundary_frame");
+    expect(emptyBoundaries).toHaveLength(2);
+
+    const deadAir = resA.reviewFindings.filter((f) => f.code === "dead_air_hold");
+    expect(deadAir.length).toBeGreaterThanOrEqual(1);
+    expect(deadAir[0]!.severity).toBe("info");
+
+    // B. comp.motionBlur = true + animated layer with motionBlur = false -> motion_blur_mismatch;
+    // expressionEnabled across full comp -> NO dead_air_hold; full coverage -> NO empty_boundary_frame
+    const envB = createProofingVmHarness(
+      bundle,
+      [
+        {
+          index: 1,
+          name: "AnimatedNoBlur",
+          kind: "shape",
+          enabled: true,
+          motionBlur: false,
+          collapseTransformation: true,
+          inPoint: 0,
+          outPoint: 5,
+          position: {
+            value: [960, 540],
+            expressionEnabled: true,
+            expression: "wiggle(2, 20)",
+          },
+          localRect: { left: 0, top: 0, width: 100, height: 100 },
+        },
+        {
+          index: 2,
+          name: "UpscaledSolidIgnored",
+          kind: "solid",
+          enabled: true,
+          motionBlur: true,
+          collapseTransformation: false,
+          inPoint: 0,
+          outPoint: 5,
+          scale: { value: [200, 200] },
+        },
+      ],
+      { width: 1920, height: 1080, duration: 5, frameRate: 30, motionBlur: true },
+    );
+
+    const resB = envB.runReview();
+    expect(
+      resB.reviewFindings.some(
+        (f) => f.code === "motion_blur_mismatch" && f.layerName === "AnimatedNoBlur",
+      ),
+    ).toBe(true);
+    expect(resB.reviewFindings.some((f) => f.code === "upscaled_vector_no_collapse")).toBe(false);
+    expect(resB.reviewFindings.some((f) => f.code === "empty_boundary_frame")).toBe(false);
+    expect(resB.reviewFindings.some((f) => f.code === "dead_air_hold")).toBe(false);
   });
 });

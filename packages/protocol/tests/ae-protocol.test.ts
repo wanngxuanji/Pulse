@@ -42,6 +42,7 @@ import {
   AeListFontsParamsSchema,
   AeListFontsResultSchema,
   AeModifyLayerParamsSchema,
+  AeMotionReviewFindingSchema,
   AeProjectStateSchema,
   AePropertyKeyframeSchema,
   AePropertyNodeSchema,
@@ -104,6 +105,7 @@ import {
   type AeLightFalloff,
   type AeListFontsParams,
   type AeListFontsResult,
+  type AeMotionReviewFinding,
   type AePropertyKeyframe,
   type AePropertyNode,
   type AeSampleCompParams,
@@ -2240,6 +2242,52 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
       });
       expect(result.warnings).toEqual([]);
       expect(() => AeSampleCompResultSchema.parse({ ...result, extra: true })).toThrow();
+    });
+  });
+
+  describe("v1.4 AE expanded deterministic motion proofing schema (Task 2.5)", () => {
+    it("accepts all 15 AeMotionReviewFindingSchema codes (6 legacy + 9 expanded proofing codes) and rejects unknown codes", () => {
+      const legacyCodes = [
+        "off_screen_bounds",
+        "linear_only_keyframes",
+        "unison_start_times",
+        "expression_error",
+        "zero_duration_layer",
+        "other",
+      ] as const;
+
+      const expandedCodes = [
+        "bbox_clipping",
+        "bbox_overlap",
+        "small_text",
+        "insufficient_read_time",
+        "motion_blur_mismatch",
+        "layer_flag_left_on",
+        "upscaled_vector_no_collapse",
+        "dead_air_hold",
+        "empty_boundary_frame",
+      ] as const;
+
+      for (const code of [...legacyCodes, ...expandedCodes]) {
+        const finding: AeMotionReviewFinding = AeMotionReviewFindingSchema.parse({
+          code,
+          severity:
+            code === "expression_error" ? "error" : code === "dead_air_hold" ? "info" : "warning",
+          layerIndex: 1,
+          layerName: "Hero",
+          message: `Finding for ${code}`,
+        });
+        expect(finding.code).toBe(code);
+      }
+
+      expect(AeMotionReviewFindingSchema.shape.code.options).toHaveLength(15);
+      expect(() =>
+        AeMotionReviewFindingSchema.parse({
+          code: "nonexistent_proofing_code",
+          severity: "warning",
+          message: "Should fail",
+        }),
+      ).toThrow();
     });
   });
 });
