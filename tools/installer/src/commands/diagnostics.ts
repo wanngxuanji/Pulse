@@ -7,15 +7,18 @@ const DEFAULT_CLI_VERSION = "1.3.0";
 const SAFE_ENV_ALLOWLIST = ["PULSE_CLIENT_ID", "PULSE_PREMIERE_RUNTIME", "CI", "NODE_ENV"] as const;
 
 const SENSITIVE_KEY_PATTERN =
-  /(?:secret|token|password|passphrase|pairing_?key|session_?key|api_?key|private_?key|auth(?:orization)?|credential|cookie|hmac|cipher|dpapi|^pin$|_pin$|pin_code)/i;
+  /(?:secret|token|password|passphrase|pairing[-_]?key|session[-_]?key|api[-_]?key|private[-_]?key|auth(?:orization)?|credential|cookie|hmac|cipher|dpapi|(?:^|[_-])pin(?:$|[_-])|pin[-_]?code|pairingPin|pinCode)/i;
 
 const PEM_PRIVATE_KEY_PATTERN =
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g;
 
+const AUTH_HEADER_PATTERN =
+  /((?<![A-Za-z0-9_.-])(?:["'])?(?:[A-Za-z0-9_.-]*[_.-])?authorization(?:["'])?\s*[:=]\s*)(?:((?:Bearer|Basic|Token|ApiKey|Digest)[ \t]+)(?:\[REDACTED\]|"[^"]*"|'[^']*'|[^\s,;}\]]+)|(?:\[REDACTED\]|"[^"]*"|'[^']*'|[^\s,;}\]]+))/gi;
+
 const BEARER_TOKEN_PATTERN = /\b(Bearer[ \t]+)(?:\[REDACTED\]|[^\s,;}"']+)/gi;
 
 const KV_SECRET_PATTERN =
-  /((?:["'])?\b(?:pairingKey|pairing_key|sessionKey|session_key|sessionToken|session_token|authToken|auth_token|apiKey|api_key|accessToken|access_token|refreshToken|refresh_token|privateKey|private_key|authorization|credential|token|secret|password|passphrase|pin|hmac|dpapi)\b(?:["'])?\s*[:=]\s*)(?!Bearer[ \t]+\[REDACTED\])(?:\[REDACTED\]|"[^"]*"|'[^']*'|[^\s,;}\]]+)/gi;
+  /((?<![A-Za-z0-9_.-])(?:["'])?(?:(?:[A-Za-z0-9_.-]*[_.-])?(?:pairing[-_]?key|session[-_]?key|session[-_]?token|auth[-_]?token|api[-_]?key|access[-_]?token|refresh[-_]?token|private[-_]?key|secret[-_]?key|signing[-_]?key|encryption[-_]?key|master[-_]?key|credential|secret|token|password|passphrase|hmac|dpapi|pin(?:[-_]?code)?)|pairingPin|pinCode)(?:["'])?\s*[:=]\s*)(?:\[REDACTED\]|"[^"]*"|'[^']*'|[^\s,;}\]]+)/gi;
 
 const PAIRING_BUNDLE_PATTERN = /\bpulse-pair-v\d+\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*/gi;
 
@@ -48,6 +51,11 @@ export interface DiagnosticsReport {
 export function redactDiagnosticsString(input: string): string {
   return input
     .replace(PEM_PRIVATE_KEY_PATTERN, REDACTED_PLACEHOLDER)
+    .replace(
+      AUTH_HEADER_PATTERN,
+      (_match, prefix: string, scheme: string | undefined) =>
+        `${prefix}${scheme ?? ""}${REDACTED_PLACEHOLDER}`,
+    )
     .replace(BEARER_TOKEN_PATTERN, `$1${REDACTED_PLACEHOLDER}`)
     .replace(KV_SECRET_PATTERN, `$1${REDACTED_PLACEHOLDER}`)
     .replace(PAIRING_BUNDLE_PATTERN, REDACTED_PLACEHOLDER)

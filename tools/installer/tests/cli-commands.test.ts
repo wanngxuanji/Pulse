@@ -1216,6 +1216,40 @@ describe("pulse diagnostics & fail-closed secret redaction (Review Focus #5)", (
     // Idempotency check: re-running must not corrupt [REDACTED] into [REDACTED]]
     expect(redactDiagnosticsString(redactedLine)).toBe(redactedLine);
 
+    // Regression: prefixed/compound env vars, kebab headers, camelCase PINs, and non-Bearer Authorization schemes
+    const prefixedSamples = [
+      { input: "PULSE_SECRET=my_prefixed_secret_1", leaked: "my_prefixed_secret_1" },
+      { input: "ANTHROPIC_API_KEY=sk-ant-synth-12345", leaked: "sk-ant-synth-12345" },
+      { input: "PULSE_AUTH_TOKEN=tok_prefixed_abc", leaked: "tok_prefixed_abc" },
+      { input: "user_pin=849201", leaked: "849201" },
+      { input: "x-api-key: sk_live_kebab_123", leaked: "sk_live_kebab_123" },
+      { input: "pairingPin=741852", leaked: "741852" },
+      { input: "pinCode=963258", leaked: "963258" },
+      { input: "Authorization: Basic dXNlcjpwYXNzX3N5bnRo", leaked: "dXNlcjpwYXNzX3N5bnRo" },
+      { input: "Authorization: Token tok_scheme_secret_123", leaked: "tok_scheme_secret_123" },
+      { input: "Authorization: ApiKey ak_scheme_secret_456", leaked: "ak_scheme_secret_456" },
+      {
+        input: "Authorization: Digest digest_scheme_secret_789",
+        leaked: "digest_scheme_secret_789",
+      },
+    ];
+    for (const { input, leaked } of prefixedSamples) {
+      const once = redactDiagnosticsString(input);
+      expect(once).not.toContain(leaked);
+      expect(once).toContain(REDACTED_PLACEHOLDER);
+      expect(redactDiagnosticsString(once)).toBe(once);
+    }
+    expect(redactDiagnosticsString("Authorization: Basic dXNlcjpwYXNzX3N5bnRo")).toBe(
+      `Authorization: Basic ${REDACTED_PLACEHOLDER}`,
+    );
+    expect(redactDiagnosticsString("Authorization: Token tok_scheme_secret_123")).toBe(
+      `Authorization: Token ${REDACTED_PLACEHOLDER}`,
+    );
+    // Ensure non-secret identifiers containing 'pin' substring are NOT falsely redacted
+    expect(redactDiagnosticsString("spinner=true mapping=active PULSE_CLIENT_ID=antigravity")).toBe(
+      "spinner=true mapping=active PULSE_CLIENT_ID=antigravity",
+    );
+
     const cyclic: Record<string, unknown> = {
       safeHost: "127.0.0.1",
       safePort: 19421,
@@ -1225,6 +1259,12 @@ describe("pulse diagnostics & fail-closed secret redaction (Review Focus #5)", (
         token: synthToken,
         pin: synthPin,
         pairingKey: synthPairingKey,
+        "pairing-key": "kebab_pairing_key_008",
+        "x-api-key": "kebab_api_key_009",
+        "session-key": "kebab_session_key_010",
+        "private-key": "kebab_private_key_011",
+        pairingPin: "112299",
+        pinCode: "334488",
         sessionKey: "sess_synth_001",
         authToken: "auth_synth_002",
         authorization: `Bearer ${synthBearer}`,
@@ -1252,6 +1292,12 @@ describe("pulse diagnostics & fail-closed secret redaction (Review Focus #5)", (
       "token",
       "pin",
       "pairingKey",
+      "pairing-key",
+      "x-api-key",
+      "session-key",
+      "private-key",
+      "pairingPin",
+      "pinCode",
       "sessionKey",
       "authToken",
       "authorization",
@@ -1276,6 +1322,12 @@ describe("pulse diagnostics & fail-closed secret redaction (Review Focus #5)", (
       synthSecret,
       synthHex64,
       synthPemBody,
+      "kebab_pairing_key_008",
+      "kebab_api_key_009",
+      "kebab_session_key_010",
+      "kebab_private_key_011",
+      "112299",
+      "334488",
       "sess_synth_001",
       "auth_synth_002",
       "api_synth_003",
