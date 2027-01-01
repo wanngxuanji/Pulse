@@ -1,6 +1,6 @@
 # Operator Guide: CLI, Realtime Co-Editor, Pro Motion & Learning Modes
 
-Operator reference for **Pulse** across `@pulse/cli`, `@pulse/premiere-mcp` (**32 tools**), `@pulse/ae-mcp` (**23 tools**), and `@pulse/skill-manager` (**5** first-party Pulse skills + deterministic learning extractors).
+Operator reference for **Pulse** (**61 MCP tools** total) across `@pulse/cli`, `@pulse/premiere-mcp` (**33 tools**), `@pulse/ae-mcp` (**28 tools**), and `@pulse/skill-manager` (**5** first-party Pulse skills + deterministic learning extractors).
 
 ---
 
@@ -67,9 +67,10 @@ node tools/installer/dist/cli.js setup --scope user --clients claude,antigravity
 
 ### `pulse pair` — Redeem Pairing Bundle into DPAPI Credential Store
 
-1. Open **Window → Extensions → Pulse — Premiere Pro** or **Pulse — After Effects**.
-2. In the **Security** tab (**Pair New Client**), generate a pairing bundle (`pulse-pair-v1.<payload>`) and 6-digit PIN for your `clientId`.
-3. Redeem and optionally verify live connectivity:
+1. After `pulse setup`, restart Premiere Pro or After Effects once — the 3-extension CEP 12 bundle (`keepalive` + `panel` + `approval` over internal `CSEvent` IPC) starts the invisible `com.pulse.<app>.keepalive` server automatically on `applicationActivate`, even before the visible panel is opened.
+2. Open **Window → Extensions → Pulse — Premiere Pro** or **Pulse — After Effects**.
+3. In the **Security** tab (**Pair New Client**), generate a pairing bundle (`pulse-pair-v1.<payload>`) and 6-digit PIN for your `clientId` (or click **MCP Config** in the panel header to copy a secret-free client snippet).
+4. Redeem and optionally verify live connectivity:
 
 ```bash
 node tools/installer/dist/cli.js pair --key "pulse-pair-v1.<redacted-bundle>" --pin "<6-digit-pin>" --verify
@@ -98,6 +99,16 @@ node tools/installer/dist/cli.js doctor --json
 7. Live loopback endpoints in `endpoints.json`.
 8. Paired client slot IDs (enumerated via `listAgentIds` only — never reads or prints secret material).
 9. MCP configuration presence for the selected scope and clients.
+
+### `pulse diagnostics` — Redacted Support Diagnostics Bundle
+
+```bash
+node tools/installer/dist/cli.js diagnostics --json
+```
+
+**Supported `diagnostics` options:** `--scope <project|user>`, `--clients <list>`, `--project-dir <dir>`, `--repo-root <dir>`, `--json`.
+
+`pulse diagnostics` runs `pulse doctor` alongside runtime metadata (`cliVersion`, `platform`, `arch`, `nodeVersion`, `timestamp`) and an explicit allowlist of non-secret environment variables (`PULSE_CLIENT_ID`, `PULSE_PREMIERE_RUNTIME`, `CI`, `NODE_ENV`), then applies fail-closed recursive redaction (`[REDACTED]`) across sensitive keys, `Authorization` headers (`Bearer`, `Basic`, `Digest`, `Token`, `ApiKey`, and raw/quoted values), `pulse-pair-v*` pairing bundles, PEM private keys, and 40+ character hex secrets.
 
 ### `pulse skills list` & `pulse skills install`
 
@@ -128,7 +139,7 @@ node tools/installer/dist/cli.js skills install --scope user --targets claude,an
 
 ## 2. Premiere Pro 2025 Realtime Co-Editor Workflow
 
-`@pulse/premiere-mcp` exposes **32 MCP tools** (**24** Premiere Pro tools: 23 host RPC bridge methods + `premiere_extract_project_style`, and **8** local Media/SFX Engine tools) plus the `pulse://premiere/live-context` MCP resource. For live co-editing alongside a human editor, follow the **Observe → Discover → Batch Edit → Mix → Verify** loop:
+`@pulse/premiere-mcp` exposes **33 MCP tools** (**25** Premiere Pro tools: host RPC bridge methods, speech-aware `premiere_duck_music`, and `premiere_extract_project_style`, plus **8** local Media/SFX Engine tools) plus the `pulse://premiere/live-context` MCP resource. For live co-editing alongside a human editor, follow the **Observe → Discover → Batch Edit → Mix → Verify** loop:
 
 1. **Read live editor context (`premiere_get_live_context` or `premiere_get_edit_context`):**
    - Returns `hasActiveSequence`, `sequence` summary, `playheadSec`/`playheadTicks`/`timecode`, `selectedVideoClips`, `selectedAudioClips`, and `undoStackIndex` (`premiere_get_edit_context` additionally bundles nearby timeline clips and selected clip effects in one call).
@@ -144,8 +155,9 @@ node tools/installer/dist/cli.js skills install --scope user --targets claude,an
 5. **Execute ordered edits in one round-trip (`premiere_batch_execute`):**
    - Runs up to 50 ordered `premiere.*` steps in a single ExtendScript call with optional `autoCheckpoint: true`, `checkpointLabel`, and `stopOnError: true`, returning per-step `receipts`.
    - Rejects nested `premiere.batch_execute` steps and automatically elevates the RPC permission tier to `destructive` if any step is destructive (`edit_clips` `remove`, `manage_tracks` `delete`, `checkpoint_sequence` `undo`, `apply_effect_or_transition` `remove`, or dynamic `$step` action indirection).
-6. **Mix SFX and speech with linear dB gain scaling (`premiere_set_clip_motion`):**
-   - Static `volumeDb` values and `volumeDb` keyframes convert decibels to Premiere's normalized linear amplitude scale (`0.17782794 * 10^(dB / 20)` clamped to `[0, 1]`, with `<= -96 dB` mapped to `0`, where `0.17782794` is Premiere's `0 dB` unity level), enabling accurate dialogue levels, smooth speech ducking, and EditAtlas/local SFX layering sourced via `media_search_sfx`.
+6. **Mix SFX and speech with linear dB gain scaling (`premiere_set_clip_motion` & `premiere_duck_music`):**
+   - Static `volumeDb` values and `volumeDb` keyframes convert decibels to Premiere's normalized linear amplitude scale (`10^((dB - 15) / 20)` clamped to `[0, 1]`, with `<= -96 dB` mapped to `0`, where `0 dB` maps to `~0.17782794` unity level), enabling accurate dialogue levels, smooth speech ducking, and EditAtlas/local SFX layering sourced via `media_search_sfx`.
+   - Use `premiere_duck_music` to automate speech-aware music ducking on a target audio clip (`musicTarget`) from either explicit `speechRegions` or `dialogueMediaPath` silence analysis (`dryRun: true` previews merged speech regions and clip-edge-clamped `Volume > Level` keyframes before mutating the sequence).
 7. **Inspect rendered frames visually (`premiere_capture_frame`):**
    - Captures an opaque PNG (alpha composited over black) at the active playhead or a specific `timeSec` and returns both a native MCP image block and frame metadata JSON.
 
@@ -153,7 +165,7 @@ node tools/installer/dist/cli.js skills install --scope user --targets claude,an
 
 ## 3. After Effects 2025 Pro Motion Workflow
 
-`@pulse/ae-mcp` exposes **23 dedicated After Effects MCP tools** (22 host RPC bridge methods + `ae_extract_project_style`) plus the `pulse://ae/live-context` MCP resource, built for studio-grade motion graphics with single-undo safety, Essential Graphics authoring (`ae_essential_graphics`), alpha overlay / `.mogrt` export (`ae_render_overlay`), and visual verification (`ae_capture_frame`, `ae_capture_clip`):
+`@pulse/ae-mcp` exposes **28 dedicated After Effects MCP tools** (27 host RPC bridge methods + `ae_extract_project_style`) plus the `pulse://ae/live-context` MCP resource, built for studio-grade motion graphics with single-undo safety, Essential Graphics authoring (`ae_essential_graphics`), alpha overlay / `.mogrt` export (`ae_render_overlay`), and visual verification (`ae_capture_frame`, `ae_capture_clip`):
 
 ### Upgraded Core Primitives
 
@@ -163,15 +175,21 @@ node tools/installer/dist/cli.js skills install --scope user --targets claude,an
 
 ### Pro Motion & Essential Graphics Tools
 
-| Tool                    | Capabilities                                                                                                                                                                                                                                                                                                                                                                          |
-| :---------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `ae_modify_layer`       | `update`, `reorder`, `duplicate`, or `delete` (destructive tier); updates `enabled`, `audioEnabled`, `solo`, `shy`, `locked`, `blendMode`, `motionBlur`, `threeD`, `collapseTransformation`, `parentIndex`, `separateDimensions`, timing (`inPoint`/`outPoint`/`startTime`), and comp-level `compMotionBlur`/`compShutterAngle`/`compBgColor`.                                        |
-| `ae_precompose`         | Groups `layerIndices` into a named nested composition with `moveAllAttributes`.                                                                                                                                                                                                                                                                                                       |
-| `ae_style_text`         | Styles `text`, `font`, `fontSize`, `fillColor`/`applyFill`, `strokeColor`/`strokeWidth`/`applyStroke`/`strokeOverFill`, `tracking`, `leading`/`autoLeading`, `justification`, `allCaps`, `smallCaps`, `fauxBold`, `fauxItalic`, and `baselineShift`.                                                                                                                                  |
-| `ae_text_animate`       | Builds kinetic text animators (`fade_up`, `slide_in`, `scale_pop`, `tracking_reveal`, `character_offset`, `blur_in`, `custom`) with `basedOn` (`characters`, `characters_excluding_spaces`, `words`, `lines`), `units` (`percentage` or `index`), `selectorMode` (`range`, `wiggly`, `expression`), `startTime`, `duration`, `staggerOverlap`, and optional `clipToBoundsMask: true`. |
-| `ae_mask_and_matte`     | Adds vector masks (`rect`, `ellipse`, `polygon`, `bezier` with `mode`, `inverted`, `feather`, `opacity`, `expansion`) and configures `trackMatte` (`none`, `alpha`, `alpha_inverted`, `luma`, `luma_inverted`) against a matte layer.                                                                                                                                                 |
-| `ae_essential_graphics` | Lists (`read` tier), adds, renames, or names Essential Graphics controllers (`add_properties`, `rename_controller`, `set_template_name`), including `mediaReplacement` bindings, before exporting `.mogrt` templates.                                                                                                                                                                 |
-| `ae_batch_execute`      | Executes up to 50 ordered `ae.*` steps inside one atomic `UndoGroup` with `$stepId` output references, fail-closed permission tier resolution, and built-in `reviewMotion: true` critique (`off_screen_bounds`, `linear_only_keyframes`, `unison_start_times`, `expression_error`, `zero_duration_layer`).                                                                            |
+| Tool                      | Capabilities                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| :------------------------ | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ae_get_layer_properties` | Deep `.aep` property-tree introspection up to `maxDepth` (1–12), with optional `includeKeyframes` (capped by `maxKeyframesPerProperty`), `includeShapePaths` (Bezier paths and `TextDocument` typography), and `nonDefaultOnly` filtering.                                                                                                                                                                                                                                                                         |
+| `ae_modify_layer`         | `update`, `reorder`, `duplicate`, or `delete` (destructive tier); updates `enabled`, `audioEnabled`, `solo`, `shy`, `locked`, `blendMode`, `motionBlur`, `threeD`, `collapseTransformation`, `parentIndex`, `separateDimensions`, timing (`inPoint`/`outPoint`/`startTime`), and comp-level `compMotionBlur`/`compShutterAngle`/`compBgColor`.                                                                                                                                                                     |
+| `ae_precompose`           | Groups `layerIndices` into a named nested composition with `moveAllAttributes`.                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `ae_style_text`           | Styles `text`, `font`, `fontSize`, `fillColor`/`applyFill`, `strokeColor`/`strokeWidth`/`applyStroke`/`strokeOverFill`, `tracking`, `leading`/`autoLeading`, `justification`, `allCaps`, `smallCaps`, `fauxBold`, `fauxItalic`, `baselineShift`, and per-substring rich text `characterRanges` (AE 24.3+).                                                                                                                                                                                                         |
+| `ae_text_animate`         | Builds kinetic text animators (`fade_up`, `slide_in`, `scale_pop`, `tracking_reveal`, `character_offset`, `blur_in`, `custom`) with `basedOn` (`characters`, `characters_excluding_spaces`, `words`, `lines`), `units` (`percentage` or `index`), `selectorMode` (`range`, `wiggly`, `expression`), `startTime`, `duration`, `staggerOverlap`, and optional `clipToBoundsMask: true`.                                                                                                                              |
+| `ae_mask_and_matte`       | Adds vector masks (`rect`, `ellipse`, `polygon`, `bezier` with `mode`, `inverted`, `feather`, `opacity`, `expansion`) and configures `trackMatte` (`none`, `alpha`, `alpha_inverted`, `luma`, `luma_inverted`) against a matte layer.                                                                                                                                                                                                                                                                              |
+| `ae_layout`               | 2D affine geometry helpers: `get_bounds` (read tier), `set_anchor` (preserves visual position), `align_layers` (`comp`/`selection`/`title_safe`/`action_safe`), `distribute_layers` (`gaps`/`centers`), and `resize_comp`.                                                                                                                                                                                                                                                                                         |
+| `ae_shape_ops`            | Multi-group vector authoring (`add_group` with optional `originCompTopLeft`), all 10 shape operators (`add_operator`), stroke dash/cap/join (`set_stroke_style`), `create_from_text`, `create_from_vector`, and `apply_layer_style` (gradient fills/strokes use `ae_apply_effect`).                                                                                                                                                                                                                                |
+| `ae_scene_3d`             | 3D scene authoring & inspection: `inspect_scene` (read tier), `set_comp_renderer` (`classic_3d`/`cinema_4d`/`advanced_3d`), `setup_camera`, `camera_move` (`dolly`/`truck`/`pedestal`/2-null `orbit`/`rack_focus`/`waypoints` + optional `handheld` rig), and `setup_light`.                                                                                                                                                                                                                                       |
+| `ae_list_fonts`           | Lists installed After Effects PostScript font names via `app.fonts.allFonts` (AE 24.0+, read tier) with `search`, `family`, `includeSubstitutes`, and `offset`/`limit` pagination.                                                                                                                                                                                                                                                                                                                                 |
+| `ae_sample_comp`          | Read-only multi-timestamp sampler returning layer property values, active state, and optional 2D affine `compBounds` across `times` in one round-trip.                                                                                                                                                                                                                                                                                                                                                             |
+| `ae_essential_graphics`   | Lists (`read` tier), adds, renames, or names Essential Graphics controllers (`add_properties`, `rename_controller`, `set_template_name`), including `mediaReplacement` bindings, before exporting `.mogrt` templates.                                                                                                                                                                                                                                                                                              |
+| `ae_batch_execute`        | Executes up to 50 ordered `ae.*` steps inside one atomic `UndoGroup` with `$stepId` output references, fail-closed permission tier resolution, and expanded 14-check `reviewMotion: true` critique (`off_screen_bounds`, `linear_only_keyframes`, `unison_start_times`, `expression_error`, `zero_duration_layer`, `bbox_clipping`, `bbox_overlap`, `small_text`, `insufficient_read_time`, `motion_blur_mismatch`, `layer_flag_left_on`, `upscaled_vector_no_collapse`, `dead_air_hold`, `empty_boundary_frame`). |
 
 ### Multi-Frame Contact-Sheet Vision QA (`ae_capture_frame`)
 

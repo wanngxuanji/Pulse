@@ -37,10 +37,12 @@ Before making any timeline change, call read-only discovery tools:
 2. Import downloaded SFX files via `premiere_import_media` into a dedicated bin (e.g. `SFX`).
 3. Choose an unoccupied audio track (for example `A3`/`A4`, strictly separate from `A1` dialogue and `A2` music bed) — add one with `premiere_manage_tracks` (`action: "add"`, `mediaType: "audio"`) if needed.
 4. Place SFX hits at transition/cut timestamps via `premiere_place_clips` (`mediaType: "audio"`).
-5. Mix loudness using `premiere_set_clip_motion` with `volumeDb` (and `volumeDb` keyframes for smooth ducking). Pulse converts `volumeDb` using Premiere's linear amplitude scaling (`10^(dB / 20)`):
-   - Dialogue target: ~`-14` to `-16 LUFS` (keep peaks below `-1 dBTP`).
-   - Background music under speech: duck to `-18` to `-24 dB` relative to dialogue, ramping smoothly over `0.25–0.5s`.
-   - Whooshes / UI clicks / transition accents: typically `-8` to `-14 dB` so they punctuate cuts without clipping.
+5. Mix loudness using `premiere_set_clip_motion` with `volumeDb` (and `volumeDb` keyframes) or automate speech-aware music ducking with `premiere_duck_music`:
+   - Pulse converts `volumeDb` to Premiere's `Volume > Level` amplitude scale via `10^((dB - 15) / 20)` clamped to `[0, 1]` (with `<= -96 dB` mapped to `0`, and `0 dB` equal to `~0.17782794` unity level):
+     - Dialogue target: ~`-14` to `-16 LUFS` (keep peaks below `-1 dBTP`).
+     - Background music under speech: duck to `-18` to `-24 dB` relative to dialogue, ramping smoothly over `0.25–0.5s`.
+     - Whooshes / UI clicks / transition accents: typically `-8` to `-14 dB` so they punctuate cuts without clipping.
+   - **`premiere_duck_music` (speech-aware music ducking):** Pass `musicTarget` (`mediaType: "audio"`) plus either explicit `speechRegions` (`startSec`/`endSec`) or `dialogueMediaPath` (analyzed locally via `media_detect_silences` with `silenceThresholdDb`/`silenceMinDurationSec` and `speechOffsetSec`). Tune `normalDb`, `duckDb`, `attackSec`, `holdBeforeSec`, `holdAfterSec`, `releaseSec`, `mergeGapSec`, `minSpeechDurationSec`, and `interpolation` (`linear`, `bezier`, `hold`). Keyframes are automatically clamped to the music clip's `[startTicks, endTicks]` boundaries and mapped to clip-relative `timeOffsetSec`. Always pass `dryRun: true` first when previewing keyframes before mutating the sequence.
 6. Run `media_analyze_loudness` on rendered mixes to confirm no clipping (`isClipping: false`).
 
 ## 5. Visual & Audio Verification Loop
