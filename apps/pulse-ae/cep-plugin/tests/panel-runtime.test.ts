@@ -1590,8 +1590,8 @@ describe("AePanelRuntime", () => {
   });
 });
 
-describe("CEP 12 dist/cep/index.html", () => {
-  it('loads the built JS bundle as a classic deferred script without type="module" or crossorigin', async () => {
+describe("CEP 12 After Effects 3-extension build bundle (Review Focus #4)", () => {
+  it("builds 1.4.0 3-extension manifest, classic Chrome 99 entrypoints (index/keepalive/approval), and panel-runtime.cjs exporting KeepAliveIpcHost", async () => {
     const vitePackageJson = requireFromTest.resolve("vite/package.json");
     const viteBin = path.join(path.dirname(vitePackageJson), "bin", "vite.js");
     execFileSync(process.execPath, [viteBin, "build"], {
@@ -1600,16 +1600,80 @@ describe("CEP 12 dist/cep/index.html", () => {
       stdio: "pipe",
     });
 
-    const htmlPath = path.join(pluginRoot, "dist", "cep", "index.html");
-    const html = await fs.readFile(htmlPath, "utf8");
+    const cepDir = path.join(pluginRoot, "dist", "cep");
+    const assetFiles = await fs.readdir(path.join(cepDir, "assets"));
 
-    expect(html).toMatch(/<script\b[^>]*\bsrc="\.\/assets\/[^"]+\.js"[^>]*>/i);
-    expect(html).not.toMatch(/\btype=["']module["']/i);
-    expect(html).not.toMatch(/\bcrossorigin\b/i);
+    // 1. All 3 HTML entrypoints must load classic deferred scripts without type="module" or crossorigin
+    for (const htmlFile of ["index.html", "keepalive.html", "approval.html"]) {
+      const html = await fs.readFile(path.join(cepDir, htmlFile), "utf8");
+      expect(html).toMatch(/<script\b[^>]*\bdefer\b[^>]*\bsrc="\.\/assets\/[^"]+\.js"[^>]*>/i);
+      expect(html).not.toMatch(/\btype=["']module["']/i);
+      expect(html).not.toMatch(/\bcrossorigin\b/i);
 
-    const scriptMatch = html.match(/src="\.\/assets\/([^"]+\.js)"/i);
-    expect(scriptMatch?.[1]).toBeDefined();
-    const assetFiles = await fs.readdir(path.join(pluginRoot, "dist", "cep", "assets"));
-    expect(assetFiles).toContain(scriptMatch![1]);
+      const scriptMatches = [...html.matchAll(/src="\.\/assets\/([^"]+\.js)"/gi)];
+      expect(scriptMatches.length).toBeGreaterThan(0);
+      for (const match of scriptMatches) {
+        expect(assetFiles).toContain(match[1]);
+      }
+
+      const cssMatches = [...html.matchAll(/href="\.\/assets\/([^"]+\.css)"/gi)];
+      for (const match of cssMatches) {
+        expect(assetFiles).toContain(match[1]);
+      }
+    }
+
+    // 2. dist/cep/CSXS/manifest.xml: version 1.4.0, 3 extensions (keepalive Custom 1x1, panel Panel, approval Modeless)
+    const manifest = await fs.readFile(path.join(cepDir, "CSXS", "manifest.xml"), "utf8");
+    expect(manifest).toContain('ExtensionBundleId="com.pulse.ae"');
+    expect(manifest).toContain('ExtensionBundleVersion="1.4.0"');
+    expect(manifest).toContain('<Host Name="AEFT" Version="[24.0,99.9]" />');
+    expect(manifest).toContain('<Extension Id="com.pulse.ae.keepalive" Version="1.4.0" />');
+    expect(manifest).toContain('<Extension Id="com.pulse.ae.panel" Version="1.4.0" />');
+    expect(manifest).toContain('<Extension Id="com.pulse.ae.approval" Version="1.4.0" />');
+
+    const extractDispatchBlock = (extId: string): string => {
+      const pattern = new RegExp(
+        `<Extension\\s+Id="${extId.replace(/\./g, "\\.")}">([\\s\\S]*?)<\\/Extension>`,
+      );
+      const match = manifest.match(pattern);
+      expect(match?.[1]).toBeDefined();
+      return match![1]!;
+    };
+
+    const keepaliveBlock = extractDispatchBlock("com.pulse.ae.keepalive");
+    expect(keepaliveBlock).toContain("<MainPath>./keepalive.html</MainPath>");
+    expect(keepaliveBlock).toContain("<ScriptPath>./host/pulse-ae-host.jsx</ScriptPath>");
+    expect(keepaliveBlock).toContain("<AutoVisible>false</AutoVisible>");
+    expect(keepaliveBlock).toContain("<Event>applicationActivate</Event>");
+    expect(keepaliveBlock).toContain("<Type>Custom</Type>");
+    expect(keepaliveBlock).toContain("<Height>1</Height>");
+    expect(keepaliveBlock).toContain("<Width>1</Width>");
+    expect(keepaliveBlock).not.toContain("<Menu>");
+
+    const panelBlock = extractDispatchBlock("com.pulse.ae.panel");
+    expect(panelBlock).toContain("<MainPath>./index.html</MainPath>");
+    expect(panelBlock).not.toContain("<ScriptPath>");
+    expect(panelBlock).toContain("<AutoVisible>true</AutoVisible>");
+    expect(panelBlock).toContain("<Type>Panel</Type>");
+    expect(panelBlock).toContain("<Menu>Pulse — After Effects</Menu>");
+
+    const approvalBlock = extractDispatchBlock("com.pulse.ae.approval");
+    expect(approvalBlock).toContain("<MainPath>./approval.html</MainPath>");
+    expect(approvalBlock).not.toContain("<ScriptPath>");
+    expect(approvalBlock).toContain("<AutoVisible>false</AutoVisible>");
+    expect(approvalBlock).toContain("<Type>Modeless</Type>");
+    expect(approvalBlock).not.toContain("<Menu>");
+
+    // 3. dist/cep/panel-runtime.cjs exports KeepAliveIpcHost alongside AE runtime & adapter
+    const runtimeBundlePath = path.join(cepDir, "panel-runtime.cjs");
+    const resolvedBundle = requireFromTest.resolve(runtimeBundlePath);
+    delete requireFromTest.cache[resolvedBundle];
+    const runtimeBundle = requireFromTest(resolvedBundle) as Record<string, unknown>;
+
+    expect(typeof runtimeBundle.AeCepHostAdapter).toBe("function");
+    expect(typeof runtimeBundle.AePanelRuntime).toBe("function");
+    expect(typeof runtimeBundle.KeepAliveIpcHost).toBe("function");
+    expect(typeof runtimeBundle.createAdobeCepEventBus).toBe("function");
+    expect(runtimeBundle.CEP_EXTENSION_IDS).toBeDefined();
   }, 30_000);
 });

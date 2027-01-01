@@ -117,6 +117,21 @@ export { LiveContextBar } from "./components/LiveContextBar.js";
 export { PanelShell, buildDefaultMcpConfigSnippet } from "./components/PanelShell.js";
 export { PluginCatalogView } from "./components/PluginCatalogView.js";
 export { SecuritySettingsView } from "./components/SecuritySettingsView.js";
+export {
+  CEP_EXTENSION_IDS,
+  CepIpcPanelController,
+  KeepAliveIpcHost,
+  createAdobeCepEventBus,
+  getCepIpcEventTypes,
+  type AdobeCepEventBridge,
+  type CepEventBus,
+  type CepIpcEventLike,
+  type CepIpcEventTypes,
+  type CepIpcPanelControllerOptions,
+  type KeepAliveBaseSnapshot,
+  type KeepAliveIpcHostOptions,
+  type KeepAliveRuntimeLike,
+} from "./cep-ipc.js";
 export type {
   ActionLogViewProps,
   ActivePairingDisplay,

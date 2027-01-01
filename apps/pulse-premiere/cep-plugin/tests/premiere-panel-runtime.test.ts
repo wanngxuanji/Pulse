@@ -1794,8 +1794,8 @@ describe("PremierePanelRuntime", () => {
   });
 });
 
-describe("CEP 12 Premiere Pro build bundle", () => {
-  it("builds dist/cep/index.html, CSXS/manifest.xml, and panel-runtime.cjs cleanly for Chrome 99 + PPRO", async () => {
+describe("CEP 12 Premiere Pro 3-extension build bundle (Review Focus #4)", () => {
+  it("builds 1.4.0 3-extension manifest, classic Chrome 99 entrypoints (index/keepalive/approval), and panel-runtime.cjs exporting KeepAliveIpcHost", async () => {
     const vitePackageJson = requireFromTest.resolve("vite/package.json");
     const viteBin = path.join(path.dirname(vitePackageJson), "bin", "vite.js");
     execFileSync(process.execPath, [viteBin, "build"], {
@@ -1804,36 +1804,83 @@ describe("CEP 12 Premiere Pro build bundle", () => {
       stdio: "pipe",
     });
 
-    // 1. dist/cep/index.html: classic deferred script without type="module" or crossorigin
-    const htmlPath = path.join(pluginRoot, "dist", "cep", "index.html");
-    const html = await fs.readFile(htmlPath, "utf8");
-    expect(html).toMatch(/<script\b[^>]*\bdefer\b[^>]*\bsrc="\.\/assets\/[^"]+\.js"[^>]*>/i);
-    expect(html).not.toMatch(/\btype=["']module["']/i);
-    expect(html).not.toMatch(/\bcrossorigin\b/i);
+    const cepDir = path.join(pluginRoot, "dist", "cep");
+    const assetFiles = await fs.readdir(path.join(cepDir, "assets"));
 
-    const scriptMatch = html.match(/src="\.\/assets\/([^"]+\.js)"/i);
-    expect(scriptMatch?.[1]).toBeDefined();
-    const assetFiles = await fs.readdir(path.join(pluginRoot, "dist", "cep", "assets"));
-    expect(assetFiles).toContain(scriptMatch![1]);
+    // 1. All 3 HTML entrypoints: classic deferred scripts without type="module" or crossorigin
+    for (const htmlFile of ["index.html", "keepalive.html", "approval.html"]) {
+      const html = await fs.readFile(path.join(cepDir, htmlFile), "utf8");
+      expect(html).toMatch(/<script\b[^>]*\bdefer\b[^>]*\bsrc="\.\/assets\/[^"]+\.js"[^>]*>/i);
+      expect(html).not.toMatch(/\btype=["']module["']/i);
+      expect(html).not.toMatch(/\bcrossorigin\b/i);
 
-    // 2. dist/cep/CSXS/manifest.xml: PPRO [24.0,99.9], com.pulse.premiere, nodejs/mixed-context, host jsx
-    const manifestPath = path.join(pluginRoot, "dist", "cep", "CSXS", "manifest.xml");
-    const manifest = await fs.readFile(manifestPath, "utf8");
+      const scriptMatches = [...html.matchAll(/src="\.\/assets\/([^"]+\.js)"/gi)];
+      expect(scriptMatches.length).toBeGreaterThan(0);
+      for (const match of scriptMatches) {
+        expect(assetFiles).toContain(match[1]);
+      }
+
+      const cssMatches = [...html.matchAll(/href="\.\/assets\/([^"]+\.css)"/gi)];
+      for (const match of cssMatches) {
+        expect(assetFiles).toContain(match[1]);
+      }
+    }
+
+    // 2. dist/cep/CSXS/manifest.xml: PPRO [24.0,99.9], 1.4.0, 3 extensions
+    const manifest = await fs.readFile(path.join(cepDir, "CSXS", "manifest.xml"), "utf8");
     expect(manifest).toContain('ExtensionBundleId="com.pulse.premiere"');
+    expect(manifest).toContain('ExtensionBundleVersion="1.4.0"');
     expect(manifest).toContain('<Host Name="PPRO" Version="[24.0,99.9]" />');
     expect(manifest).toContain("<Parameter>--enable-nodejs</Parameter>");
     expect(manifest).toContain("<Parameter>--mixed-context</Parameter>");
-    expect(manifest).toContain("<ScriptPath>./host/pulse-premiere-host.jsx</ScriptPath>");
-    expect(manifest).toContain("<Menu>Pulse — Premiere Pro</Menu>");
+    expect(manifest).toContain('<Extension Id="com.pulse.premiere.keepalive" Version="1.4.0" />');
+    expect(manifest).toContain('<Extension Id="com.pulse.premiere.panel" Version="1.4.0" />');
+    expect(manifest).toContain('<Extension Id="com.pulse.premiere.approval" Version="1.4.0" />');
 
-    // 3. dist/cep/panel-runtime.cjs: exports PremiereCepHostAdapter, PremierePanelRuntime, DEFAULT_PORTS, WindowsDpapiSecretStore
-    const runtimeBundlePath = path.join(pluginRoot, "dist", "cep", "panel-runtime.cjs");
+    const extractDispatchBlock = (extId: string): string => {
+      const pattern = new RegExp(
+        `<Extension\\s+Id="${extId.replace(/\./g, "\\.")}">([\\s\\S]*?)<\\/Extension>`,
+      );
+      const match = manifest.match(pattern);
+      expect(match?.[1]).toBeDefined();
+      return match![1]!;
+    };
+
+    const keepaliveBlock = extractDispatchBlock("com.pulse.premiere.keepalive");
+    expect(keepaliveBlock).toContain("<MainPath>./keepalive.html</MainPath>");
+    expect(keepaliveBlock).toContain("<ScriptPath>./host/pulse-premiere-host.jsx</ScriptPath>");
+    expect(keepaliveBlock).toContain("<AutoVisible>false</AutoVisible>");
+    expect(keepaliveBlock).toContain("<Event>applicationActivate</Event>");
+    expect(keepaliveBlock).toContain("<Type>Custom</Type>");
+    expect(keepaliveBlock).toContain("<Height>1</Height>");
+    expect(keepaliveBlock).toContain("<Width>1</Width>");
+    expect(keepaliveBlock).not.toContain("<Menu>");
+
+    const panelBlock = extractDispatchBlock("com.pulse.premiere.panel");
+    expect(panelBlock).toContain("<MainPath>./index.html</MainPath>");
+    expect(panelBlock).not.toContain("<ScriptPath>");
+    expect(panelBlock).toContain("<AutoVisible>true</AutoVisible>");
+    expect(panelBlock).toContain("<Type>Panel</Type>");
+    expect(panelBlock).toContain("<Menu>Pulse — Premiere Pro</Menu>");
+
+    const approvalBlock = extractDispatchBlock("com.pulse.premiere.approval");
+    expect(approvalBlock).toContain("<MainPath>./approval.html</MainPath>");
+    expect(approvalBlock).not.toContain("<ScriptPath>");
+    expect(approvalBlock).toContain("<AutoVisible>false</AutoVisible>");
+    expect(approvalBlock).toContain("<Type>Modeless</Type>");
+    expect(approvalBlock).not.toContain("<Menu>");
+
+    // 3. dist/cep/panel-runtime.cjs: exports PremiereCepHostAdapter, PremierePanelRuntime, KeepAliveIpcHost, DEFAULT_PORTS, WindowsDpapiSecretStore
+    const runtimeBundlePath = path.join(cepDir, "panel-runtime.cjs");
     const resolvedBundle = requireFromTest.resolve(runtimeBundlePath);
     delete requireFromTest.cache[resolvedBundle];
     const runtimeBundle = requireFromTest(resolvedBundle) as Record<string, unknown>;
 
     expect(typeof runtimeBundle.PremiereCepHostAdapter).toBe("function");
     expect(typeof runtimeBundle.PremierePanelRuntime).toBe("function");
+    expect(typeof runtimeBundle.KeepAliveIpcHost).toBe("function");
+    expect(typeof runtimeBundle.createAdobeCepEventBus).toBe("function");
+    expect(runtimeBundle.CEP_EXTENSION_IDS).toBeDefined();
     expect(typeof runtimeBundle.WindowsDpapiSecretStore).toBe("function");
     expect(runtimeBundle.DEFAULT_PORTS).toEqual(DEFAULT_PORTS);
     expect((runtimeBundle.DEFAULT_PORTS as { premiere: number }).premiere).toBe(19421);
@@ -1845,7 +1892,7 @@ describe("CEP 12 Premiere Pro build bundle", () => {
     }) => { resolveMethodTier: (method: string, params?: unknown) => string };
     const bundledAdapter = new AdapterCtor({
       evalScript: async () => '{"ok":true,"data":{}}',
-      hostJsxPath: path.join(pluginRoot, "dist", "cep", "host", "pulse-premiere-host.jsx"),
+      hostJsxPath: path.join(cepDir, "host", "pulse-premiere-host.jsx"),
     });
     expect(bundledAdapter.resolveMethodTier(PREMIERE_METHODS.HEALTH_CHECK)).toBe("read");
     expect(
