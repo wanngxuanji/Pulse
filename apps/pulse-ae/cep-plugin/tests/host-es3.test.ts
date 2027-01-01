@@ -7055,6 +7055,8 @@ interface MockScene3dProp {
     outEase?: Array<{ speed: number; influence: number }>;
     spatialAutoBezier?: boolean;
     spatialContinuous?: boolean;
+    inSpatialTangent?: number[];
+    outSpatialTangent?: number[];
   }>;
   setValue(v: unknown): void;
   setValueAtTime(t: number, v: unknown): void;
@@ -7068,6 +7070,7 @@ interface MockScene3dProp {
   ): void;
   setSpatialAutoBezierAtKey(k: number, flag: boolean): void;
   setSpatialContinuousAtKey(k: number, flag: boolean): void;
+  setSpatialTangentsAtKey(k: number, inTan: number[], outTan: number[]): void;
   property(key: string | number): MockScene3dProp | null;
 }
 
@@ -7099,6 +7102,7 @@ interface MockScene3dLayer {
   _transform: MockScene3dGroup;
   _cameraOpts?: MockScene3dGroup;
   _lightOpts?: MockScene3dGroup;
+  _parentAtLastPosSet?: MockScene3dLayer | null;
 }
 
 function createScene3dVmHarness(
@@ -7157,11 +7161,26 @@ function createScene3dVmHarness(
         this.value = v;
       },
       setValueAtTime(t: number, v: unknown) {
+        const isSpatial =
+          valueType === PropertyValueTypeConst.ThreeD_SPATIAL ||
+          valueType === PropertyValueTypeConst.TwoD_SPATIAL;
+        const autoTan = valueType === PropertyValueTypeConst.TwoD_SPATIAL ? [12, -8] : [12, -8, 4];
         const existing = this.keys.find((k) => Math.abs(k.time - t) < 1e-6);
         if (existing) {
           existing.value = v;
         } else {
-          this.keys.push({ time: t, value: v });
+          this.keys.push({
+            time: t,
+            value: v,
+            ...(isSpatial
+              ? {
+                  spatialAutoBezier: true,
+                  spatialContinuous: true,
+                  inSpatialTangent: [...autoTan],
+                  outSpatialTangent: [...autoTan],
+                }
+              : {}),
+          });
           this.keys.sort((a, b) => a.time - b.time);
         }
         this.numKeys = this.keys.length;
@@ -7225,6 +7244,13 @@ function createScene3dVmHarness(
         const entry = this.keys[k - 1];
         if (entry) {
           entry.spatialContinuous = flag;
+        }
+      },
+      setSpatialTangentsAtKey(k: number, inTan: number[], outTan: number[]) {
+        const entry = this.keys[k - 1];
+        if (entry) {
+          entry.inSpatialTangent = [...inTan];
+          entry.outSpatialTangent = [...outTan];
         }
       },
       property() {
@@ -7346,6 +7372,19 @@ function createScene3dVmHarness(
           ])
         : undefined;
 
+    let currentParent: MockScene3dLayer | null = null;
+    const getWorldPos = (l: MockScene3dLayer): [number, number, number] => {
+      const local = (l._transform.property("ADBE Position")?.value as number[] | undefined) ?? [
+        0, 0, 0,
+      ];
+      const base: [number, number, number] = [local[0] ?? 0, local[1] ?? 0, local[2] ?? 0];
+      if (!l.parent) {
+        return base;
+      }
+      const pWorld = getWorldPos(l.parent);
+      return [base[0] + pWorld[0], base[1] + pWorld[1], base[2] + pWorld[2]];
+    };
+
     const layer: MockScene3dLayer = {
       index: 1,
       name,
@@ -7353,7 +7392,27 @@ function createScene3dVmHarness(
       inPoint: 0,
       outPoint: 10,
       startTime: 0,
-      parent: null,
+      get parent(): MockScene3dLayer | null {
+        return currentParent;
+      },
+      set parent(nextParent: MockScene3dLayer | null) {
+        // Mirror After Effects parent coordinate-space conversion (preserve world position)
+        const worldBefore = getWorldPos(layer);
+        currentParent = nextParent;
+        const posP = transform.property("ADBE Position");
+        if (posP) {
+          if (nextParent) {
+            const pWorld = getWorldPos(nextParent);
+            posP.value = [
+              worldBefore[0] - pWorld[0],
+              worldBefore[1] - pWorld[1],
+              worldBefore[2] - pWorld[2],
+            ];
+          } else {
+            posP.value = [worldBefore[0], worldBefore[1], worldBefore[2]];
+          }
+        }
+      },
       nullLayer: kind === "null",
       threeDLayer: opts?.threeDLayer ?? (kind === "camera" || kind === "light" ? false : false),
       autoOrient:
@@ -7365,6 +7424,7 @@ function createScene3dVmHarness(
       _transform: transform,
       _cameraOpts: cameraOpts,
       _lightOpts: lightOpts,
+      _parentAtLastPosSet: null,
       property(key: string | number) {
         if (key === "ADBE Transform Group" || key === "Transform") return transform;
         if (cameraOpts && (key === "ADBE Camera Options Group" || key === "Camera Options")) {
@@ -7376,6 +7436,15 @@ function createScene3dVmHarness(
         return null;
       },
     };
+
+    const posPropRef = transform.property("ADBE Position");
+    if (posPropRef) {
+      const origSetValue = posPropRef.setValue.bind(posPropRef);
+      posPropRef.setValue = (v: unknown) => {
+        layer._parentAtLastPosSet = layer.parent;
+        origSetValue(v);
+      };
+    }
 
     if (kind === "camera") Object.setPrototypeOf(layer, CameraLayerCtor.prototype);
     else if (kind === "light") Object.setPrototypeOf(layer, LightLayerCtor.prototype);
@@ -7693,6 +7762,8 @@ describe("ae.scene_3d host, camera rigs, lights, and comp 3D renderer (Task 2.3)
     for (const k of [...posProp.keys, ...poiProp.keys]) {
       expect(k.spatialAutoBezier).toBe(false);
       expect(k.spatialContinuous).toBe(false);
+      expect(k.inSpatialTangent).toEqual([0, 0, 0]);
+      expect(k.outSpatialTangent).toEqual([0, 0, 0]);
       expect(k.inInterp).toBe(env.KeyframeInterpolationTypeConst.BEZIER);
       expect(k.inEase?.[0]?.influence).toBeCloseTo(66.67, 2);
     }
@@ -7717,6 +7788,10 @@ describe("ae.scene_3d host, camera rigs, lights, and comp 3D renderer (Task 2.3)
     expect(pos2.keys[1]?.spatialAutoBezier).toBe(false);
     expect(pos2.keys[0]?.spatialContinuous).toBe(false);
     expect(pos2.keys[1]?.spatialContinuous).toBe(false);
+    expect(pos2.keys[0]?.inSpatialTangent).toEqual([0, 0, 0]);
+    expect(pos2.keys[0]?.outSpatialTangent).toEqual([0, 0, 0]);
+    expect(pos2.keys[1]?.inSpatialTangent).toEqual([0, 0, 0]);
+    expect(pos2.keys[1]?.outSpatialTangent).toEqual([0, 0, 0]);
     expect(pos2.keys[0]?.inInterp).toBe(env.KeyframeInterpolationTypeConst.LINEAR);
     expect(poi2.keys).toHaveLength(0);
 
@@ -7746,6 +7821,8 @@ describe("ae.scene_3d host, camera rigs, lights, and comp 3D renderer (Task 2.3)
     for (const k of [...wpPos.keys, ...wpPoi.keys]) {
       expect(k.spatialAutoBezier).toBe(false);
       expect(k.spatialContinuous).toBe(false);
+      expect(k.inSpatialTangent).toEqual([0, 0, 0]);
+      expect(k.outSpatialTangent).toEqual([0, 0, 0]);
     }
     expect(cam3._cameraOpts?.property("ADBE Camera Zoom")?.keys).toHaveLength(2);
     expect(cam3._cameraOpts?.property("ADBE Camera Focus Distance")?.keys).toHaveLength(1);
@@ -7786,6 +7863,12 @@ describe("ae.scene_3d host, camera rigs, lights, and comp 3D renderer (Task 2.3)
     expect(pitchNull.parent).toBe(yawNull);
     expect(shakeNull.parent).toBe(pitchNull);
     expect(cam.parent).toBe(shakeNull);
+
+    // Verify shakeNull was parented to pitchNull BEFORE its local Position was written
+    // (preserving world pivot at cam [960, 540, -1500] relative to orbitCenter [960, 540, 100])
+    expect(shakeNull._parentAtLastPosSet).toBe(pitchNull);
+    expect(shakeNull._transform.property("ADBE Position")?.value).toEqual([0, 0, -1600]);
+    expect(cam._transform.property("ADBE Position")?.value).toEqual([0, 0, 0]);
 
     expect(yawNull._transform.property("ADBE Position")?.value).toEqual([960, 540, 100]);
     expect(yawNull._transform.property("ADBE Rotate Y")?.keys.map((k) => k.value)).toEqual([0, 60]);

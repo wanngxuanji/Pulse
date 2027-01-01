@@ -310,8 +310,7 @@ function applyTemporalEaseAtKey(prop: AeProperty, keyIndex: number, easeMode: st
   }
 }
 
-function disableSpatialBezierAtTime(prop: AeProperty, time: number): void {
-  var k = prop.nearestKeyIndex(time);
+function clearSpatialAutoBezierAndTangentsAtKey(prop: AeProperty, k: number): void {
   if (k < 1) {
     return;
   }
@@ -321,6 +320,19 @@ function disableSpatialBezierAtTime(prop: AeProperty, time: number): void {
   if (typeof prop.setSpatialContinuousAtKey === "function") {
     prop.setSpatialContinuousAtKey(k, false);
   }
+  if (typeof prop.setSpatialTangentsAtKey === "function") {
+    var isTwoDSpatial = false;
+    if (typeof PropertyValueType !== "undefined" && PropertyValueType) {
+      isTwoDSpatial = prop.propertyValueType === PropertyValueType.TwoD_SPATIAL;
+    }
+    var zeroTan = isTwoDSpatial ? [0, 0] : [0, 0, 0];
+    prop.setSpatialTangentsAtKey(k, zeroTan, zeroTan);
+  }
+}
+
+function disableSpatialBezierAtTime(prop: AeProperty, time: number): void {
+  var k = prop.nearestKeyIndex(time);
+  clearSpatialAutoBezierAndTangentsAtKey(prop, k);
 }
 
 function setSpatialKeyLinearTangents(
@@ -332,12 +344,7 @@ function setSpatialKeyLinearTangents(
   prop.setValueAtTime(time, value);
   var k = prop.nearestKeyIndex(time);
   if (k >= 1) {
-    if (typeof prop.setSpatialAutoBezierAtKey === "function") {
-      prop.setSpatialAutoBezierAtKey(k, false);
-    }
-    if (typeof prop.setSpatialContinuousAtKey === "function") {
-      prop.setSpatialContinuousAtKey(k, false);
-    }
+    clearSpatialAutoBezierAndTangentsAtKey(prop, k);
     applyTemporalEaseAtKey(prop, k, easeMode);
   }
 }
@@ -961,10 +968,10 @@ function handleCameraMove(
       shakeNull.threeDLayer = true;
       var shakeTf = shakeNull.property("ADBE Transform Group") as AePropertyGroup | null;
       var camPosForRig = readVec3AtTime(posProp, t0, [comp.width / 2, comp.height / 2, -1500]);
-      setPropOnGroup(shakeTf, "ADBE Position", camPosForRig);
 
       var prevParent = cam.parent;
       shakeNull.parent = prevParent;
+      setPropOnGroup(shakeTf, "ADBE Position", camPosForRig);
       cam.parent = shakeNull;
 
       var shakePosProp = getPropOnGroup(shakeTf, "ADBE Position");
