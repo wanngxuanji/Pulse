@@ -13,6 +13,7 @@ import {
   AeGetEditContextResultSchema,
   AeLayerPropertiesResultSchema,
   AeLayoutResultSchema,
+  AeScene3dResultSchema,
   AeShapeOpsResultSchema,
   PulseError,
   type ExecutionContext,
@@ -7032,5 +7033,915 @@ describe("ae.shape_ops host, operators, conversion, layer styles, and batching (
       ?.property?.("ADBE Vectors Group")
       ?.property?.("ADBE Vector Filter - Trim");
     expect(trim?.property?.("ADBE Vector Trim End")?.value).toBe(75);
+  });
+});
+
+interface MockScene3dProp {
+  name: string;
+  matchName: string;
+  propertyIndex: number;
+  propertyType: number;
+  propertyValueType: number;
+  value: unknown;
+  numKeys: number;
+  expressionEnabled: boolean;
+  expression: string;
+  keys: Array<{
+    time: number;
+    value: unknown;
+    inInterp?: number;
+    outInterp?: number;
+    inEase?: Array<{ speed: number; influence: number }>;
+    outEase?: Array<{ speed: number; influence: number }>;
+    spatialAutoBezier?: boolean;
+    spatialContinuous?: boolean;
+  }>;
+  setValue(v: unknown): void;
+  setValueAtTime(t: number, v: unknown): void;
+  valueAtTime(t: number, preExpr: boolean): unknown;
+  nearestKeyIndex(t: number): number;
+  setInterpolationTypeAtKey(k: number, inType: number, outType?: number): void;
+  setTemporalEaseAtKey(
+    k: number,
+    inEase: Array<{ speed: number; influence: number }>,
+    outEase: Array<{ speed: number; influence: number }>,
+  ): void;
+  setSpatialAutoBezierAtKey(k: number, flag: boolean): void;
+  setSpatialContinuousAtKey(k: number, flag: boolean): void;
+  property(key: string | number): MockScene3dProp | null;
+}
+
+interface MockScene3dGroup {
+  name: string;
+  matchName: string;
+  propertyIndex: number;
+  propertyType: number;
+  numProperties: number;
+  children: Record<string, MockScene3dProp>;
+  property(key: string | number): MockScene3dProp | null;
+}
+
+interface MockScene3dLayer {
+  index: number;
+  name: string;
+  enabled: boolean;
+  inPoint: number;
+  outPoint: number;
+  startTime: number;
+  parent: MockScene3dLayer | null;
+  nullLayer?: boolean;
+  threeDLayer?: boolean;
+  autoOrient?: number;
+  lightType?: number;
+  selected?: boolean;
+  numProperties: number;
+  property(key: string | number): MockScene3dGroup | MockScene3dProp | null;
+  _transform: MockScene3dGroup;
+  _cameraOpts?: MockScene3dGroup;
+  _lightOpts?: MockScene3dGroup;
+}
+
+function createScene3dVmHarness(
+  bundle: string,
+  options?: { renderer?: string; renderers?: string[] },
+) {
+  const PropertyTypeConst = { PROPERTY: 6212, INDEXED_GROUP: 6213, NAMED_GROUP: 6214 };
+  const PropertyValueTypeConst = {
+    NO_VALUE: 6412,
+    ThreeD_SPATIAL: 6413,
+    ThreeD: 6414,
+    TwoD_SPATIAL: 6415,
+    TwoD: 6416,
+    OneD: 6417,
+    COLOR: 6418,
+    CUSTOM_VALUE: 6419,
+    MARKER: 6420,
+    LAYER_INDEX: 6421,
+    MASK_INDEX: 6422,
+    SHAPE: 6423,
+    TEXT_DOCUMENT: 6424,
+  };
+  const KeyframeInterpolationTypeConst = { LINEAR: 6612, BEZIER: 6613, HOLD: 6614 };
+  const AutoOrientTypeConst = {
+    NO_AUTO_ORIENT: 4212,
+    ALONG_PATH: 4213,
+    CAMERA_OR_POINT_OF_INTEREST: 4214,
+  };
+  const LightTypeConst = { PARALLEL: 4412, SPOT: 4413, POINT: 4414, AMBIENT: 4415 };
+
+  function CompItemCtor() {}
+  function CameraLayerCtor() {}
+  function LightLayerCtor() {}
+  function AVLayerCtor() {}
+  function TextLayerCtor() {}
+  function ShapeLayerCtor() {}
+
+  const makeProp = (
+    name: string,
+    matchName: string,
+    valueType: number,
+    initialValue: unknown,
+  ): MockScene3dProp => {
+    const prop: MockScene3dProp = {
+      name,
+      matchName,
+      propertyIndex: 1,
+      propertyType: PropertyTypeConst.PROPERTY,
+      propertyValueType: valueType,
+      value: initialValue,
+      numKeys: 0,
+      expressionEnabled: false,
+      expression: "",
+      keys: [],
+      setValue(v: unknown) {
+        this.value = v;
+      },
+      setValueAtTime(t: number, v: unknown) {
+        const existing = this.keys.find((k) => Math.abs(k.time - t) < 1e-6);
+        if (existing) {
+          existing.value = v;
+        } else {
+          this.keys.push({ time: t, value: v });
+          this.keys.sort((a, b) => a.time - b.time);
+        }
+        this.numKeys = this.keys.length;
+        this.value = v;
+      },
+      valueAtTime(t: number) {
+        if (this.keys.length === 0) {
+          return this.value;
+        }
+        let best = this.keys[0]!;
+        let bestDist = Math.abs(best.time - t);
+        for (const k of this.keys) {
+          const d = Math.abs(k.time - t);
+          if (d < bestDist) {
+            best = k;
+            bestDist = d;
+          }
+        }
+        return best.value;
+      },
+      nearestKeyIndex(t: number) {
+        if (this.keys.length === 0) {
+          return 0;
+        }
+        let bestIdx = 1;
+        let bestDist = Math.abs(this.keys[0]!.time - t);
+        for (let i = 0; i < this.keys.length; i += 1) {
+          const d = Math.abs(this.keys[i]!.time - t);
+          if (d < bestDist) {
+            bestIdx = i + 1;
+            bestDist = d;
+          }
+        }
+        return bestIdx;
+      },
+      setInterpolationTypeAtKey(k: number, inType: number, outType?: number) {
+        const entry = this.keys[k - 1];
+        if (entry) {
+          entry.inInterp = inType;
+          entry.outInterp = outType ?? inType;
+        }
+      },
+      setTemporalEaseAtKey(
+        k: number,
+        inEase: Array<{ speed: number; influence: number }>,
+        outEase: Array<{ speed: number; influence: number }>,
+      ) {
+        const entry = this.keys[k - 1];
+        if (entry) {
+          entry.inEase = inEase;
+          entry.outEase = outEase;
+        }
+      },
+      setSpatialAutoBezierAtKey(k: number, flag: boolean) {
+        const entry = this.keys[k - 1];
+        if (entry) {
+          entry.spatialAutoBezier = flag;
+        }
+      },
+      setSpatialContinuousAtKey(k: number, flag: boolean) {
+        const entry = this.keys[k - 1];
+        if (entry) {
+          entry.spatialContinuous = flag;
+        }
+      },
+      property() {
+        return null;
+      },
+    };
+    return prop;
+  };
+
+  const makeGroup = (
+    name: string,
+    matchName: string,
+    props: MockScene3dProp[],
+  ): MockScene3dGroup => {
+    const children: Record<string, MockScene3dProp> = {};
+    props.forEach((p, idx) => {
+      p.propertyIndex = idx + 1;
+      children[p.matchName] = p;
+      children[p.name] = p;
+    });
+    return {
+      name,
+      matchName,
+      propertyIndex: 1,
+      propertyType: PropertyTypeConst.NAMED_GROUP,
+      numProperties: props.length,
+      children,
+      property(key: string | number) {
+        if (typeof key === "number") {
+          return props[key - 1] ?? null;
+        }
+        return children[key] ?? null;
+      },
+    };
+  };
+
+  const layers: MockScene3dLayer[] = [];
+  const undoEvents: string[] = [];
+
+  const reindex = () => {
+    layers.forEach((l, i) => {
+      l.index = i + 1;
+    });
+    comp.numLayers = layers.length;
+  };
+
+  const makeLayer = (
+    kind: "camera" | "light" | "null" | "solid" | "text",
+    name: string,
+    opts?: { position?: number[]; threeDLayer?: boolean; lightType?: number; autoOrient?: number },
+  ): MockScene3dLayer => {
+    const defaultPos =
+      opts?.position ??
+      (kind === "camera" ? [960, 540, -1500] : kind === "light" ? [960, 540, -800] : [960, 540, 0]);
+    const transform = makeGroup("Transform", "ADBE Transform Group", [
+      makeProp(
+        kind === "camera" || kind === "light" ? "Point of Interest" : "Anchor Point",
+        "ADBE Anchor Point",
+        PropertyValueTypeConst.ThreeD_SPATIAL,
+        [960, 540, 0],
+      ),
+      makeProp("Position", "ADBE Position", PropertyValueTypeConst.ThreeD_SPATIAL, defaultPos),
+      makeProp("Orientation", "ADBE Orientation", PropertyValueTypeConst.ThreeD, [0, 0, 0]),
+      makeProp("X Rotation", "ADBE Rotate X", PropertyValueTypeConst.OneD, 0),
+      makeProp("Y Rotation", "ADBE Rotate Y", PropertyValueTypeConst.OneD, 0),
+      makeProp("Z Rotation", "ADBE Rotate Z", PropertyValueTypeConst.OneD, 0),
+      makeProp("Opacity", "ADBE Opacity", PropertyValueTypeConst.OneD, 100),
+    ]);
+
+    const cameraOpts =
+      kind === "camera"
+        ? makeGroup("Camera Options", "ADBE Camera Options Group", [
+            makeProp("Zoom", "ADBE Camera Zoom", PropertyValueTypeConst.OneD, 2666.67),
+            makeProp(
+              "Depth of Field",
+              "ADBE Camera Depth of Field",
+              PropertyValueTypeConst.OneD,
+              0,
+            ),
+            makeProp(
+              "Focus Distance",
+              "ADBE Camera Focus Distance",
+              PropertyValueTypeConst.OneD,
+              1500,
+            ),
+            makeProp("Aperture", "ADBE Camera Aperture", PropertyValueTypeConst.OneD, 50),
+            makeProp("Blur Level", "ADBE Camera Blur Level", PropertyValueTypeConst.OneD, 100),
+          ])
+        : undefined;
+
+    const lightOpts =
+      kind === "light"
+        ? makeGroup("Light Options", "ADBE Light Options Group", [
+            makeProp("Intensity", "ADBE Light Intensity", PropertyValueTypeConst.OneD, 100),
+            makeProp("Color", "ADBE Light Color", PropertyValueTypeConst.COLOR, [1, 1, 1]),
+            makeProp("Cone Angle", "ADBE Light Cone Angle", PropertyValueTypeConst.OneD, 90),
+            makeProp("Cone Feather", "ADBE Light Cone Feather", PropertyValueTypeConst.OneD, 50),
+            makeProp("Falloff", "ADBE Light falloffType", PropertyValueTypeConst.OneD, 1),
+            makeProp("Radius", "ADBE Light falloffStart", PropertyValueTypeConst.OneD, 500),
+            makeProp(
+              "Falloff Distance",
+              "ADBE Light falloffDistance",
+              PropertyValueTypeConst.OneD,
+              500,
+            ),
+            makeProp("Casts Shadows", "ADBE Casts Shadows", PropertyValueTypeConst.OneD, 0),
+            makeProp(
+              "Shadow Darkness",
+              "ADBE Light Shadow Darkness",
+              PropertyValueTypeConst.OneD,
+              100,
+            ),
+            makeProp(
+              "Shadow Diffusion",
+              "ADBE Light Shadow Diffusion",
+              PropertyValueTypeConst.OneD,
+              0,
+            ),
+          ])
+        : undefined;
+
+    const layer: MockScene3dLayer = {
+      index: 1,
+      name,
+      enabled: true,
+      inPoint: 0,
+      outPoint: 10,
+      startTime: 0,
+      parent: null,
+      nullLayer: kind === "null",
+      threeDLayer: opts?.threeDLayer ?? (kind === "camera" || kind === "light" ? false : false),
+      autoOrient:
+        opts?.autoOrient ??
+        (kind === "camera" ? AutoOrientTypeConst.CAMERA_OR_POINT_OF_INTEREST : undefined),
+      lightType: opts?.lightType ?? (kind === "light" ? LightTypeConst.SPOT : undefined),
+      selected: false,
+      numProperties: 3,
+      _transform: transform,
+      _cameraOpts: cameraOpts,
+      _lightOpts: lightOpts,
+      property(key: string | number) {
+        if (key === "ADBE Transform Group" || key === "Transform") return transform;
+        if (cameraOpts && (key === "ADBE Camera Options Group" || key === "Camera Options")) {
+          return cameraOpts;
+        }
+        if (lightOpts && (key === "ADBE Light Options Group" || key === "Light Options")) {
+          return lightOpts;
+        }
+        return null;
+      },
+    };
+
+    if (kind === "camera") Object.setPrototypeOf(layer, CameraLayerCtor.prototype);
+    else if (kind === "light") Object.setPrototypeOf(layer, LightLayerCtor.prototype);
+    else if (kind === "text") Object.setPrototypeOf(layer, TextLayerCtor.prototype);
+    else Object.setPrototypeOf(layer, AVLayerCtor.prototype);
+    return layer;
+  };
+
+  const comp: Record<string, unknown> = {
+    id: 1,
+    name: "Scene3DComp",
+    width: 1920,
+    height: 1080,
+    frameRate: 30,
+    duration: 10,
+    pixelAspect: 1,
+    time: 0,
+    numLayers: 0,
+    renderer: options?.renderer ?? "ADBE Advanced 3d",
+    renderers: options?.renderers ?? ["ADBE Advanced 3d", "ADBE Ernst", "ADBE Picasso"],
+    resolutionFactor: [1, 1],
+    get selectedLayers() {
+      return layers.filter((l) => l.selected === true);
+    },
+    layer: (idx: number) => layers[idx - 1] ?? null,
+    layers: {
+      addCamera(name: string, center: number[]) {
+        const cam = makeLayer("camera", name, { position: [center[0]!, center[1]!, -1500] });
+        layers.unshift(cam);
+        reindex();
+        return cam;
+      },
+      addLight(name: string, center: number[]) {
+        const light = makeLayer("light", name, { position: [center[0]!, center[1]!, -800] });
+        layers.unshift(light);
+        reindex();
+        return light;
+      },
+      addNull(duration: number) {
+        const n = makeLayer("null", `Null ${layers.length + 1}`);
+        n.outPoint = duration;
+        layers.unshift(n);
+        reindex();
+        return n;
+      },
+    },
+  };
+  Object.setPrototypeOf(comp, CompItemCtor.prototype);
+
+  const vmCtx = vm.createContext({
+    $: { global: {} },
+    app: {
+      version: "25.1.0",
+      project: {
+        file: { name: "Scene3D.aep", fsName: "C:\\Scene3D.aep" },
+        numItems: 1,
+        activeItem: comp,
+        item: (idx: number) => (idx === 1 ? comp : null),
+        itemByID: (id: number) => (id === 1 ? comp : null),
+      },
+      beginUndoGroup: (name: string) => undoEvents.push(`begin:${name}`),
+      endUndoGroup: () => undoEvents.push("end"),
+    },
+    CompItem: CompItemCtor,
+    CameraLayer: CameraLayerCtor,
+    LightLayer: LightLayerCtor,
+    AVLayer: AVLayerCtor,
+    TextLayer: TextLayerCtor,
+    ShapeLayer: ShapeLayerCtor,
+    PropertyType: PropertyTypeConst,
+    PropertyValueType: PropertyValueTypeConst,
+    KeyframeInterpolationType: KeyframeInterpolationTypeConst,
+    AutoOrientType: AutoOrientTypeConst,
+    LightType: LightTypeConst,
+    KeyframeEase: function KeyframeEase(
+      this: { speed: number; influence: number },
+      speed: number,
+      influence: number,
+    ) {
+      this.speed = speed;
+      this.influence = influence;
+    },
+  });
+  vm.runInContext(bundle, vmCtx);
+
+  return {
+    comp,
+    layers,
+    undoEvents,
+    AutoOrientTypeConst,
+    LightTypeConst,
+    KeyframeInterpolationTypeConst,
+    addExistingLayer(
+      kind: "camera" | "light" | "null" | "solid" | "text",
+      name: string,
+      opts?: {
+        position?: number[];
+        threeDLayer?: boolean;
+        lightType?: number;
+        autoOrient?: number;
+      },
+    ) {
+      const l = makeLayer(kind, name, opts);
+      layers.push(l);
+      reindex();
+      return l;
+    },
+    dispatch: (method: string, params: Record<string, unknown>) =>
+      JSON.parse(
+        (vmCtx.__pulseAeDispatch as (payload: string) => string)(
+          JSON.stringify({ method, params }),
+        ),
+      ) as { ok: boolean; data?: unknown; error?: { code: string; message: string } },
+  };
+}
+
+describe("ae.scene_3d host, camera rigs, lights, and comp 3D renderer (Task 2.3)", () => {
+  it("Review Focus #5: classifies ae.scene_3d dynamically (inspect_scene -> read, everything else -> mutate) in resolveAeMethodTier and AeCepHostAdapter", async () => {
+    expect(resolveAeMethodTier(AE_METHODS.SCENE_3D, { action: "inspect_scene" })).toBe("read");
+    expect(resolveAeMethodTier(AE_METHODS.SCENE_3D)).toBe("mutate");
+    expect(resolveAeMethodTier(AE_METHODS.SCENE_3D, {})).toBe("mutate");
+    for (const action of [
+      "set_comp_renderer",
+      "setup_camera",
+      "camera_move",
+      "setup_light",
+      "$s1.action",
+    ]) {
+      expect(resolveAeMethodTier(AE_METHODS.SCENE_3D, { action })).toBe("mutate");
+    }
+
+    const evalScript = vi.fn(async () =>
+      JSON.stringify({
+        ok: true,
+        data: {
+          action: "inspect_scene",
+          compName: "Scene3DComp",
+          renderer: "ADBE Advanced 3d",
+          availableRenderers: ["ADBE Advanced 3d", "ADBE Ernst", "ADBE Picasso"],
+          cameras: [],
+          lights: [],
+          threeDLayers: [],
+          rigLayers: [],
+          appliedFields: [],
+          warnings: [],
+        },
+      }),
+    );
+    const adapter = new AeCepHostAdapter({ evalScript });
+
+    await expect(
+      adapter.execute(
+        AE_METHODS.SCENE_3D,
+        { action: "inspect_scene" },
+        { ...defaultCtx, tier: "read" },
+      ),
+    ).resolves.toMatchObject({ action: "inspect_scene", renderer: "ADBE Advanced 3d" });
+
+    await expect(
+      adapter.execute(
+        AE_METHODS.SCENE_3D,
+        { action: "set_comp_renderer", renderer: "cinema_4d" },
+        { ...defaultCtx, tier: "read" },
+      ),
+    ).rejects.toMatchObject({ code: "ERR_PERMISSION_DENIED" });
+  });
+
+  it("supports inspect_scene without opening an undo group and lists cameras, lights, and 3D layers", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const env = createScene3dVmHarness(bundle);
+    env.addExistingLayer("camera", "Main Cam");
+    env.addExistingLayer("light", "Key Light");
+    env.addExistingLayer("text", "3D Title", { threeDLayer: true });
+    env.addExistingLayer("solid", "2D BG", { threeDLayer: false });
+
+    const res = env.dispatch(AE_METHODS.SCENE_3D, { action: "inspect_scene" });
+    expect(res.ok).toBe(true);
+    expect(env.undoEvents).toEqual([]);
+    const parsed = AeScene3dResultSchema.parse(res.data);
+    expect(parsed.renderer).toBe("ADBE Advanced 3d");
+    expect(parsed.availableRenderers).toEqual(["ADBE Advanced 3d", "ADBE Ernst", "ADBE Picasso"]);
+    expect(parsed.cameras?.map((c) => c.name)).toEqual(["Main Cam"]);
+    expect(parsed.lights?.map((l) => l.name)).toEqual(["Key Light"]);
+    expect(parsed.threeDLayers?.map((t) => t.name)).toEqual(["3D Title"]);
+  });
+
+  it("Review Focus #4: set_comp_renderer maps renderers accurately and throws ERR_HOST_EXECUTION listing supported renderers without mutating comp.renderer", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const env = createScene3dVmHarness(bundle, {
+      renderer: "ADBE Advanced 3d",
+      renderers: ["ADBE Advanced 3d", "ADBE Ernst"],
+    });
+
+    const okRes = env.dispatch(AE_METHODS.SCENE_3D, {
+      action: "set_comp_renderer",
+      renderer: "cinema_4d",
+    });
+    expect(okRes.ok).toBe(true);
+    expect(env.comp.renderer).toBe("ADBE Ernst");
+    expect(env.undoEvents).toEqual(["begin:Pulse: ae.scene_3d", "end"]);
+    const parsedOk = AeScene3dResultSchema.parse(okRes.data);
+    expect(parsedOk.renderer).toBe("ADBE Ernst");
+
+    // Unsupported advanced_3d ("ADBE Picasso") not in comp.renderers
+    const errRes = env.dispatch(AE_METHODS.SCENE_3D, {
+      action: "set_comp_renderer",
+      renderer: "advanced_3d",
+    });
+    expect(errRes.ok).toBe(false);
+    expect(errRes.error?.code).toBe("ERR_HOST_EXECUTION");
+    expect(errRes.error?.message).toContain("ADBE Advanced 3d");
+    expect(errRes.error?.message).toContain("ADBE Ernst");
+    // Must not mutate comp.renderer or open another undo group
+    expect(env.comp.renderer).toBe("ADBE Ernst");
+    expect(env.undoEvents).toEqual(["begin:Pulse: ae.scene_3d", "end"]);
+  });
+
+  it("Review Focus #5: setup_camera configures optics, DOF, one-node/two-node autoOrient, and safely quotes layer names containing quotes & backslashes in toWorld/lookAt expressions", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const env = createScene3dVmHarness(bundle);
+    const trickyName = 'Hero "Title" \\ 1';
+    env.addExistingLayer("text", trickyName, { threeDLayer: true, position: [960, 540, 200] });
+
+    // Two-node camera with focalLength, DOF, focusOnLayerName, and lookAtLayerName
+    const twoNodeRes = env.dispatch(AE_METHODS.SCENE_3D, {
+      action: "setup_camera",
+      createLayer: true,
+      newLayerName: "Hero Cam",
+      cameraType: "two_node",
+      focalLength: 50,
+      filmSizeMm: 36,
+      aperture: 40,
+      blurLevel: 120,
+      focusOnLayerName: trickyName,
+      lookAtLayerName: trickyName,
+      position: [960, 540, -1400],
+    });
+    expect(twoNodeRes.ok).toBe(true);
+    expect(env.undoEvents).toEqual(["begin:Pulse: ae.scene_3d", "end"]);
+    const parsedTwoNode = AeScene3dResultSchema.parse(twoNodeRes.data);
+    expect(parsedTwoNode.layer?.name).toBe("Hero Cam");
+
+    const cam = env.layers.find((l) => l.name === "Hero Cam")!;
+    expect(cam.autoOrient).toBe(env.AutoOrientTypeConst.CAMERA_OR_POINT_OF_INTEREST);
+    expect(cam._cameraOpts?.property("ADBE Camera Zoom")?.value).toBeCloseTo((50 / 36) * 1920, 4);
+    expect(cam._cameraOpts?.property("ADBE Camera Depth of Field")?.value).toBe(1);
+    expect(cam._cameraOpts?.property("ADBE Camera Aperture")?.value).toBe(40);
+    expect(cam._cameraOpts?.property("ADBE Camera Blur Level")?.value).toBe(120);
+
+    const expectedQuoted = JSON.stringify(trickyName);
+    const focusExpr = cam._cameraOpts?.property("ADBE Camera Focus Distance")?.expression ?? "";
+    expect(focusExpr).toContain(`thisComp.layer(${expectedQuoted})`);
+    expect(focusExpr).toContain("length(toWorld([0, 0, 0]), _t.toWorld(_t.anchorPoint));");
+
+    const poiExpr = cam._transform.property("ADBE Anchor Point")?.expression ?? "";
+    expect(poiExpr).toContain(`thisComp.layer(${expectedQuoted})`);
+    expect(poiExpr).toContain("_t.toWorld(_t.anchorPoint);");
+
+    // One-node camera with fovDegrees, lookAtLayerName -> Orientation lookAt(), and pointOfInterest -> warning
+    const oneNodeRes = env.dispatch(AE_METHODS.SCENE_3D, {
+      action: "setup_camera",
+      createLayer: true,
+      newLayerName: "OneNode Cam",
+      cameraType: "one_node",
+      fovDegrees: 60,
+      lookAtLayerName: trickyName,
+      pointOfInterest: [960, 540, 0],
+    });
+    expect(oneNodeRes.ok).toBe(true);
+    const parsedOneNode = AeScene3dResultSchema.parse(oneNodeRes.data);
+    expect(parsedOneNode.warnings.some((w) => w.toLowerCase().includes("pointofinterest"))).toBe(
+      true,
+    );
+
+    const oneNodeCam = env.layers.find((l) => l.name === "OneNode Cam")!;
+    expect(oneNodeCam.autoOrient).toBe(env.AutoOrientTypeConst.NO_AUTO_ORIENT);
+    expect(oneNodeCam._cameraOpts?.property("ADBE Camera Zoom")?.value).toBeCloseTo(
+      960 / Math.tan((60 * Math.PI) / 360),
+      4,
+    );
+    const orientExpr = oneNodeCam._transform.property("ADBE Orientation")?.expression ?? "";
+    expect(orientExpr).toContain(`thisComp.layer(${expectedQuoted})`);
+    expect(orientExpr).toContain("lookAt(toWorld([0, 0, 0]), _t.toWorld(_t.anchorPoint));");
+  });
+
+  it("Review Focus #3: camera_move (dolly, truck, pedestal, waypoints) disables spatial auto-bezier & continuity on EVERY spatial keyframe and respects lockPointOfInterest", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const env = createScene3dVmHarness(bundle);
+    const cam = env.addExistingLayer("camera", "Move Cam", { position: [960, 540, -1500] });
+
+    // Dolly +300 with lockPointOfInterest: false shifts both Position and POI
+    const dollyRes = env.dispatch(AE_METHODS.SCENE_3D, {
+      action: "camera_move",
+      layerName: "Move Cam",
+      moveType: "dolly",
+      startTime: 1,
+      duration: 2,
+      distance: 300,
+      ease: "ease_in_out",
+      lockPointOfInterest: false,
+    });
+    expect(dollyRes.ok).toBe(true);
+    const parsedDolly = AeScene3dResultSchema.parse(dollyRes.data);
+    expect(parsedDolly.keyframesSet).toBe(4);
+
+    const posProp = cam._transform.property("ADBE Position")!;
+    const poiProp = cam._transform.property("ADBE Anchor Point")!;
+    expect(posProp.keys).toHaveLength(2);
+    expect(posProp.keys[0]?.value).toEqual([960, 540, -1500]);
+    expect(posProp.keys[1]?.value).toEqual([960, 540, -1200]);
+    expect(poiProp.keys).toHaveLength(2);
+    expect(poiProp.keys[0]?.value).toEqual([960, 540, 0]);
+    expect(poiProp.keys[1]?.value).toEqual([960, 540, 300]);
+
+    for (const k of [...posProp.keys, ...poiProp.keys]) {
+      expect(k.spatialAutoBezier).toBe(false);
+      expect(k.spatialContinuous).toBe(false);
+      expect(k.inInterp).toBe(env.KeyframeInterpolationTypeConst.BEZIER);
+      expect(k.inEase?.[0]?.influence).toBeCloseTo(66.67, 2);
+    }
+
+    // Truck with lockPointOfInterest: true leaves POI untouched
+    const cam2 = env.addExistingLayer("camera", "Locked Cam", { position: [960, 540, -1500] });
+    const truckRes = env.dispatch(AE_METHODS.SCENE_3D, {
+      action: "camera_move",
+      layerName: "Locked Cam",
+      moveType: "truck",
+      startTime: 0,
+      duration: 1.5,
+      distance: 200,
+      ease: "linear",
+      lockPointOfInterest: true,
+    });
+    expect(truckRes.ok).toBe(true);
+    const pos2 = cam2._transform.property("ADBE Position")!;
+    const poi2 = cam2._transform.property("ADBE Anchor Point")!;
+    expect(pos2.keys[1]?.value).toEqual([1160, 540, -1500]);
+    expect(pos2.keys[0]?.spatialAutoBezier).toBe(false);
+    expect(pos2.keys[1]?.spatialAutoBezier).toBe(false);
+    expect(pos2.keys[0]?.spatialContinuous).toBe(false);
+    expect(pos2.keys[1]?.spatialContinuous).toBe(false);
+    expect(pos2.keys[0]?.inInterp).toBe(env.KeyframeInterpolationTypeConst.LINEAR);
+    expect(poi2.keys).toHaveLength(0);
+
+    // Waypoints with 3 spatial stops + optional zoom & focusDistance
+    const cam3 = env.addExistingLayer("camera", "Waypoints Cam");
+    const wpRes = env.dispatch(AE_METHODS.SCENE_3D, {
+      action: "camera_move",
+      layerName: "Waypoints Cam",
+      moveType: "waypoints",
+      ease: "ease_out",
+      waypoints: [
+        { time: 0, position: [960, 540, -1800], pointOfInterest: [960, 540, 0], zoom: 1800 },
+        {
+          time: 1.5,
+          position: [1200, 500, -1200],
+          pointOfInterest: [1000, 520, 0],
+          focusDistance: 1250,
+        },
+        { time: 3, position: [960, 540, -900], pointOfInterest: [960, 540, 0], zoom: 2400 },
+      ],
+    });
+    expect(wpRes.ok).toBe(true);
+    const wpPos = cam3._transform.property("ADBE Position")!;
+    const wpPoi = cam3._transform.property("ADBE Anchor Point")!;
+    expect(wpPos.keys).toHaveLength(3);
+    expect(wpPoi.keys).toHaveLength(3);
+    for (const k of [...wpPos.keys, ...wpPoi.keys]) {
+      expect(k.spatialAutoBezier).toBe(false);
+      expect(k.spatialContinuous).toBe(false);
+    }
+    expect(cam3._cameraOpts?.property("ADBE Camera Zoom")?.keys).toHaveLength(2);
+    expect(cam3._cameraOpts?.property("ADBE Camera Focus Distance")?.keys).toHaveLength(1);
+  });
+
+  it("supports camera_move orbit 2-Null rig + handheld rig and rack_focus between layers", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const env = createScene3dVmHarness(bundle);
+    const cam = env.addExistingLayer("camera", "Orbit Cam", { position: [960, 540, -1500] });
+
+    const orbitRes = env.dispatch(AE_METHODS.SCENE_3D, {
+      action: "camera_move",
+      layerName: "Orbit Cam",
+      moveType: "orbit",
+      startTime: 0,
+      duration: 3,
+      orbitCenter: [960, 540, 100],
+      yawDegrees: 60,
+      pitchDegrees: -15,
+      ease: "ease_in_out",
+      handheld: { frequency: 1.5, amplitude: 10, rotationAmplitude: 0.5 },
+    });
+    expect(orbitRes.ok).toBe(true);
+    const parsedOrbit = AeScene3dResultSchema.parse(orbitRes.data);
+    expect(parsedOrbit.rigLayers.map((r) => r.name)).toEqual([
+      "Orbit Cam_Orbit_Yaw",
+      "Orbit Cam_Orbit_Pitch",
+      "Orbit Cam_Handheld_Rig",
+    ]);
+
+    const yawNull = env.layers.find((l) => l.name === "Orbit Cam_Orbit_Yaw")!;
+    const pitchNull = env.layers.find((l) => l.name === "Orbit Cam_Orbit_Pitch")!;
+    const shakeNull = env.layers.find((l) => l.name === "Orbit Cam_Handheld_Rig")!;
+
+    expect(yawNull.threeDLayer).toBe(true);
+    expect(pitchNull.threeDLayer).toBe(true);
+    expect(shakeNull.threeDLayer).toBe(true);
+    expect(pitchNull.parent).toBe(yawNull);
+    expect(shakeNull.parent).toBe(pitchNull);
+    expect(cam.parent).toBe(shakeNull);
+
+    expect(yawNull._transform.property("ADBE Position")?.value).toEqual([960, 540, 100]);
+    expect(yawNull._transform.property("ADBE Rotate Y")?.keys.map((k) => k.value)).toEqual([0, 60]);
+    expect(pitchNull._transform.property("ADBE Rotate X")?.keys.map((k) => k.value)).toEqual([
+      0, -15,
+    ]);
+    expect(shakeNull._transform.property("ADBE Position")?.expression).toBe("wiggle(1.5, 10);");
+    expect(shakeNull._transform.property("ADBE Rotate Z")?.expression).toBe("wiggle(1.5, 0.5);");
+
+    // Rack focus between two 3D layers
+    env.addExistingLayer("text", "Near Layer", { threeDLayer: true, position: [960, 540, -500] });
+    env.addExistingLayer("text", "Far Layer", { threeDLayer: true, position: [960, 540, 500] });
+    const rackCam = env.addExistingLayer("camera", "Rack Cam", { position: [960, 540, -1500] });
+    const rackRes = env.dispatch(AE_METHODS.SCENE_3D, {
+      action: "camera_move",
+      layerName: "Rack Cam",
+      moveType: "rack_focus",
+      startTime: 0.5,
+      duration: 1.5,
+      fromLayerName: "Near Layer",
+      toLayerName: "Far Layer",
+      aperture: 60,
+    });
+    expect(rackRes.ok).toBe(true);
+    expect(rackCam._cameraOpts?.property("ADBE Camera Depth of Field")?.value).toBe(1);
+    expect(rackCam._cameraOpts?.property("ADBE Camera Aperture")?.value).toBe(60);
+    const focusKeys = rackCam._cameraOpts?.property("ADBE Camera Focus Distance")?.keys ?? [];
+    expect(focusKeys).toHaveLength(2);
+    expect(focusKeys[0]?.value).toBeCloseTo(1000, 4);
+    expect(focusKeys[1]?.value).toBeCloseTo(2000, 4);
+  });
+
+  it("Review Focus #4: setup_light configures spot lights fully and gracefully skips unsupported properties with warnings on ambient and point lights", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const env = createScene3dVmHarness(bundle);
+
+    // Full spot light
+    const spotRes = env.dispatch(AE_METHODS.SCENE_3D, {
+      action: "setup_light",
+      createLayer: true,
+      newLayerName: "Key Spot",
+      lightType: "spot",
+      position: [600, 300, -900],
+      pointOfInterest: [960, 540, 0],
+      color: [1, 0.9, 0.8],
+      intensity: 135,
+      castsShadows: true,
+      shadowDarkness: 80,
+      shadowDiffusion: 20,
+      coneAngle: 55,
+      coneFeather: 35,
+      falloff: "inverse_square_clamped",
+      radius: 400,
+      falloffDistance: 1200,
+    });
+    expect(spotRes.ok).toBe(true);
+    const parsedSpot = AeScene3dResultSchema.parse(spotRes.data);
+    expect(parsedSpot.warnings).toEqual([]);
+    const spot = env.layers.find((l) => l.name === "Key Spot")!;
+    expect(spot.lightType).toBe(env.LightTypeConst.SPOT);
+    expect(spot._lightOpts?.property("ADBE Light Intensity")?.value).toBe(135);
+    expect(spot._lightOpts?.property("ADBE Casts Shadows")?.value).toBe(1);
+    expect(spot._lightOpts?.property("ADBE Light Shadow Darkness")?.value).toBe(80);
+    expect(spot._lightOpts?.property("ADBE Light Shadow Diffusion")?.value).toBe(20);
+    expect(spot._lightOpts?.property("ADBE Light Cone Angle")?.value).toBe(55);
+    expect(spot._lightOpts?.property("ADBE Light Cone Feather")?.value).toBe(35);
+    expect(spot._lightOpts?.property("ADBE Light falloffType")?.value).toBe(3);
+    expect(spot._lightOpts?.property("ADBE Light falloffStart")?.value).toBe(400);
+    expect(spot._lightOpts?.property("ADBE Light falloffDistance")?.value).toBe(1200);
+
+    // Ambient light: skips shadows, cone, falloff, radius, falloffDistance, pointOfInterest with warnings
+    const ambRes = env.dispatch(AE_METHODS.SCENE_3D, {
+      action: "setup_light",
+      createLayer: true,
+      newLayerName: "Ambient Fill",
+      lightType: "ambient",
+      intensity: 35,
+      pointOfInterest: [960, 540, 0],
+      castsShadows: true,
+      shadowDarkness: 90,
+      shadowDiffusion: 10,
+      coneAngle: 45,
+      coneFeather: 25,
+      falloff: "smooth",
+      radius: 300,
+      falloffDistance: 800,
+    });
+    expect(ambRes.ok).toBe(true);
+    const parsedAmb = AeScene3dResultSchema.parse(ambRes.data);
+    expect(parsedAmb.warnings.length).toBeGreaterThanOrEqual(2);
+    expect(parsedAmb.warnings.some((w) => w.toLowerCase().includes("ambient"))).toBe(true);
+    const amb = env.layers.find((l) => l.name === "Ambient Fill")!;
+    expect(amb.lightType).toBe(env.LightTypeConst.AMBIENT);
+    expect(amb._lightOpts?.property("ADBE Light Intensity")?.value).toBe(35);
+    // Must not have mutated shadow/cone/falloff on ambient light
+    expect(amb._lightOpts?.property("ADBE Casts Shadows")?.value).toBe(0);
+    expect(amb._lightOpts?.property("ADBE Light Cone Angle")?.value).toBe(90);
+    expect(amb._lightOpts?.property("ADBE Light falloffType")?.value).toBe(1);
+
+    // Point light: supports shadows & falloff, skips coneAngle/coneFeather/pointOfInterest with warnings
+    const ptRes = env.dispatch(AE_METHODS.SCENE_3D, {
+      action: "setup_light",
+      createLayer: true,
+      newLayerName: "Rim Point",
+      lightType: "point",
+      castsShadows: true,
+      falloff: "smooth",
+      coneAngle: 60,
+      coneFeather: 30,
+      pointOfInterest: [960, 540, 0],
+    });
+    expect(ptRes.ok).toBe(true);
+    const parsedPt = AeScene3dResultSchema.parse(ptRes.data);
+    expect(parsedPt.warnings.some((w) => w.toLowerCase().includes("cone"))).toBe(true);
+    expect(parsedPt.warnings.some((w) => w.toLowerCase().includes("pointofinterest"))).toBe(true);
+    const pt = env.layers.find((l) => l.name === "Rim Point")!;
+    expect(pt._lightOpts?.property("ADBE Casts Shadows")?.value).toBe(1);
+    expect(pt._lightOpts?.property("ADBE Light falloffType")?.value).toBe(2);
+    expect(pt._lightOpts?.property("ADBE Light Cone Angle")?.value).toBe(90);
+  });
+
+  it("supports ae.scene_3d inside ae.batch_execute without opening nested undo groups", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const env = createScene3dVmHarness(bundle);
+
+    const batchRes = env.dispatch(AE_METHODS.BATCH_EXECUTE, {
+      undoGroupName: "Pulse: 3D scene setup",
+      steps: [
+        {
+          id: "cam",
+          method: AE_METHODS.SCENE_3D,
+          params: {
+            action: "setup_camera",
+            createLayer: true,
+            newLayerName: "Batch Cam",
+            focalLength: 35,
+          },
+        },
+        {
+          id: "move",
+          method: AE_METHODS.SCENE_3D,
+          params: {
+            action: "camera_move",
+            layerIndex: "$cam.layer.index",
+            moveType: "dolly",
+            startTime: 0,
+            duration: 2,
+            distance: 250,
+          },
+        },
+      ],
+    });
+
+    expect(batchRes.ok).toBe(true);
+    expect(env.undoEvents).toEqual(["begin:Pulse: 3D scene setup", "end"]);
+    const cam = env.layers.find((l) => l.name === "Batch Cam")!;
+    expect(cam._transform.property("ADBE Position")?.keys).toHaveLength(2);
   });
 });

@@ -52,6 +52,7 @@ const EXPECTED_TOOL_NAMES = [
   "ae_essential_graphics",
   "ae_layout",
   "ae_shape_ops",
+  "ae_scene_3d",
   "ae_extract_project_style",
 ] as const;
 
@@ -144,13 +145,13 @@ function getTextBlock(content: ToolResultContent): string {
 }
 
 describe("@pulse/ae-mcp tools", () => {
-  it("lists all 25 exact AE tools with descriptions and JSON schemas", async () => {
+  it("lists all 26 exact AE tools with descriptions and JSON schemas", async () => {
     const { client } = await createHarness();
     const { tools } = await client.listTools();
 
     const names = tools.map((t) => t.name).sort();
     expect(names).toEqual([...EXPECTED_TOOL_NAMES].sort());
-    expect(tools).toHaveLength(25);
+    expect(tools).toHaveLength(26);
 
     for (const tool of tools) {
       expect(typeof tool.description).toBe("string");
@@ -398,6 +399,63 @@ describe("@pulse/ae-mcp tools", () => {
       "rawMatchName",
       "stroke",
       "styleParams",
+    ]);
+
+    const scene3dTool = tools.find((t) => t.name === "ae_scene_3d");
+    expect(scene3dTool?.annotations?.readOnlyHint).toBe(false);
+    expect(scene3dTool?.annotations?.destructiveHint).toBe(false);
+    expect(Object.keys(scene3dTool?.inputSchema.properties ?? {}).sort()).toEqual([
+      "action",
+      "aperture",
+      "blurLevel",
+      "cameraType",
+      "castsShadows",
+      "color",
+      "compId",
+      "compName",
+      "coneAngle",
+      "coneFeather",
+      "createLayer",
+      "depthOfField",
+      "distance",
+      "duration",
+      "ease",
+      "falloff",
+      "falloffDistance",
+      "filmSizeMm",
+      "focalLength",
+      "focusDistance",
+      "focusOnLayerIndex",
+      "focusOnLayerName",
+      "fovDegrees",
+      "fromFocusDistance",
+      "fromLayerIndex",
+      "fromLayerName",
+      "handheld",
+      "intensity",
+      "layerIndex",
+      "layerName",
+      "lightType",
+      "lockPointOfInterest",
+      "lookAtLayerIndex",
+      "lookAtLayerName",
+      "moveType",
+      "newLayerName",
+      "orbitCenter",
+      "pitchDegrees",
+      "pointOfInterest",
+      "position",
+      "radius",
+      "renderer",
+      "shadowDarkness",
+      "shadowDiffusion",
+      "startTime",
+      "toFocusDistance",
+      "toLayerIndex",
+      "toLayerName",
+      "waypoints",
+      "yawDegrees",
+      "zoom",
     ]);
   });
 
@@ -1824,7 +1882,7 @@ describe("@pulse/ae-mcp tools", () => {
   it("emits tuple-free JSON Schemas (no prefixItems or array-typed items) for full Gemini/Antigravity MCP compatibility", async () => {
     const { client } = await createHarness();
     const { tools } = await client.listTools();
-    expect(tools).toHaveLength(25);
+    expect(tools).toHaveLength(26);
 
     const hasTupleSchema = (node: unknown): boolean => {
       if (node === null || typeof node !== "object") return false;
@@ -2626,5 +2684,109 @@ describe("@pulse/ae-mcp tools", () => {
     expect(getTextBlock(gradRes.content as ToolResultContent)).toContain("ADBE Vector Grad Colors");
     expect(getTextBlock(gradRes.content as ToolResultContent)).toContain("ADBE Ramp");
     expect(invokeMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("Review Focus #5: registers ae_scene_3d with lockstep dynamic permission tier (inspect_scene -> read, all else -> mutate)", async () => {
+    expect(resolveAeToolTier(AE_METHODS.SCENE_3D, { action: "inspect_scene" })).toBe("read");
+    expect(resolveAeToolTier(AE_METHODS.SCENE_3D)).toBe("mutate");
+    expect(resolveAeToolTier(AE_METHODS.SCENE_3D, {})).toBe("mutate");
+    for (const action of [
+      "set_comp_renderer",
+      "setup_camera",
+      "camera_move",
+      "setup_light",
+      "$s1.action",
+    ]) {
+      expect(resolveAeToolTier(AE_METHODS.SCENE_3D, { action })).toBe("mutate");
+    }
+
+    const inspectPayload = {
+      action: "inspect_scene" as const,
+      compName: "Scene 3D",
+      renderer: "ADBE Advanced 3d",
+      availableRenderers: ["ADBE Advanced 3d", "ADBE Ernst", "ADBE Picasso"],
+      cameras: [],
+      lights: [],
+      threeDLayers: [],
+      rigLayers: [],
+      appliedFields: [],
+      warnings: [],
+    };
+    const camPayload = {
+      action: "setup_camera" as const,
+      compName: "Scene 3D",
+      layer: {
+        index: 1,
+        name: "Hero Cam",
+        layerType: "camera",
+        enabled: true,
+        inPoint: 0,
+        outPoint: 10,
+        startTime: 0,
+        parentIndex: null,
+        effectMatchNames: [],
+      },
+      rigLayers: [],
+      appliedFields: ["focalLength"],
+      warnings: [],
+    };
+
+    const { client, invokeMock } = await createHarness(async (_method, params) => {
+      if ((params as { action?: string }).action === "inspect_scene") {
+        return inspectPayload;
+      }
+      return camPayload;
+    });
+
+    const inspectRes = await client.callTool({
+      name: "ae_scene_3d",
+      arguments: { action: "inspect_scene" },
+    });
+    expect(inspectRes.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      AE_METHODS.SCENE_3D,
+      {
+        action: "inspect_scene",
+        createLayer: false,
+        filmSizeMm: 36,
+        duration: 2,
+        ease: "ease_in_out",
+        lockPointOfInterest: false,
+      },
+      { tier: "read", timeoutMs: 30_000 },
+    );
+
+    const setupCamRes = await client.callTool({
+      name: "ae_scene_3d",
+      arguments: {
+        action: "setup_camera",
+        createLayer: true,
+        newLayerName: "Hero Cam",
+        focalLength: 50,
+      },
+    });
+    expect(setupCamRes.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      AE_METHODS.SCENE_3D,
+      {
+        action: "setup_camera",
+        createLayer: true,
+        newLayerName: "Hero Cam",
+        focalLength: 50,
+        filmSizeMm: 36,
+        duration: 2,
+        ease: "ease_in_out",
+        lockPointOfInterest: false,
+      },
+      { tier: "mutate", timeoutMs: 75_000 },
+    );
+
+    // Invalid params (conflicting lens specs) rejected before invoking host
+    const invalidRes = await client.callTool({
+      name: "ae_scene_3d",
+      arguments: { action: "setup_camera", zoom: 1800, focalLength: 50 },
+    });
+    expect(invalidRes.isError).toBe(true);
+    expect(invokeMock).toHaveBeenCalledTimes(2);
   });
 });

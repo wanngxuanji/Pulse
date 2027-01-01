@@ -52,6 +52,7 @@ export const AE_METHODS = {
   ESSENTIAL_GRAPHICS: "ae.essential_graphics",
   LAYOUT: "ae.layout",
   SHAPE_OPS: "ae.shape_ops",
+  SCENE_3D: "ae.scene_3d",
 } as const;
 
 export type AeMethod = (typeof AE_METHODS)[keyof typeof AE_METHODS];
@@ -62,6 +63,9 @@ export type AeColorRgb = z.infer<typeof AeColorRgbSchema>;
 export const AeVec2Schema = z.array(z.number().finite()).length(2);
 export const AeVec2PositiveSchema = z.array(z.number().finite().positive()).length(2);
 export const AeVec2NonNegativeSchema = z.array(z.number().finite().nonnegative()).length(2);
+
+export const AeVec3Schema = z.array(z.number().finite()).length(3);
+export type AeVec3 = z.infer<typeof AeVec3Schema>;
 
 export const AeVec2Or3Schema = z.array(z.number().finite()).min(2).max(3);
 export type AeVec2Or3 = z.infer<typeof AeVec2Or3Schema>;
@@ -1747,3 +1751,213 @@ export const AeShapeOpsResultSchema = z
   })
   .strict();
 export type AeShapeOpsResult = z.infer<typeof AeShapeOpsResultSchema>;
+
+export const AeScene3dActionSchema = z.enum([
+  "inspect_scene",
+  "set_comp_renderer",
+  "setup_camera",
+  "camera_move",
+  "setup_light",
+]);
+export type AeScene3dAction = z.infer<typeof AeScene3dActionSchema>;
+
+export const AeComp3dRendererSchema = z.enum(["classic_3d", "cinema_4d", "advanced_3d"]);
+export type AeComp3dRenderer = z.infer<typeof AeComp3dRendererSchema>;
+
+export const AeCameraTypeSchema = z.enum(["one_node", "two_node"]);
+export type AeCameraType = z.infer<typeof AeCameraTypeSchema>;
+
+export const AeCameraMoveTypeSchema = z.enum([
+  "dolly",
+  "truck",
+  "pedestal",
+  "orbit",
+  "rack_focus",
+  "waypoints",
+]);
+export type AeCameraMoveType = z.infer<typeof AeCameraMoveTypeSchema>;
+
+export const AeCameraEaseSchema = z.enum(["linear", "ease_in_out", "ease_out", "ease_in"]);
+export type AeCameraEase = z.infer<typeof AeCameraEaseSchema>;
+
+export const AeLightFalloffSchema = z.enum(["none", "smooth", "inverse_square_clamped"]);
+export type AeLightFalloff = z.infer<typeof AeLightFalloffSchema>;
+
+export const AeCameraWaypointSchema = z
+  .object({
+    time: z.number().finite(),
+    position: AeVec3Schema,
+    pointOfInterest: AeVec3Schema.optional(),
+    zoom: z.number().finite().positive().optional(),
+    focusDistance: z.number().finite().positive().optional(),
+  })
+  .strict();
+export type AeCameraWaypoint = z.infer<typeof AeCameraWaypointSchema>;
+
+export const AeCameraHandheldSchema = z
+  .object({
+    frequency: z.number().finite().positive().default(1.2),
+    amplitude: z.number().finite().nonnegative().default(8),
+    rotationAmplitude: z.number().finite().nonnegative().default(0.4),
+  })
+  .strict();
+export type AeCameraHandheld = z.infer<typeof AeCameraHandheldSchema>;
+
+export const AeScene3dParamsSchema = z
+  .object({
+    compId: z.number().int().positive().optional(),
+    compName: z.string().min(1).optional(),
+    action: AeScene3dActionSchema,
+    layerIndex: z.number().int().positive().optional(),
+    layerName: z.string().min(1).optional(),
+    renderer: AeComp3dRendererSchema.optional(),
+    createLayer: z.boolean().default(false),
+    newLayerName: z.string().min(1).optional(),
+    cameraType: AeCameraTypeSchema.optional(),
+    zoom: z.number().finite().positive().optional(),
+    focalLength: z.number().finite().positive().optional(),
+    filmSizeMm: z.number().finite().positive().default(36),
+    fovDegrees: z.number().finite().gt(1).lt(179).optional(),
+    depthOfField: z.boolean().optional(),
+    focusDistance: z.number().finite().positive().optional(),
+    aperture: z.number().finite().nonnegative().optional(),
+    blurLevel: z.number().finite().min(0).max(1000).optional(),
+    focusOnLayerIndex: z.number().int().positive().optional(),
+    focusOnLayerName: z.string().min(1).optional(),
+    lookAtLayerIndex: z.number().int().positive().optional(),
+    lookAtLayerName: z.string().min(1).optional(),
+    position: AeVec3Schema.optional(),
+    pointOfInterest: AeVec3Schema.optional(),
+    moveType: AeCameraMoveTypeSchema.optional(),
+    startTime: z.number().finite().optional(),
+    duration: z.number().finite().positive().default(2),
+    ease: AeCameraEaseSchema.default("ease_in_out"),
+    distance: z.number().finite().optional(),
+    lockPointOfInterest: z.boolean().default(false),
+    orbitCenter: AeVec3Schema.optional(),
+    yawDegrees: z.number().finite().optional(),
+    pitchDegrees: z.number().finite().optional(),
+    fromFocusDistance: z.number().finite().positive().optional(),
+    toFocusDistance: z.number().finite().positive().optional(),
+    fromLayerIndex: z.number().int().positive().optional(),
+    fromLayerName: z.string().min(1).optional(),
+    toLayerIndex: z.number().int().positive().optional(),
+    toLayerName: z.string().min(1).optional(),
+    waypoints: z.array(AeCameraWaypointSchema).min(2).optional(),
+    handheld: AeCameraHandheldSchema.optional(),
+    lightType: z.enum(["parallel", "spot", "point", "ambient"]).optional(),
+    color: AeColorRgbSchema.optional(),
+    intensity: z.number().finite().optional(),
+    castsShadows: z.boolean().optional(),
+    shadowDarkness: z.number().finite().min(0).max(100).optional(),
+    shadowDiffusion: z.number().finite().nonnegative().optional(),
+    coneAngle: z.number().finite().min(0).max(180).optional(),
+    coneFeather: z.number().finite().min(0).max(100).optional(),
+    falloff: AeLightFalloffSchema.optional(),
+    radius: z.number().finite().nonnegative().optional(),
+    falloffDistance: z.number().finite().nonnegative().optional(),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    const nulFields = [
+      ["compName", val.compName],
+      ["layerName", val.layerName],
+      ["newLayerName", val.newLayerName],
+      ["focusOnLayerName", val.focusOnLayerName],
+      ["lookAtLayerName", val.lookAtLayerName],
+      ["fromLayerName", val.fromLayerName],
+      ["toLayerName", val.toLayerName],
+    ] as const;
+
+    for (const [field, value] of nulFields) {
+      if (value !== undefined && value.includes("\0")) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [field],
+          message: `${field} must not contain NUL bytes`,
+        });
+      }
+    }
+
+    if (val.action === "set_comp_renderer" && val.renderer === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["renderer"],
+        message: "renderer is required when action is 'set_comp_renderer'",
+      });
+    }
+
+    if (val.action === "setup_camera") {
+      const lensSpecCount =
+        (val.zoom !== undefined ? 1 : 0) +
+        (val.focalLength !== undefined ? 1 : 0) +
+        (val.fovDegrees !== undefined ? 1 : 0);
+      if (lensSpecCount > 1) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message:
+            "Provide at most one of zoom, focalLength, or fovDegrees when setting up a camera",
+        });
+      }
+    }
+
+    if (val.action === "camera_move") {
+      if (val.moveType === undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["moveType"],
+          message: "moveType is required when action is 'camera_move'",
+        });
+      } else if (val.moveType === "waypoints") {
+        if (val.waypoints === undefined || val.waypoints.length < 2) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["waypoints"],
+            message: "waypoints (at least 2) is required when moveType is 'waypoints'",
+          });
+        }
+      } else if (val.moveType === "rack_focus") {
+        const hasFrom =
+          val.fromFocusDistance !== undefined ||
+          val.fromLayerIndex !== undefined ||
+          val.fromLayerName !== undefined;
+        const hasTo =
+          val.toFocusDistance !== undefined ||
+          val.toLayerIndex !== undefined ||
+          val.toLayerName !== undefined;
+        if (!hasFrom) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["fromFocusDistance"],
+            message: "rack_focus requires fromFocusDistance, fromLayerIndex, or fromLayerName",
+          });
+        }
+        if (!hasTo) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["toFocusDistance"],
+            message: "rack_focus requires toFocusDistance, toLayerIndex, or toLayerName",
+          });
+        }
+      }
+    }
+  });
+export type AeScene3dParams = z.infer<typeof AeScene3dParamsSchema>;
+
+export const AeScene3dResultSchema = z
+  .object({
+    action: AeScene3dActionSchema,
+    compName: z.string().min(1),
+    renderer: z.string().optional(),
+    availableRenderers: z.array(z.string()).optional(),
+    layer: AeLayerSummarySchema.optional(),
+    rigLayers: z.array(AeLayerSummarySchema).default([]),
+    cameras: z.array(AeLayerSummarySchema).optional(),
+    lights: z.array(AeLayerSummarySchema).optional(),
+    threeDLayers: z.array(AeLayerSummarySchema).optional(),
+    keyframesSet: z.number().int().nonnegative().optional(),
+    appliedFields: z.array(z.string()).default([]),
+    warnings: z.array(z.string()).default([]),
+  })
+  .strict();
+export type AeScene3dResult = z.infer<typeof AeScene3dResultSchema>;

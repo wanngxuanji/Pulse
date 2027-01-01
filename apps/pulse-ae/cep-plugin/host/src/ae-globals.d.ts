@@ -137,6 +137,9 @@ interface AeProperty extends AePropertyBase {
     inTemporalEase: AeKeyframeEaseInstance[],
     outTemporalEase: AeKeyframeEaseInstance[],
   ): void;
+  setSpatialAutoBezierAtKey?(keyIndex: number, flag: boolean): void;
+  setSpatialContinuousAtKey?(keyIndex: number, flag: boolean): void;
+  setSpatialTangentsAtKey?(keyIndex: number, inTangent: number[], outTangent: number[]): void;
   setAlternateSource?(item: AeItem): void;
 }
 
@@ -183,6 +186,7 @@ interface AeLayer {
   parent: AeLayer | null;
   adjustmentLayer?: boolean;
   nullLayer?: boolean;
+  autoOrient?: number;
   lightType?: number;
   trackMatteType?: number;
   trackMatteLayer?: AeLayer | null;
@@ -252,6 +256,8 @@ interface AeCompItem extends AeItem {
   layers: AeLayerCollection;
   selectedLayers: AeLayer[];
   resolutionFactor: [number, number];
+  renderer?: string;
+  renderers?: string[];
   layer(index: number): AeLayer;
   openInViewer?(): unknown;
   saveFrameToPng(time: number, file: AeFile): void;
@@ -401,6 +407,11 @@ declare const LightType: {
   SPOT: number;
   POINT: number;
   AMBIENT: number;
+};
+declare const AutoOrientType: {
+  NO_AUTO_ORIENT: number;
+  ALONG_PATH: number;
+  CAMERA_OR_POINT_OF_INTEREST: number;
 };
 declare const FontCapsOption: {
   FONT_NORMAL_CAPS: number;

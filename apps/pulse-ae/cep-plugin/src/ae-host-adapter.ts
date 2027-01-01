@@ -48,6 +48,8 @@ import {
   AeProjectStateSchema,
   AeRenderOverlayParamsSchema,
   AeRenderOverlayResultSchema,
+  AeScene3dParamsSchema,
+  AeScene3dResultSchema,
   AeSetPropertyParamsSchema,
   AeSetPropertyResultSchema,
   AeShapeOpsParamsSchema,
@@ -386,6 +388,11 @@ const METHOD_CONTRACTS: Record<string, MethodContract> = {
     resultSchema: AeShapeOpsResultSchema,
     tier: "mutate",
   },
+  [AE_METHODS.SCENE_3D]: {
+    paramsSchema: AeScene3dParamsSchema,
+    resultSchema: AeScene3dResultSchema,
+    tier: "mutate",
+  },
   [AE_METHODS.CREATE_COMP]: {
     paramsSchema: AeCreateCompParamsSchema,
     resultSchema: AeCreateCompResultSchema,
@@ -483,6 +490,14 @@ export function resolveAeMethodTier(method: string, params?: unknown): Permissio
   if (method === AE_METHODS.LAYOUT) {
     const rawAction = readOwnField(params, "action");
     if (rawAction === "get_bounds") {
+      return "read";
+    }
+    return "mutate";
+  }
+
+  if (method === AE_METHODS.SCENE_3D) {
+    const rawAction = readOwnField(params, "action");
+    if (rawAction === "inspect_scene") {
       return "read";
     }
     return "mutate";

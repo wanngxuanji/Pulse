@@ -44,6 +44,16 @@ import {
   AePropertyNodeSchema,
   AeRenderOverlayParamsSchema,
   AeRenderOverlayResultSchema,
+  AeCameraEaseSchema,
+  AeCameraHandheldSchema,
+  AeCameraMoveTypeSchema,
+  AeCameraTypeSchema,
+  AeCameraWaypointSchema,
+  AeComp3dRendererSchema,
+  AeLightFalloffSchema,
+  AeScene3dActionSchema,
+  AeScene3dParamsSchema,
+  AeScene3dResultSchema,
   AeSetPropertyParamsSchema,
   AeSetPropertyResultSchema,
   AeShapeFillStyleSchema,
@@ -62,8 +72,13 @@ import {
   AeTextAnimateParamsSchema,
   AeTextDocumentSummarySchema,
   AeUndoLastResultSchema,
+  AeVec3Schema,
   ApprovalDecisionSchema,
   ApprovalRequestSchema,
+  type AeCameraEase,
+  type AeCameraMoveType,
+  type AeCameraType,
+  type AeComp3dRenderer,
   type AeEssentialGraphicsController,
   type AeEssentialGraphicsParams,
   type AeEssentialGraphicsPropertyInput,
@@ -73,8 +88,12 @@ import {
   type AeLayoutAction,
   type AeLayoutParams,
   type AeLayoutResult,
+  type AeLightFalloff,
   type AePropertyKeyframe,
   type AePropertyNode,
+  type AeScene3dAction,
+  type AeScene3dParams,
+  type AeScene3dResult,
   type AeShapeOperatorType,
   type AeShapeOpsAction,
   type AeShapeOpsParams,
@@ -491,7 +510,8 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
       expect(AE_METHODS.ESSENTIAL_GRAPHICS).toBe("ae.essential_graphics");
       expect(AE_METHODS.LAYOUT).toBe("ae.layout");
       expect(AE_METHODS.SHAPE_OPS).toBe("ae.shape_ops");
-      expect(Object.keys(AE_METHODS)).toHaveLength(24);
+      expect(AE_METHODS.SCENE_3D).toBe("ae.scene_3d");
+      expect(Object.keys(AE_METHODS)).toHaveLength(25);
     });
 
     it("validates AeEssentialGraphicsPropertyInputSchema rules, defaults, NUL rejection, and .strict()", () => {
@@ -1564,6 +1584,313 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
       });
       expect(styleRes.appliedLayerStyle).toBe("drop_shadow");
       expect(() => AeShapeOpsResultSchema.parse({ ...styleRes, extra: 1 })).toThrow();
+    });
+  });
+
+  describe("v1.4 AE 3D scene, camera rig & lights schemas (ae.scene_3d)", () => {
+    it("exposes AE_METHODS.SCENE_3D and validates enum and vector schemas", () => {
+      expect(AE_METHODS.SCENE_3D).toBe("ae.scene_3d");
+
+      expect(AeVec3Schema.parse([960, 540, -1500])).toEqual([960, 540, -1500]);
+      expect(() => AeVec3Schema.parse([960, 540])).toThrow();
+      expect(() => AeVec3Schema.parse([960, 540, 0, 1])).toThrow();
+      expect(() => AeVec3Schema.parse([960, Number.NaN, 0])).toThrow();
+      expect(() => AeVec3Schema.parse([960, Number.POSITIVE_INFINITY, 0])).toThrow();
+
+      const actions: AeScene3dAction[] = [
+        "inspect_scene",
+        "set_comp_renderer",
+        "setup_camera",
+        "camera_move",
+        "setup_light",
+      ];
+      for (const action of actions) {
+        expect(AeScene3dActionSchema.parse(action)).toBe(action);
+      }
+      expect(() => AeScene3dActionSchema.parse("orbit")).toThrow();
+
+      const renderers: AeComp3dRenderer[] = ["classic_3d", "cinema_4d", "advanced_3d"];
+      for (const renderer of renderers) {
+        expect(AeComp3dRendererSchema.parse(renderer)).toBe(renderer);
+      }
+      expect(() => AeComp3dRendererSchema.parse("ray_traced")).toThrow();
+
+      const camTypes: AeCameraType[] = ["one_node", "two_node"];
+      for (const t of camTypes) {
+        expect(AeCameraTypeSchema.parse(t)).toBe(t);
+      }
+      expect(() => AeCameraTypeSchema.parse("three_node")).toThrow();
+
+      const moveTypes: AeCameraMoveType[] = [
+        "dolly",
+        "truck",
+        "pedestal",
+        "orbit",
+        "rack_focus",
+        "waypoints",
+      ];
+      for (const m of moveTypes) {
+        expect(AeCameraMoveTypeSchema.parse(m)).toBe(m);
+      }
+      expect(() => AeCameraMoveTypeSchema.parse("pan")).toThrow();
+
+      const eases: AeCameraEase[] = ["linear", "ease_in_out", "ease_out", "ease_in"];
+      for (const e of eases) {
+        expect(AeCameraEaseSchema.parse(e)).toBe(e);
+      }
+      expect(() => AeCameraEaseSchema.parse("spring")).toThrow();
+
+      const falloffs: AeLightFalloff[] = ["none", "smooth", "inverse_square_clamped"];
+      for (const f of falloffs) {
+        expect(AeLightFalloffSchema.parse(f)).toBe(f);
+      }
+      expect(() => AeLightFalloffSchema.parse("quadratic")).toThrow();
+    });
+
+    it("validates AeCameraWaypointSchema and AeCameraHandheldSchema strictly", () => {
+      const wp = AeCameraWaypointSchema.parse({
+        time: 1.5,
+        position: [960, 540, -1200],
+        pointOfInterest: [960, 540, 0],
+        zoom: 1866,
+        focusDistance: 1200,
+      });
+      expect(wp.zoom).toBe(1866);
+      expect(() => AeCameraWaypointSchema.parse({ time: 0, position: [0, 0] })).toThrow();
+      expect(() =>
+        AeCameraWaypointSchema.parse({ time: 0, position: [0, 0, 0], zoom: 0 }),
+      ).toThrow();
+      expect(() =>
+        AeCameraWaypointSchema.parse({ time: 0, position: [0, 0, 0], extra: 1 }),
+      ).toThrow();
+
+      const handheldDefaults = AeCameraHandheldSchema.parse({});
+      expect(handheldDefaults).toEqual({
+        frequency: 1.2,
+        amplitude: 8,
+        rotationAmplitude: 0.4,
+      });
+      expect(() => AeCameraHandheldSchema.parse({ frequency: 0 })).toThrow();
+      expect(() => AeCameraHandheldSchema.parse({ amplitude: -1 })).toThrow();
+      expect(() => AeCameraHandheldSchema.parse({ extra: true })).toThrow();
+    });
+
+    it("validates AeScene3dParamsSchema defaults, strictness, NUL guards, and action-specific rules", () => {
+      const inspect: AeScene3dParams = AeScene3dParamsSchema.parse({
+        action: "inspect_scene",
+      });
+      expect(inspect).toEqual({
+        action: "inspect_scene",
+        createLayer: false,
+        filmSizeMm: 36,
+        duration: 2,
+        ease: "ease_in_out",
+        lockPointOfInterest: false,
+      });
+
+      // set_comp_renderer requires renderer
+      expect(
+        AeScene3dParamsSchema.parse({
+          action: "set_comp_renderer",
+          renderer: "cinema_4d",
+        }).renderer,
+      ).toBe("cinema_4d");
+      const missingRenderer = AeScene3dParamsSchema.safeParse({
+        action: "set_comp_renderer",
+      });
+      expect(missingRenderer.success).toBe(false);
+      if (!missingRenderer.success) {
+        expect(missingRenderer.error.issues[0]?.path).toEqual(["renderer"]);
+      }
+
+      // setup_camera rejects >1 of zoom, focalLength, fovDegrees
+      expect(
+        AeScene3dParamsSchema.parse({
+          action: "setup_camera",
+          createLayer: true,
+          focalLength: 50,
+          depthOfField: true,
+          aperture: 35,
+          blurLevel: 120,
+          focusOnLayerName: 'Hero "Title" \\ 1',
+          lookAtLayerIndex: 2,
+        }).focalLength,
+      ).toBe(50);
+
+      expect(
+        AeScene3dParamsSchema.safeParse({
+          action: "setup_camera",
+          zoom: 1500,
+          focalLength: 50,
+        }).success,
+      ).toBe(false);
+      expect(
+        AeScene3dParamsSchema.safeParse({
+          action: "setup_camera",
+          focalLength: 50,
+          fovDegrees: 45,
+        }).success,
+      ).toBe(false);
+      expect(
+        AeScene3dParamsSchema.safeParse({
+          action: "setup_camera",
+          zoom: 1500,
+          fovDegrees: 45,
+        }).success,
+      ).toBe(false);
+      expect(() =>
+        AeScene3dParamsSchema.parse({ action: "setup_camera", fovDegrees: 1 }),
+      ).toThrow();
+      expect(() =>
+        AeScene3dParamsSchema.parse({ action: "setup_camera", fovDegrees: 179 }),
+      ).toThrow();
+      expect(() =>
+        AeScene3dParamsSchema.parse({ action: "setup_camera", blurLevel: 1001 }),
+      ).toThrow();
+
+      // camera_move requires moveType
+      expect(AeScene3dParamsSchema.safeParse({ action: "camera_move" }).success).toBe(false);
+
+      // waypoints requires >= 2 waypoints
+      expect(
+        AeScene3dParamsSchema.safeParse({
+          action: "camera_move",
+          moveType: "waypoints",
+        }).success,
+      ).toBe(false);
+      expect(
+        AeScene3dParamsSchema.safeParse({
+          action: "camera_move",
+          moveType: "waypoints",
+          waypoints: [{ time: 0, position: [0, 0, -1000] }],
+        }).success,
+      ).toBe(false);
+      expect(
+        AeScene3dParamsSchema.parse({
+          action: "camera_move",
+          moveType: "waypoints",
+          waypoints: [
+            { time: 0, position: [0, 0, -1000] },
+            { time: 2, position: [100, 0, -800] },
+          ],
+          handheld: {},
+        }).handheld,
+      ).toEqual({ frequency: 1.2, amplitude: 8, rotationAmplitude: 0.4 });
+
+      // rack_focus requires both from* and to*
+      expect(
+        AeScene3dParamsSchema.safeParse({
+          action: "camera_move",
+          moveType: "rack_focus",
+          fromFocusDistance: 500,
+        }).success,
+      ).toBe(false);
+      expect(
+        AeScene3dParamsSchema.safeParse({
+          action: "camera_move",
+          moveType: "rack_focus",
+          toLayerName: "BG",
+        }).success,
+      ).toBe(false);
+      expect(
+        AeScene3dParamsSchema.parse({
+          action: "camera_move",
+          moveType: "rack_focus",
+          fromLayerIndex: 2,
+          toFocusDistance: 2400,
+        }).toFocusDistance,
+      ).toBe(2400);
+
+      // setup_light ranges
+      const light = AeScene3dParamsSchema.parse({
+        action: "setup_light",
+        createLayer: true,
+        newLayerName: "Key Spot",
+        lightType: "spot",
+        color: [1, 0.95, 0.9],
+        intensity: 120,
+        castsShadows: true,
+        shadowDarkness: 85,
+        shadowDiffusion: 15,
+        coneAngle: 60,
+        coneFeather: 40,
+        falloff: "inverse_square_clamped",
+        radius: 500,
+        falloffDistance: 1200,
+      });
+      expect(light.falloff).toBe("inverse_square_clamped");
+      expect(() =>
+        AeScene3dParamsSchema.parse({ action: "setup_light", shadowDarkness: 101 }),
+      ).toThrow();
+      expect(() =>
+        AeScene3dParamsSchema.parse({ action: "setup_light", coneAngle: 181 }),
+      ).toThrow();
+      expect(() =>
+        AeScene3dParamsSchema.parse({ action: "setup_light", coneFeather: -1 }),
+      ).toThrow();
+
+      // NUL byte guards on all 7 string fields
+      for (const field of [
+        "compName",
+        "layerName",
+        "newLayerName",
+        "focusOnLayerName",
+        "lookAtLayerName",
+        "fromLayerName",
+        "toLayerName",
+      ] as const) {
+        const nulCheck = AeScene3dParamsSchema.safeParse({
+          action: "inspect_scene",
+          [field]: "Bad\0Name",
+        });
+        expect(nulCheck.success).toBe(false);
+        if (!nulCheck.success) {
+          expect(nulCheck.error.issues[0]?.path).toEqual([field]);
+        }
+      }
+
+      // Strictness check
+      expect(() =>
+        AeScene3dParamsSchema.parse({ action: "inspect_scene", unknownProp: 1 }),
+      ).toThrow();
+    });
+
+    it("validates AeScene3dResultSchema defaults and strictness", () => {
+      const sampleLayer = {
+        index: 1,
+        name: "Main Cam",
+        layerType: "camera",
+        enabled: true,
+        inPoint: 0,
+        outPoint: 10,
+        startTime: 0,
+        parentIndex: null,
+        effectMatchNames: [],
+      };
+      const res: AeScene3dResult = AeScene3dResultSchema.parse({
+        action: "inspect_scene",
+        compName: "Scene 3D",
+        renderer: "ADBE Advanced 3d",
+        availableRenderers: ["ADBE Advanced 3d", "ADBE Ernst", "ADBE Picasso"],
+        cameras: [sampleLayer],
+        lights: [],
+        threeDLayers: [],
+      });
+      expect(res.rigLayers).toEqual([]);
+      expect(res.appliedFields).toEqual([]);
+      expect(res.warnings).toEqual([]);
+
+      const moveRes = AeScene3dResultSchema.parse({
+        action: "camera_move",
+        compName: "Scene 3D",
+        layer: sampleLayer,
+        rigLayers: [{ ...sampleLayer, index: 2, name: "Main Cam_Orbit_Yaw", layerType: "null" }],
+        keyframesSet: 4,
+        appliedFields: ["orbit", "yawDegrees"],
+        warnings: [],
+      });
+      expect(moveRes.keyframesSet).toBe(4);
+      expect(() => AeScene3dResultSchema.parse({ ...moveRes, extra: true })).toThrow();
     });
   });
 });

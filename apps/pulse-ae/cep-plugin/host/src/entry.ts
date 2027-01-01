@@ -30,6 +30,7 @@ import {
   handleStyleText,
   handleTextAnimate,
 } from "./pro-motion";
+import { handleScene3d } from "./scene-3d";
 import { handleShapeOps } from "./shape-ops";
 import { handleCaptureFrame, handleRenderOverlay } from "./vision";
 
@@ -153,6 +154,9 @@ function dispatch(jsonPayload: string): string {
           break;
         case "ae.shape_ops":
           data = handleShapeOps(params);
+          break;
+        case "ae.scene_3d":
+          data = handleScene3d(params);
           break;
         case "ae.modify_layer":
           data = handleModifyLayer(params);

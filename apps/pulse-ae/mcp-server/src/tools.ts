@@ -38,6 +38,8 @@ import {
   AeProjectStateSchema,
   AeRenderOverlayParamsSchema,
   AeRenderOverlayResultSchema,
+  AeScene3dParamsSchema,
+  AeScene3dResultSchema,
   AeSetPropertyParamsSchema,
   AeSetPropertyResultSchema,
   AeShapeOpsParamsSchema,
@@ -160,6 +162,14 @@ export function resolveAeToolTier(method: AeMethod, params?: unknown): Permissio
   if (method === AE_METHODS.LAYOUT) {
     const rawAction = readOwnField(params, "action");
     if (rawAction === "get_bounds") {
+      return "read";
+    }
+    return "mutate";
+  }
+
+  if (method === AE_METHODS.SCENE_3D) {
+    const rawAction = readOwnField(params, "action");
+    if (rawAction === "inspect_scene") {
       return "read";
     }
     return "mutate";
@@ -432,7 +442,7 @@ export interface RegisterAeToolsOptions {
   visionHandoffDir?: string;
 }
 
-/** Registers all 25 dedicated After Effects MCP tools on the provided `McpServer`. */
+/** Registers all 26 dedicated After Effects MCP tools on the provided `McpServer`. */
 export function registerAeTools(
   server: McpServer,
   invoker: AeRpcInvoker,
@@ -830,6 +840,17 @@ export function registerAeTools(
     inputSchema: AeShapeOpsParamsSchema,
     advertisedSchema: (unwrapEffectsSchema(AeShapeOpsParamsSchema) as z.AnyZodObject).shape,
     resultSchema: AeShapeOpsResultSchema,
+  });
+
+  registerJsonTool(server, invoker, {
+    name: "ae_scene_3d",
+    description:
+      "Inspect and author After Effects 3D scenes, cameras, 2-null orbit & handheld camera rigs, lights, and comp 3D renderers: inspect_scene (read tier), set_comp_renderer (classic_3d/cinema_4d/advanced_3d with installed-renderer validation), setup_camera (one-node/two-node, focalLength/fovDegrees/zoom, DOF, toWorld focus tracking, lookAt expressions), camera_move (dolly/truck/pedestal/waypoints with spatial auto-bezier disabled to prevent boomerang overshoot, 2-null orbit rig, rack_focus, optional handheld wiggle rig), and setup_light (parallel/spot/point/ambient with shadows, cone, falloff, and ambient/non-spot guards).",
+    method: AE_METHODS.SCENE_3D,
+    annotations: MUTATE_ANNOTATIONS,
+    inputSchema: AeScene3dParamsSchema,
+    advertisedSchema: (unwrapEffectsSchema(AeScene3dParamsSchema) as z.AnyZodObject).shape,
+    resultSchema: AeScene3dResultSchema,
   });
 
   server.registerTool(
