@@ -585,6 +585,9 @@ export class CepIpcPanelController<
       this.retryTimer = setTimeout(() => {
         this.retryTimer = null;
         if (this.started && !this.hydrated) {
+          if (this.role === "panel") {
+            this.announcePresence(this.visible);
+          }
           this.triggerSyncState();
         }
       }, INITIAL_SYNC_RETRY_MS);
@@ -678,9 +681,13 @@ export class CepIpcPanelController<
   }
 
   private applySnapshot(nextSnapshot: TSnapshot): void {
+    const wasHydrated = this.hydrated;
     this.hydrated = true;
     this.clearRetryTimer();
     this.snapshot = nextSnapshot;
+    if (!wasHydrated && this.role === "panel") {
+      this.announcePresence(this.visible);
+    }
     for (const listener of [...this.listeners]) {
       try {
         listener();

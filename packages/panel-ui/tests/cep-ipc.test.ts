@@ -657,11 +657,11 @@ describe("Review Focus #3 — Malformed CSEvent Resilience & Command Correlation
     host.stop();
   });
 
-  it("retries initial sync_state once after 300ms when keepalive boots late, and rejects in-flight commands on stop()", async () => {
+  it("recovers panel presence on late-boot hydration so Modeless stays suppressed, and rejects in-flight commands on stop()", async () => {
     vi.useFakeTimers();
     const bus = createMockCepBus();
 
-    // Start panel BEFORE keepalive host exists
+    // Start panel BEFORE keepalive host exists (initial presence & sync_state are dropped)
     const panel = new CepIpcPanelController({
       app: "premiere",
       bus,
@@ -674,7 +674,7 @@ describe("Review Focus #3 — Malformed CSEvent Resilience & Command Correlation
     await panel.start();
     expect(panel.getSnapshot().connectionState).toBe("pairing_required");
 
-    // Keepalive boots 150ms later
+    // Keepalive boots 150ms later and broadcasts initial state -> panel hydrates and re-announces presence
     const mock = createMockRuntime({ connectionState: "listening", port: 19421 });
     const host = new KeepAliveIpcHost({
       app: "premiere",
@@ -684,10 +684,14 @@ describe("Review Focus #3 — Malformed CSEvent Resilience & Command Correlation
     vi.advanceTimersByTime(150);
     host.start();
 
-    // Advancing past 300ms triggers retry sync_state (and host.start already broadcasted state)
-    vi.advanceTimersByTime(200);
     expect(panel.getSnapshot().connectionState).toBe("listening");
     expect(panel.getSnapshot().port).toBe(19421);
+    expect(host.isAnyPanelVisible()).toBe(true);
+
+    // Confirm Modeless approval is suppressed because the open Panel recovered its presence
+    bus.requestOpenExtension.mockClear();
+    mock.setSnapshot({ pendingApproval: createApprovalRequest("req-late-visible") });
+    expect(bus.requestOpenExtension).not.toHaveBeenCalled();
 
     // Stopping host leaves an in-flight command hanging until panel.stop() rejects it cleanly
     host.stop();
@@ -695,5 +699,74 @@ describe("Review Focus #3 — Malformed CSEvent Resilience & Command Correlation
     const stopPromise = panel.stop();
     await expect(pendingPromise).rejects.toThrow(/stopped/i);
     await stopPromise;
+  });
+
+  it("fires the 300ms retry timer with both presence and sync_state when keepalive initial broadcast is missed", async () => {
+    vi.useFakeTimers();
+    const bus = createMockCepBus();
+    const events = getCepIpcEventTypes("premiere");
+
+    const panel = new CepIpcPanelController({
+      app: "premiere",
+      bus,
+      initialSnapshot: createInitialSnapshot({ connectionState: "pairing_required", port: null }),
+      panelId: "panel-retry",
+      role: "panel",
+      commandTimeoutMs: 5_000,
+    });
+
+    await panel.start();
+    const countDispatched = (type: string) =>
+      bus.dispatchedEvents.filter((evt) => evt.type === type).length;
+
+    expect(countDispatched(events.command)).toBe(1);
+    expect(countDispatched(events.presence)).toBe(1);
+    expect(panel.getSnapshot().connectionState).toBe("pairing_required");
+
+    // Host boots at t=200ms while its initial state broadcast is missed/dropped (panel remains unhydrated)
+    vi.advanceTimersByTime(200);
+    const mock = createMockRuntime({ connectionState: "listening", port: 19421 });
+    let dropStateBroadcasts = true;
+    const hostBus: CepEventBus = {
+      addEventListener: (type, listener) => bus.addEventListener(type, listener),
+      removeEventListener: (type, listener) => bus.removeEventListener(type, listener),
+      dispatchEvent: (event) => {
+        if (dropStateBroadcasts && event.type === events.state) {
+          return;
+        }
+        bus.dispatchEvent(event);
+      },
+      requestOpenExtension: (id, params) => bus.requestOpenExtension(id, params),
+      closeExtension: () => bus.closeExtension(),
+    };
+    const host = new KeepAliveIpcHost({
+      app: "premiere",
+      runtime: mock.runtime,
+      bus: hostBus,
+    });
+    host.start();
+    dropStateBroadcasts = false;
+
+    // Before 300ms: still unhydrated and host has not yet seen panel presence
+    vi.advanceTimersByTime(99);
+    expect(panel.getSnapshot().connectionState).toBe("pairing_required");
+    expect(host.isAnyPanelVisible()).toBe(false);
+    expect(countDispatched(events.command)).toBe(1);
+
+    // At t=300ms: retry timer fires -> re-announces presence + retries sync_state -> hydrates panel & registers presence
+    vi.advanceTimersByTime(1);
+    expect(countDispatched(events.command)).toBe(2);
+    expect(countDispatched(events.presence)).toBeGreaterThanOrEqual(2);
+    expect(panel.getSnapshot().connectionState).toBe("listening");
+    expect(panel.getSnapshot().port).toBe(19421);
+    expect(host.isAnyPanelVisible()).toBe(true);
+
+    // Confirm Modeless approval is suppressed after 300ms retry recovery
+    bus.requestOpenExtension.mockClear();
+    mock.setSnapshot({ pendingApproval: createApprovalRequest("req-retry-visible") });
+    expect(bus.requestOpenExtension).not.toHaveBeenCalled();
+
+    await panel.stop();
+    host.stop();
   });
 });
