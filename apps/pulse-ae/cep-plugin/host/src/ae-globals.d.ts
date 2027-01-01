@@ -172,6 +172,7 @@ interface AeLayer {
   solo?: boolean;
   shy?: boolean;
   locked?: boolean;
+  selected?: boolean;
   blendingMode?: number;
   motionBlur?: boolean;
   threeDLayer?: boolean;

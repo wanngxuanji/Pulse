@@ -51,6 +51,7 @@ const EXPECTED_TOOL_NAMES = [
   "ae_render_overlay",
   "ae_essential_graphics",
   "ae_layout",
+  "ae_shape_ops",
   "ae_extract_project_style",
 ] as const;
 
@@ -143,13 +144,13 @@ function getTextBlock(content: ToolResultContent): string {
 }
 
 describe("@pulse/ae-mcp tools", () => {
-  it("lists all 24 exact AE tools with descriptions and JSON schemas", async () => {
+  it("lists all 25 exact AE tools with descriptions and JSON schemas", async () => {
     const { client } = await createHarness();
     const { tools } = await client.listTools();
 
     const names = tools.map((t) => t.name).sort();
     expect(names).toEqual([...EXPECTED_TOOL_NAMES].sort());
-    expect(tools).toHaveLength(24);
+    expect(tools).toHaveLength(25);
 
     for (const tool of tools) {
       expect(typeof tool.description).toBe("string");
@@ -375,6 +376,28 @@ describe("@pulse/ae-mcp tools", () => {
       "spacingPx",
       "time",
       "width",
+    ]);
+
+    const shapeOpsTool = tools.find((t) => t.name === "ae_shape_ops");
+    expect(shapeOpsTool?.annotations?.readOnlyHint).toBe(false);
+    expect(shapeOpsTool?.annotations?.destructiveHint).toBe(false);
+    expect(Object.keys(shapeOpsTool?.inputSchema.properties ?? {}).sort()).toEqual([
+      "action",
+      "compId",
+      "compName",
+      "createLayer",
+      "groupIndex",
+      "groupName",
+      "groups",
+      "layerIndex",
+      "layerName",
+      "layerStyle",
+      "newLayerName",
+      "operators",
+      "originCompTopLeft",
+      "rawMatchName",
+      "stroke",
+      "styleParams",
     ]);
   });
 
@@ -1801,7 +1824,7 @@ describe("@pulse/ae-mcp tools", () => {
   it("emits tuple-free JSON Schemas (no prefixItems or array-typed items) for full Gemini/Antigravity MCP compatibility", async () => {
     const { client } = await createHarness();
     const { tools } = await client.listTools();
-    expect(tools).toHaveLength(24);
+    expect(tools).toHaveLength(25);
 
     const hasTupleSchema = (node: unknown): boolean => {
       if (node === null || typeof node !== "object") return false;
@@ -2514,5 +2537,94 @@ describe("@pulse/ae-mcp tools", () => {
     });
     expect(invalidRes.isError).toBe(true);
     expect(invokeMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("registers ae_shape_ops as mutate tier and enforces Review Focus #1 gradient refusal before invoking host", async () => {
+    expect(resolveAeToolTier(AE_METHODS.SHAPE_OPS)).toBe("mutate");
+    for (const action of [
+      "add_group",
+      "add_operator",
+      "set_stroke_style",
+      "create_from_text",
+      "create_from_vector",
+      "apply_layer_style",
+      "$step0.action",
+    ]) {
+      expect(resolveAeToolTier(AE_METHODS.SHAPE_OPS, { action })).toBe("mutate");
+    }
+
+    const shapePayload = {
+      action: "add_group" as const,
+      compName: "Main",
+      layer: {
+        index: 1,
+        name: "Badge",
+        layerType: "shape",
+        enabled: true,
+        inPoint: 0,
+        outPoint: 10,
+        startTime: 0,
+        parentIndex: null,
+        effectMatchNames: [],
+      },
+      groupsAdded: ["Front"],
+      operatorsAdded: ["trim_paths"],
+      appliedStyleParams: [],
+      warnings: [],
+    };
+
+    const { client, invokeMock } = await createHarness(async () => shapePayload);
+
+    const okRes = await client.callTool({
+      name: "ae_shape_ops",
+      arguments: {
+        action: "add_group",
+        createLayer: true,
+        newLayerName: "Badge",
+        groups: [
+          {
+            name: "Front",
+            shapes: [{ type: "rect", size: [200, 80] }],
+            operators: [{ type: "trim_paths", start: 0, end: 100 }],
+          },
+        ],
+      },
+    });
+    expect(okRes.isError).toBeFalsy();
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      AE_METHODS.SHAPE_OPS,
+      {
+        action: "add_group",
+        createLayer: true,
+        newLayerName: "Badge",
+        originCompTopLeft: false,
+        groups: [
+          {
+            name: "Front",
+            shapes: [{ type: "rect", size: [200, 80] }],
+            operators: [{ type: "trim_paths", start: 0, end: 100 }],
+          },
+        ],
+      },
+      { tier: "mutate", timeoutMs: 75_000 },
+    );
+
+    // Review Focus #1: gradient fill must fail with ERR_INVALID_PARAMS without invoking host
+    const gradRes = await client.callTool({
+      name: "ae_shape_ops",
+      arguments: {
+        action: "add_group",
+        groups: [
+          {
+            shapes: [{ type: "rect", size: [100, 100] }],
+            fill: { fillType: "gradient" },
+          },
+        ],
+      },
+    });
+    expect(gradRes.isError).toBe(true);
+    expect(getTextBlock(gradRes.content as ToolResultContent)).toContain("ADBE Vector Grad Colors");
+    expect(getTextBlock(gradRes.content as ToolResultContent)).toContain("ADBE Ramp");
+    expect(invokeMock).toHaveBeenCalledTimes(1);
   });
 });

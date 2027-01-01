@@ -40,6 +40,8 @@ import {
   AeRenderOverlayResultSchema,
   AeSetPropertyParamsSchema,
   AeSetPropertyResultSchema,
+  AeShapeOpsParamsSchema,
+  AeShapeOpsResultSchema,
   AeStyleTextParamsSchema,
   AeStyleTextResultSchema,
   AeTextAnimateParamsSchema,
@@ -430,7 +432,7 @@ export interface RegisterAeToolsOptions {
   visionHandoffDir?: string;
 }
 
-/** Registers all 24 dedicated After Effects MCP tools on the provided `McpServer`. */
+/** Registers all 25 dedicated After Effects MCP tools on the provided `McpServer`. */
 export function registerAeTools(
   server: McpServer,
   invoker: AeRpcInvoker,
@@ -817,6 +819,17 @@ export function registerAeTools(
     inputSchema: AeLayoutParamsSchema,
     advertisedSchema: (unwrapEffectsSchema(AeLayoutParamsSchema) as z.AnyZodObject).shape,
     resultSchema: AeLayoutResultSchema,
+  });
+
+  registerJsonTool(server, invoker, {
+    name: "ae_shape_ops",
+    description:
+      "Author and modify multi-group vector shapes in After Effects: add front-to-back vector groups with optional [0,0] comp origin (add_group), add all 10 vector shape operators including Trim Paths, Repeater, Round Corners, Merge/Offset/Wiggle Paths, Wiggle Transform, Pucker & Bloat, Twist, and Zig Zag (add_operator), configure stroke caps/joins/dashes (set_stroke_style), convert Text or AI/vector layers to shapes (create_from_text, create_from_vector), and apply Layer Styles (apply_layer_style). Gradient fills/strokes (ADBE Vector Grad Colors) are refused—use ae_apply_effect with ADBE Ramp or ADBE 4ColorGradient instead.",
+    method: AE_METHODS.SHAPE_OPS,
+    annotations: MUTATE_ANNOTATIONS,
+    inputSchema: AeShapeOpsParamsSchema,
+    advertisedSchema: (unwrapEffectsSchema(AeShapeOpsParamsSchema) as z.AnyZodObject).shape,
+    resultSchema: AeShapeOpsResultSchema,
   });
 
   server.registerTool(

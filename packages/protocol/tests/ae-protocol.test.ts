@@ -22,6 +22,7 @@ import {
   AeKeyframeInputSchema,
   AeKeyframeInterpNameSchema,
   AeLayerPropertiesResultSchema,
+  AeLayerStyleNameSchema,
   AeLayerSummarySchema,
   AeLayoutActionSchema,
   AeLayoutAlignTargetSchema,
@@ -45,7 +46,19 @@ import {
   AeRenderOverlayResultSchema,
   AeSetPropertyParamsSchema,
   AeSetPropertyResultSchema,
+  AeShapeFillStyleSchema,
+  AeShapeGroupInputSchema,
+  AeShapeGroupTransformSchema,
+  AeShapeOperatorSpecSchema,
+  AeShapeOperatorTypeSchema,
+  AeShapeOpsActionSchema,
+  AeShapeOpsParamsSchema,
+  AeShapeOpsResultSchema,
+  AeShapePathPrimitiveSchema,
+  AeShapeStrokeStyleSchema,
   AeShapeValueSchema,
+  AeStrokeLineCapSchema,
+  AeStrokeLineJoinSchema,
   AeTextAnimateParamsSchema,
   AeTextDocumentSummarySchema,
   AeUndoLastResultSchema,
@@ -56,11 +69,16 @@ import {
   type AeEssentialGraphicsPropertyInput,
   type AeEssentialGraphicsResult,
   type AeKeyframeInterpName,
+  type AeLayerStyleName,
   type AeLayoutAction,
   type AeLayoutParams,
   type AeLayoutResult,
   type AePropertyKeyframe,
   type AePropertyNode,
+  type AeShapeOperatorType,
+  type AeShapeOpsAction,
+  type AeShapeOpsParams,
+  type AeShapeOpsResult,
   type AeShapeValue,
   type AeTextDocumentSummary,
 } from "../src/index.js";
@@ -472,7 +490,8 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
     it("exposes ESSENTIAL_GRAPHICS in AE_METHODS", () => {
       expect(AE_METHODS.ESSENTIAL_GRAPHICS).toBe("ae.essential_graphics");
       expect(AE_METHODS.LAYOUT).toBe("ae.layout");
-      expect(Object.keys(AE_METHODS)).toHaveLength(23);
+      expect(AE_METHODS.SHAPE_OPS).toBe("ae.shape_ops");
+      expect(Object.keys(AE_METHODS)).toHaveLength(24);
     });
 
     it("validates AeEssentialGraphicsPropertyInputSchema rules, defaults, NUL rejection, and .strict()", () => {
@@ -1248,6 +1267,303 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
       expect(res.updatedLayers).toEqual([]);
       expect(res.warnings).toEqual([]);
       expect(() => AeLayoutResultSchema.parse({ ...res, extra: "nope" })).toThrow();
+    });
+  });
+
+  describe("v1.4 AE vector shape operators schemas (ae.shape_ops)", () => {
+    it("exposes AE_METHODS.SHAPE_OPS and validates enum schemas", () => {
+      expect(AE_METHODS.SHAPE_OPS).toBe("ae.shape_ops");
+
+      const actions: AeShapeOpsAction[] = [
+        "add_group",
+        "add_operator",
+        "set_stroke_style",
+        "create_from_text",
+        "create_from_vector",
+        "apply_layer_style",
+      ];
+      for (const action of actions) {
+        expect(AeShapeOpsActionSchema.parse(action)).toBe(action);
+      }
+      expect(() => AeShapeOpsActionSchema.parse("unknown_action")).toThrow();
+
+      expect(AeStrokeLineCapSchema.parse("butt")).toBe("butt");
+      expect(AeStrokeLineCapSchema.parse("round")).toBe("round");
+      expect(AeStrokeLineCapSchema.parse("projecting")).toBe("projecting");
+      expect(() => AeStrokeLineCapSchema.parse("square")).toThrow();
+
+      expect(AeStrokeLineJoinSchema.parse("miter")).toBe("miter");
+      expect(AeStrokeLineJoinSchema.parse("round")).toBe("round");
+      expect(AeStrokeLineJoinSchema.parse("bevel")).toBe("bevel");
+      expect(() => AeStrokeLineJoinSchema.parse("sharp")).toThrow();
+
+      const operatorTypes: AeShapeOperatorType[] = [
+        "trim_paths",
+        "repeater",
+        "round_corners",
+        "merge_paths",
+        "offset_paths",
+        "wiggle_paths",
+        "wiggle_transform",
+        "pucker_bloat",
+        "twist",
+        "zig_zag",
+      ];
+      for (const opType of operatorTypes) {
+        expect(AeShapeOperatorTypeSchema.parse(opType)).toBe(opType);
+      }
+      expect(() => AeShapeOperatorTypeSchema.parse("gradient_fill")).toThrow();
+
+      const styles: AeLayerStyleName[] = [
+        "drop_shadow",
+        "inner_shadow",
+        "outer_glow",
+        "inner_glow",
+        "bevel_emboss",
+        "satin",
+        "color_overlay",
+        "gradient_overlay",
+        "stroke",
+      ];
+      for (const style of styles) {
+        expect(AeLayerStyleNameSchema.parse(style)).toBe(style);
+      }
+      expect(() => AeLayerStyleNameSchema.parse("glow")).toThrow();
+    });
+
+    it("validates stroke, fill, transform, path primitive, operator, and group schemas strictly", () => {
+      const stroke = AeShapeStrokeStyleSchema.parse({
+        color: [1, 0.5, 0],
+        width: 4,
+        opacity: 90,
+        lineCap: "round",
+        lineJoin: "bevel",
+        miterLimit: 4,
+        dashes: [12, 6, 4, 6],
+        dashOffset: 2,
+        strokeType: "solid",
+      });
+      expect(stroke.dashes).toEqual([12, 6, 4, 6]);
+      expect(() => AeShapeStrokeStyleSchema.parse({ dashes: [1, 2, 3, 4, 5, 6, 7] })).toThrow();
+      expect(() => AeShapeStrokeStyleSchema.parse({ extra: 1 })).toThrow();
+
+      const fill = AeShapeFillStyleSchema.parse({
+        color: [0.1, 0.2, 0.3],
+        opacity: 85,
+        fillType: "solid",
+      });
+      expect(fill.opacity).toBe(85);
+      expect(() => AeShapeFillStyleSchema.parse({ opacity: 101 })).toThrow();
+
+      const transform = AeShapeGroupTransformSchema.parse({
+        anchorPoint: [0, 0],
+        position: [100, 200],
+        scale: [120, 120],
+        rotation: 45,
+        opacity: 75,
+        skew: 10,
+        skewAxis: 30,
+      });
+      expect(transform.rotation).toBe(45);
+      expect(() => AeShapeGroupTransformSchema.parse({ position: [1, 2, 3] })).toThrow();
+
+      const pathPrim = AeShapePathPrimitiveSchema.parse({
+        type: "path",
+        name: "Arc",
+        vertices: [
+          [0, 0],
+          [100, 0],
+        ],
+        inTangents: [
+          [0, 0],
+          [-25, 0],
+        ],
+        outTangents: [
+          [25, 0],
+          [0, 0],
+        ],
+        closed: false,
+      });
+      expect(pathPrim.closed).toBe(false);
+
+      const opSpec = AeShapeOperatorSpecSchema.parse({
+        type: "repeater",
+        name: "Ring Repeater",
+        copies: 8,
+        offset: 0,
+        composite: "above",
+        startOpacity: 100,
+        endOpacity: 20,
+        transform: { position: [0, 0], rotation: 45 },
+      });
+      expect(opSpec.copies).toBe(8);
+
+      const group = AeShapeGroupInputSchema.parse({
+        name: "Badge",
+        shapes: [{ type: "rect", size: [200, 80], roundness: 16 }],
+        fill: { color: [0.2, 0.4, 1], opacity: 100 },
+        stroke: { color: [1, 1, 1], width: 3, lineCap: "round" },
+        operators: [{ type: "trim_paths", start: 0, end: 50, trimMultipleShapes: "individually" }],
+        transform: { position: [960, 540] },
+      });
+      expect(group.name).toBe("Badge");
+      expect(() => AeShapeGroupInputSchema.parse({ shapes: [] })).toThrow();
+    });
+
+    it("validates AeShapeOpsParamsSchema action rules, defaults, NUL guards, and Review Focus #1 unscriptable gradient refusal", () => {
+      const addGroup: AeShapeOpsParams = AeShapeOpsParamsSchema.parse({
+        action: "add_group",
+        createLayer: true,
+        newLayerName: "Vector Badge",
+        originCompTopLeft: true,
+        groups: [
+          {
+            name: "Front",
+            shapes: [{ type: "ellipse", size: [120, 120] }],
+            fill: { color: [1, 0, 0] },
+          },
+        ],
+      });
+      expect(addGroup.createLayer).toBe(true);
+      expect(addGroup.originCompTopLeft).toBe(true);
+
+      const createFromText = AeShapeOpsParamsSchema.parse({
+        action: "create_from_text",
+        layerIndex: 1,
+      });
+      expect(createFromText.createLayer).toBe(false);
+      expect(createFromText.originCompTopLeft).toBe(false);
+
+      // Action-specific required fields
+      expect(AeShapeOpsParamsSchema.safeParse({ action: "add_group" }).success).toBe(false);
+      expect(AeShapeOpsParamsSchema.safeParse({ action: "add_operator" }).success).toBe(false);
+      expect(AeShapeOpsParamsSchema.safeParse({ action: "set_stroke_style" }).success).toBe(false);
+      expect(AeShapeOpsParamsSchema.safeParse({ action: "apply_layer_style" }).success).toBe(false);
+
+      // Review Focus #1: reject unscriptable gradient vector fills/strokes and matchNames
+      const gradFill = AeShapeOpsParamsSchema.safeParse({
+        action: "add_group",
+        groups: [
+          {
+            shapes: [{ type: "rect", size: [100, 100] }],
+            fill: { fillType: "gradient" },
+          },
+        ],
+      });
+      expect(gradFill.success).toBe(false);
+      if (!gradFill.success) {
+        const msg = gradFill.error.issues.map((i) => i.message).join(" ");
+        expect(msg).toContain("ADBE Vector Grad Colors");
+        expect(msg).toContain("ADBE Ramp");
+      }
+
+      const gradStrokeOnGroup = AeShapeOpsParamsSchema.safeParse({
+        action: "add_group",
+        groups: [
+          {
+            shapes: [{ type: "rect", size: [100, 100] }],
+            stroke: { strokeType: "gradient", width: 4 },
+          },
+        ],
+      });
+      expect(gradStrokeOnGroup.success).toBe(false);
+      if (!gradStrokeOnGroup.success) {
+        expect(gradStrokeOnGroup.error.issues.map((i) => i.message).join(" ")).toContain(
+          "ADBE Vector Grad Colors",
+        );
+      }
+
+      const gradStrokeAction = AeShapeOpsParamsSchema.safeParse({
+        action: "set_stroke_style",
+        layerIndex: 1,
+        stroke: { strokeType: "gradient", width: 2 },
+      });
+      expect(gradStrokeAction.success).toBe(false);
+      if (!gradStrokeAction.success) {
+        expect(gradStrokeAction.error.issues.map((i) => i.message).join(" ")).toContain(
+          "ae_apply_effect",
+        );
+      }
+
+      for (const badMatchName of [
+        "ADBE Vector Grad Colors",
+        "ADBE Vector Graphic - G-Fill",
+        "ADBE Vector Graphic - G-Stroke",
+      ]) {
+        const rawGrad = AeShapeOpsParamsSchema.safeParse({
+          action: "add_operator",
+          layerIndex: 1,
+          operators: [{ type: "trim_paths" }],
+          rawMatchName: badMatchName,
+        });
+        expect(rawGrad.success).toBe(false);
+        if (!rawGrad.success) {
+          expect(rawGrad.error.issues.map((i) => i.message).join(" ")).toContain(
+            "ADBE Vector Grad Colors",
+          );
+        }
+      }
+
+      // NUL byte rejection
+      for (const field of [
+        "compName",
+        "layerName",
+        "newLayerName",
+        "groupName",
+        "rawMatchName",
+      ] as const) {
+        const nulCheck = AeShapeOpsParamsSchema.safeParse({
+          action: "create_from_text",
+          [field]: "Bad\0Name",
+        });
+        expect(nulCheck.success).toBe(false);
+        if (!nulCheck.success) {
+          expect(nulCheck.error.issues[0]?.path).toEqual([field]);
+        }
+      }
+
+      // Strictness check
+      expect(() =>
+        AeShapeOpsParamsSchema.parse({
+          action: "create_from_text",
+          extraField: true,
+        }),
+      ).toThrow();
+    });
+
+    it("validates AeShapeOpsResultSchema defaults and strictness", () => {
+      const res: AeShapeOpsResult = AeShapeOpsResultSchema.parse({
+        action: "add_group",
+        compName: "Main",
+        layer: {
+          index: 1,
+          name: "Badge",
+          layerType: "shape",
+          enabled: true,
+          inPoint: 0,
+          outPoint: 10,
+          startTime: 0,
+          parentIndex: null,
+          effectMatchNames: [],
+        },
+        groupsAdded: ["Front", "Back"],
+        operatorsAdded: ["trim_paths"],
+      });
+      expect(res.appliedStyleParams).toEqual([]);
+      expect(res.warnings).toEqual([]);
+
+      const styleRes = AeShapeOpsResultSchema.parse({
+        action: "apply_layer_style",
+        compName: "Main",
+        layer: res.layer,
+        appliedLayerStyle: "drop_shadow",
+        appliedStyleParams: ["Opacity", "Distance"],
+        warnings: [
+          "Layer Styles on a 3D layer break 3D intersections and render order in After Effects.",
+        ],
+      });
+      expect(styleRes.appliedLayerStyle).toBe("drop_shadow");
+      expect(() => AeShapeOpsResultSchema.parse({ ...styleRes, extra: 1 })).toThrow();
     });
   });
 });

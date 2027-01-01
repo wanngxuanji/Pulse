@@ -13,6 +13,7 @@ import {
   AeGetEditContextResultSchema,
   AeLayerPropertiesResultSchema,
   AeLayoutResultSchema,
+  AeShapeOpsResultSchema,
   PulseError,
   type ExecutionContext,
 } from "@pulse/protocol";
@@ -5920,5 +5921,1116 @@ describe("ae.layout host & dynamic permission tiers (Task 2.1)", () => {
     expect(kp.position.keyValue(2)).toEqual([3840, 2160]);
     expect(kp.scale.keyValue(1)).toEqual([200, 200]);
     expect(kp.scale.keyValue(2)).toEqual([400, 400]);
+  });
+});
+
+interface MockShapePropNode {
+  name: string;
+  matchName: string;
+  propertyIndex: number;
+  propertyType: number;
+  value?: unknown;
+  numKeys?: number;
+  children?: MockShapePropNode[];
+  setValue?: (v: unknown) => void;
+  setValueAtTime?: (t: number, v: unknown) => void;
+  addProperty?: (matchName: string) => MockShapePropNode;
+  property?: (indexOrName: number | string) => MockShapePropNode | null;
+  remove?: () => void;
+  readonly numProperties?: number;
+}
+
+function createShapeOpsVmHarness(
+  bundle: string,
+  options?: {
+    onExecuteCommand?: (
+      cmdId: number,
+      ctx: { comp: Record<string, unknown>; layers: Array<Record<string, unknown>> },
+    ) => void;
+  },
+) {
+  const PropertyTypeConst = { PROPERTY: 6212, INDEXED_GROUP: 6213, NAMED_GROUP: 6214 };
+  const TrackMatteTypeConst = {
+    NO_TRACK_MATTE: 5012,
+    ALPHA: 5013,
+    ALPHA_INVERTED: 5014,
+    LUMA: 5015,
+    LUMA_INVERTED: 5016,
+  };
+
+  function makeProp(matchName: string, name: string, initialValue: unknown = 0): MockShapePropNode {
+    const node: MockShapePropNode = {
+      name,
+      matchName,
+      propertyIndex: 1,
+      propertyType: PropertyTypeConst.PROPERTY,
+      value: initialValue,
+      numKeys: 0,
+      setValue(v: unknown) {
+        node.value = v;
+      },
+      setValueAtTime(_t: number, v: unknown) {
+        node.value = v;
+      },
+      property() {
+        return null;
+      },
+    };
+    return node;
+  }
+
+  function makeGroup(
+    matchName: string,
+    name: string,
+    initialChildren: MockShapePropNode[] = [],
+  ): MockShapePropNode {
+    const children: MockShapePropNode[] = [...initialChildren];
+    const reindex = () => {
+      children.forEach((c, idx) => {
+        c.propertyIndex = idx + 1;
+      });
+    };
+    reindex();
+
+    const group: MockShapePropNode = {
+      name,
+      matchName,
+      propertyIndex: 1,
+      propertyType: PropertyTypeConst.NAMED_GROUP,
+      children,
+      get numProperties() {
+        return children.length;
+      },
+      property(indexOrName: number | string): MockShapePropNode | null {
+        if (typeof indexOrName === "number") {
+          return children[indexOrName - 1] ?? null;
+        }
+        return children.find((c) => c.matchName === indexOrName || c.name === indexOrName) ?? null;
+      },
+      addProperty(childMatchName: string): MockShapePropNode {
+        let created: MockShapePropNode;
+        if (childMatchName === "ADBE Vector Group") {
+          const innerContents = makeGroup("ADBE Vectors Group", "Contents");
+          const groupTransform = makeGroup("ADBE Vector Transform Group", "Transform", [
+            makeProp("ADBE Vector Anchor", "Anchor Point", [0, 0]),
+            makeProp("ADBE Vector Position", "Position", [0, 0]),
+            makeProp("ADBE Vector Scale", "Scale", [100, 100]),
+            makeProp("ADBE Vector Rotation", "Rotation", 0),
+            makeProp("ADBE Vector Group Opacity", "Opacity", 100),
+            makeProp("ADBE Vector Skew", "Skew", 0),
+            makeProp("ADBE Vector Skew Axis", "Skew Axis", 0),
+          ]);
+          created = makeGroup("ADBE Vector Group", `Group ${children.length + 1}`, [
+            innerContents,
+            groupTransform,
+          ]);
+        } else if (childMatchName === "ADBE Vector Shape - Rect") {
+          created = makeGroup(childMatchName, "Rectangle Path 1", [
+            makeProp("ADBE Vector Rect Size", "Size", [100, 100]),
+            makeProp("ADBE Vector Rect Position", "Position", [0, 0]),
+            makeProp("ADBE Vector Rect Roundness", "Roundness", 0),
+          ]);
+        } else if (childMatchName === "ADBE Vector Shape - Ellipse") {
+          created = makeGroup(childMatchName, "Ellipse Path 1", [
+            makeProp("ADBE Vector Ellipse Size", "Size", [100, 100]),
+            makeProp("ADBE Vector Ellipse Position", "Position", [0, 0]),
+          ]);
+        } else if (childMatchName === "ADBE Vector Shape - Star") {
+          created = makeGroup(childMatchName, "Polystar Path 1", [
+            makeProp("ADBE Vector Star Type", "Type", 1),
+            makeProp("ADBE Vector Star Points", "Points", 5),
+            makeProp("ADBE Vector Star Position", "Position", [0, 0]),
+            makeProp("ADBE Vector Star Outer Radius", "Outer Radius", 50),
+            makeProp("ADBE Vector Star Inner Radius", "Inner Radius", 25),
+          ]);
+        } else if (childMatchName === "ADBE Vector Shape - Group") {
+          created = makeGroup(childMatchName, "Path 1", [
+            makeProp("ADBE Vector Shape", "Path", null),
+          ]);
+        } else if (childMatchName === "ADBE Vector Graphic - Fill") {
+          created = makeGroup(childMatchName, "Fill 1", [
+            makeProp("ADBE Vector Fill Color", "Color", [1, 1, 1]),
+            makeProp("ADBE Vector Fill Opacity", "Opacity", 100),
+          ]);
+        } else if (childMatchName === "ADBE Vector Graphic - Stroke") {
+          const dashes = makeGroup("ADBE Vector Stroke Dashes", "Dashes");
+          created = makeGroup(childMatchName, "Stroke 1", [
+            makeProp("ADBE Vector Stroke Color", "Color", [1, 1, 1]),
+            makeProp("ADBE Vector Stroke Width", "Stroke Width", 2),
+            makeProp("ADBE Vector Stroke Opacity", "Opacity", 100),
+            makeProp("ADBE Vector Stroke Line Cap", "Line Cap", 1),
+            makeProp("ADBE Vector Stroke Line Join", "Line Join", 1),
+            makeProp("ADBE Vector Stroke Miter Limit", "Miter Limit", 4),
+            dashes,
+          ]);
+        } else if (childMatchName === "ADBE Vector Filter - Trim") {
+          created = makeGroup(childMatchName, "Trim Paths 1", [
+            makeProp("ADBE Vector Trim Start", "Start", 0),
+            makeProp("ADBE Vector Trim End", "End", 100),
+            makeProp("ADBE Vector Trim Offset", "Offset", 0),
+            makeProp("ADBE Vector Trim Type", "Trim Multiple Shapes", 1),
+          ]);
+        } else if (childMatchName === "ADBE Vector Filter - Repeater") {
+          const repTransform = makeGroup("ADBE Vector Repeater Transform", "Transform", [
+            makeProp("ADBE Vector Repeater Anchor", "Anchor Point", [0, 0]),
+            makeProp("ADBE Vector Repeater Position", "Position", [100, 0]),
+            makeProp("ADBE Vector Repeater Scale", "Scale", [100, 100]),
+            makeProp("ADBE Vector Repeater Rotation", "Rotation", 0),
+            makeProp("ADBE Vector Repeater Opacity 1", "Start Opacity", 100),
+            makeProp("ADBE Vector Repeater Opacity 2", "End Opacity", 100),
+          ]);
+          created = makeGroup(childMatchName, "Repeater 1", [
+            makeProp("ADBE Vector Repeater Copies", "Copies", 3),
+            makeProp("ADBE Vector Repeater Offset", "Offset", 0),
+            makeProp("ADBE Vector Repeater Order", "Composite", 1),
+            repTransform,
+          ]);
+        } else if (childMatchName === "ADBE Vector Filter - RC") {
+          created = makeGroup(childMatchName, "Round Corners 1", [
+            makeProp("ADBE Vector RoundCorner Radius", "Radius", 10),
+          ]);
+        } else if (childMatchName === "ADBE Vector Filter - Merge") {
+          created = makeGroup(childMatchName, "Merge Paths 1", [
+            makeProp("ADBE Vector Merge Type", "Mode", 1),
+          ]);
+        } else if (childMatchName === "ADBE Vector Filter - Offset") {
+          created = makeGroup(childMatchName, "Offset Paths 1", [
+            makeProp("ADBE Vector Offset Amount", "Amount", 10),
+            makeProp("ADBE Vector Offset Line Join", "Line Join", 1),
+            makeProp("ADBE Vector Offset Miter Limit", "Miter Limit", 4),
+            makeProp("ADBE Vector Offset Copies", "Copies", 1),
+            makeProp("ADBE Vector Offset Copy Offset", "Copy Offset", 0),
+          ]);
+        } else if (childMatchName === "ADBE Vector Filter - Roughen") {
+          created = makeGroup(childMatchName, "Wiggle Paths 1", [
+            makeProp("ADBE Vector Roughen Size", "Size", 10),
+            makeProp("ADBE Vector Roughen Detail", "Detail", 10),
+            makeProp("ADBE Vector Roughen Points", "Points", 1),
+            makeProp("ADBE Vector Temporal Freq", "Wiggles/Second", 2),
+            makeProp("ADBE Vector Correlation", "Correlation", 50),
+            makeProp("ADBE Vector Temporal Phase", "Temporal Phase", 0),
+            makeProp("ADBE Vector Spatial Phase", "Spatial Phase", 0),
+            makeProp("ADBE Vector Random Seed", "Random Seed", 0),
+          ]);
+        } else if (childMatchName === "ADBE Vector Filter - Wiggler") {
+          const wigTransform = makeGroup("ADBE Vector Wiggler Transform", "Transform", [
+            makeProp("ADBE Vector Wiggler Anchor", "Anchor Point", [0, 0]),
+            makeProp("ADBE Vector Wiggler Position", "Position", [0, 0]),
+            makeProp("ADBE Vector Wiggler Scale", "Scale", [100, 100]),
+            makeProp("ADBE Vector Wiggler Rotation", "Rotation", 0),
+          ]);
+          created = makeGroup(childMatchName, "Wiggle Transform 1", [
+            makeProp("ADBE Vector Wiggler Freq", "Wiggles/Second", 2),
+            makeProp("ADBE Vector Wiggler Correlation", "Correlation", 50),
+            makeProp("ADBE Vector Wiggler Temporal Phase", "Temporal Phase", 0),
+            makeProp("ADBE Vector Wiggler Spatial Phase", "Spatial Phase", 0),
+            makeProp("ADBE Vector Wiggler Random Seed", "Random Seed", 0),
+            wigTransform,
+          ]);
+        } else if (childMatchName === "ADBE Vector Filter - PB") {
+          created = makeGroup(childMatchName, "Pucker & Bloat 1", [
+            makeProp("ADBE Vector PuckerBloat Amount", "Amount", 10),
+          ]);
+        } else if (childMatchName === "ADBE Vector Filter - Twist") {
+          created = makeGroup(childMatchName, "Twist 1", [
+            makeProp("ADBE Vector Twist Angle", "Angle", 0),
+            makeProp("ADBE Vector Twist Center", "Center", [0, 0]),
+          ]);
+        } else if (childMatchName === "ADBE Vector Filter - Zigzag") {
+          created = makeGroup(childMatchName, "Zig Zag 1", [
+            makeProp("ADBE Vector Zigzag Size", "Size", 10),
+            makeProp("ADBE Vector Zigzag Detail", "Ridges per segment", 5),
+            makeProp("ADBE Vector Zigzag Points", "Points", 1),
+          ]);
+        } else if (
+          childMatchName.startsWith("ADBE Vector Stroke Dash") ||
+          childMatchName.startsWith("ADBE Vector Stroke Gap") ||
+          childMatchName === "ADBE Vector Stroke Offset"
+        ) {
+          created = makeProp(childMatchName, childMatchName, 0);
+        } else {
+          created = makeGroup(childMatchName, childMatchName);
+        }
+
+        created.remove = () => {
+          const idx = children.indexOf(created);
+          if (idx >= 0) {
+            children.splice(idx, 1);
+            reindex();
+          }
+        };
+        children.push(created);
+        reindex();
+        return created;
+      },
+    };
+    return group;
+  }
+
+  function CompItemCtor() {}
+  function ShapeLayerCtor() {}
+  function TextLayerCtor() {}
+  function AVLayerCtor() {}
+  function CameraLayerCtor() {}
+  function LightLayerCtor() {}
+  function ShapeCtor(this: Record<string, unknown>) {
+    this.vertices = [];
+    this.inTangents = [];
+    this.outTangents = [];
+    this.closed = true;
+  }
+
+  const layers: Array<Record<string, unknown>> = [];
+  const undoEvents: string[] = [];
+  const commandCalls: Array<{ cmdId: number; selectedAtCall: string[] }> = [];
+  let viewerOpenedCount = 0;
+
+  function reindexLayers() {
+    layers.forEach((l, i) => {
+      l.index = i + 1;
+    });
+  }
+
+  function makeLayer(
+    kind: "shape" | "text" | "vector_av" | "solid" | "null" | "adjustment" | "camera" | "light",
+    name: string,
+    opts?: { selected?: boolean; threeDLayer?: boolean; trackMatteType?: number },
+  ): Record<string, unknown> {
+    let ctor: new () => Record<string, unknown> = AVLayerCtor as unknown as new () => Record<
+      string,
+      unknown
+    >;
+    if (kind === "shape") ctor = ShapeLayerCtor as unknown as new () => Record<string, unknown>;
+    else if (kind === "text") ctor = TextLayerCtor as unknown as new () => Record<string, unknown>;
+    else if (kind === "camera")
+      ctor = CameraLayerCtor as unknown as new () => Record<string, unknown>;
+    else if (kind === "light")
+      ctor = LightLayerCtor as unknown as new () => Record<string, unknown>;
+
+    const layer = Object.create(ctor.prototype) as Record<string, unknown>;
+    const transform = makeGroup("ADBE Transform Group", "Transform", [
+      makeProp("ADBE Anchor Point", "Anchor Point", [960, 540]),
+      makeProp("ADBE Position", "Position", [960, 540]),
+      makeProp("ADBE Scale", "Scale", [100, 100]),
+      makeProp("ADBE Rotate Z", "Rotation", 0),
+      makeProp("ADBE Opacity", "Opacity", 100),
+    ]);
+    const effects = makeGroup("ADBE Effect Parade", "Effects");
+    const layerStyles = makeGroup("ADBE Layer Styles", "Layer Styles", [
+      makeGroup("dropShadow/enabled", "Drop Shadow", [
+        makeProp("dropShadow/opacity", "Opacity", 75),
+        makeProp("dropShadow/distance", "Distance", 5),
+        makeProp("dropShadow/blur", "Size", 5),
+      ]),
+      makeGroup("innerShadow/enabled", "Inner Shadow", [
+        makeProp("innerShadow/opacity", "Opacity", 75),
+      ]),
+      makeGroup("outerGlow/enabled", "Outer Glow", [makeProp("outerGlow/opacity", "Opacity", 75)]),
+      makeGroup("innerGlow/enabled", "Inner Glow", [makeProp("innerGlow/opacity", "Opacity", 75)]),
+      makeGroup("bevelEmboss/enabled", "Bevel and Emboss", [
+        makeProp("bevelEmboss/depth", "Depth", 100),
+      ]),
+      makeGroup("chromeFX/enabled", "Satin", [makeProp("chromeFX/opacity", "Opacity", 50)]),
+      makeGroup("solidFill/enabled", "Color Overlay", [
+        makeProp("solidFill/color", "Color", [1, 0, 0]),
+        makeProp("solidFill/opacity", "Opacity", 100),
+      ]),
+      makeGroup("gradientFill/enabled", "Gradient Overlay", [
+        makeProp("gradientFill/opacity", "Opacity", 100),
+      ]),
+      makeGroup("frameFX/enabled", "Stroke", [
+        makeProp("frameFX/size", "Size", 3),
+        makeProp("frameFX/color", "Color", [1, 1, 1]),
+      ]),
+    ]);
+    const rootVectors = kind === "shape" ? makeGroup("ADBE Root Vectors Group", "Contents") : null;
+
+    layer.index = layers.length + 1;
+    layer.name = name;
+    layer.enabled = true;
+    layer.inPoint = 0;
+    layer.outPoint = 10;
+    layer.startTime = 0;
+    layer.parent = null;
+    layer.selected = Boolean(opts?.selected);
+    layer.threeDLayer = Boolean(opts?.threeDLayer);
+    layer.trackMatteType = opts?.trackMatteType ?? TrackMatteTypeConst.NO_TRACK_MATTE;
+    layer.nullLayer = kind === "null";
+    layer.adjustmentLayer = kind === "adjustment";
+    layer.source =
+      kind === "solid"
+        ? { id: 100, name: "Solid", mainSource: { color: [0, 0, 0] } }
+        : kind === "vector_av"
+          ? { id: 101, name: "Logo.ai", mainSource: {} }
+          : null;
+    layer._transform = transform;
+    layer._rootVectors = rootVectors;
+    layer._layerStyles = layerStyles;
+    layer.numProperties = 3;
+    layer.property = (key: number | string) => {
+      if (key === "ADBE Root Vectors Group" || key === "Contents") return rootVectors;
+      if (key === "ADBE Transform Group" || key === "Transform") return transform;
+      if (key === "ADBE Effect Parade") return effects;
+      if (key === "ADBE Layer Styles") return layerStyles;
+      return null;
+    };
+    return layer;
+  }
+
+  const comp = Object.create(CompItemCtor.prototype) as Record<string, unknown>;
+  comp.id = 1;
+  comp.name = "ShapeComp";
+  comp.width = 1920;
+  comp.height = 1080;
+  comp.frameRate = 30;
+  comp.duration = 10;
+  comp.pixelAspect = 1;
+  comp.time = 0;
+  Object.defineProperty(comp, "numLayers", {
+    get: () => layers.length,
+    enumerable: true,
+  });
+  Object.defineProperty(comp, "selectedLayers", {
+    get: () => layers.filter((l) => l.selected === true),
+    enumerable: true,
+  });
+  comp.layer = (idx: number) => layers[idx - 1] ?? null;
+  comp.openInViewer = () => {
+    viewerOpenedCount += 1;
+    return true;
+  };
+  comp.layers = {
+    addShape() {
+      const created = makeLayer("shape", `Shape Layer ${layers.length + 1}`);
+      layers.unshift(created);
+      reindexLayers();
+      return created;
+    },
+  };
+
+  const vmCtx = vm.createContext({
+    $: { global: {} },
+    app: {
+      version: "25.1.0",
+      project: {
+        file: { name: "Demo.aep", fsName: "C:\\Demo.aep" },
+        numItems: 1,
+        activeItem: comp,
+        item: (idx: number) => (idx === 1 ? comp : null),
+        itemByID: (id: number) => (id === 1 ? comp : null),
+      },
+      beginUndoGroup: (name: string) => undoEvents.push(`begin:${name}`),
+      endUndoGroup: () => undoEvents.push("end"),
+      executeCommand: (cmdId: number) => {
+        const selectedAtCall = layers.filter((l) => l.selected === true).map((l) => String(l.name));
+        commandCalls.push({ cmdId, selectedAtCall });
+        if (options?.onExecuteCommand) {
+          options.onExecuteCommand(cmdId, { comp, layers });
+          reindexLayers();
+          return;
+        }
+        if (cmdId === 3781 || cmdId === 3973) {
+          const target = layers.find((l) => l.selected === true);
+          const created = makeLayer("shape", `${String(target?.name ?? "Converted")} Outlines`, {
+            selected: true,
+          });
+          layers.forEach((l) => {
+            l.selected = false;
+          });
+          layers.unshift(created);
+          reindexLayers();
+        }
+      },
+    },
+    CompItem: CompItemCtor,
+    ShapeLayer: ShapeLayerCtor,
+    TextLayer: TextLayerCtor,
+    AVLayer: AVLayerCtor,
+    CameraLayer: CameraLayerCtor,
+    LightLayer: LightLayerCtor,
+    Shape: ShapeCtor,
+    PropertyType: PropertyTypeConst,
+    TrackMatteType: TrackMatteTypeConst,
+  });
+  vm.runInContext(bundle, vmCtx);
+
+  return {
+    comp,
+    layers,
+    makeLayer,
+    addExistingLayer(
+      kind: "shape" | "text" | "vector_av" | "solid" | "null" | "adjustment" | "camera" | "light",
+      name: string,
+      opts?: { selected?: boolean; threeDLayer?: boolean; trackMatteType?: number },
+    ) {
+      const l = makeLayer(kind, name, opts);
+      layers.push(l);
+      reindexLayers();
+      return l;
+    },
+    undoEvents,
+    commandCalls,
+    getViewerOpenedCount: () => viewerOpenedCount,
+    TrackMatteTypeConst,
+    dispatch: (method: string, params: Record<string, unknown>) =>
+      JSON.parse(
+        (vmCtx.__pulseAeDispatch as (payload: string) => string)(
+          JSON.stringify({ method, params }),
+        ),
+      ) as { ok: boolean; data?: unknown; error?: { code: string; message: string } },
+  };
+}
+
+describe("ae.shape_ops host, operators, conversion, layer styles, and batching (Task 2.2)", () => {
+  it("classifies ae.shape_ops as mutate in resolveAeMethodTier and AeCepHostAdapter", async () => {
+    expect(resolveAeMethodTier(AE_METHODS.SHAPE_OPS)).toBe("mutate");
+    for (const action of [
+      "add_group",
+      "add_operator",
+      "set_stroke_style",
+      "create_from_text",
+      "create_from_vector",
+      "apply_layer_style",
+      "$step0.action",
+    ]) {
+      expect(resolveAeMethodTier(AE_METHODS.SHAPE_OPS, { action })).toBe("mutate");
+    }
+
+    const evalScript = vi.fn(async () =>
+      JSON.stringify({
+        ok: true,
+        data: {
+          action: "add_group",
+          compName: "ShapeComp",
+          layer: {
+            index: 1,
+            name: "Vector",
+            layerType: "shape",
+            enabled: true,
+            inPoint: 0,
+            outPoint: 10,
+            startTime: 0,
+            parentIndex: null,
+            effectMatchNames: [],
+          },
+          groupsAdded: ["Front"],
+          operatorsAdded: [],
+          appliedStyleParams: [],
+          warnings: [],
+        },
+      }),
+    );
+    const adapter = new AeCepHostAdapter({ evalScript });
+
+    await expect(
+      adapter.execute(
+        AE_METHODS.SHAPE_OPS,
+        {
+          action: "add_group",
+          createLayer: true,
+          groups: [{ name: "Front", shapes: [{ type: "rect", size: [100, 100] }] }],
+        },
+        { ...defaultCtx, tier: "read" },
+      ),
+    ).rejects.toMatchObject({ code: "ERR_PERMISSION_DENIED" });
+
+    await expect(
+      adapter.execute(
+        AE_METHODS.SHAPE_OPS,
+        {
+          action: "add_group",
+          createLayer: true,
+          groups: [{ name: "Front", shapes: [{ type: "rect", size: [100, 100] }] }],
+        },
+        { ...defaultCtx, tier: "mutate" },
+      ),
+    ).resolves.toMatchObject({ action: "add_group", groupsAdded: ["Front"] });
+  });
+
+  it("Review Focus #1: refuses unscriptable ADBE Vector Grad Colors / G-Fill / G-Stroke in host BEFORE mutation or undo group", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const env = createShapeOpsVmHarness(bundle);
+    env.addExistingLayer("shape", "ExistingShape");
+
+    const payloads: Array<Record<string, unknown>> = [
+      {
+        action: "add_group",
+        createLayer: true,
+        newLayerName: "ShouldNotExist",
+        groups: [
+          {
+            name: "GradFillGroup",
+            shapes: [{ type: "rect", size: [100, 100] }],
+            fill: { fillType: "gradient" },
+          },
+        ],
+      },
+      {
+        action: "add_group",
+        layerIndex: 1,
+        groups: [
+          {
+            name: "GradStrokeGroup",
+            shapes: [{ type: "rect", size: [100, 100] }],
+            stroke: { strokeType: "gradient", width: 4 },
+          },
+        ],
+      },
+      {
+        action: "set_stroke_style",
+        layerIndex: 1,
+        stroke: { strokeType: "gradient", width: 3 },
+      },
+      {
+        action: "add_operator",
+        layerIndex: 1,
+        rawMatchName: "ADBE Vector Grad Colors",
+        operators: [{ type: "trim_paths" }],
+      },
+      {
+        action: "add_operator",
+        layerIndex: 1,
+        rawMatchName: "ADBE Vector Graphic - G-Fill",
+        operators: [{ type: "trim_paths" }],
+      },
+      {
+        action: "add_operator",
+        layerIndex: 1,
+        rawMatchName: "ADBE Vector Graphic - G-Stroke",
+        operators: [{ type: "trim_paths" }],
+      },
+    ];
+
+    for (const payload of payloads) {
+      const res = env.dispatch(AE_METHODS.SHAPE_OPS, payload);
+      expect(res.ok).toBe(false);
+      expect(res.error?.code).toBe("ERR_INVALID_PARAMS");
+      expect(res.error?.message).toContain("ADBE Vector Grad Colors");
+      expect(res.error?.message).toContain("ADBE Ramp");
+    }
+
+    expect(env.undoEvents).toEqual([]);
+    expect(env.layers).toHaveLength(1);
+    const rootVectors = env.layers[0]!._rootVectors as MockShapePropNode;
+    expect(rootVectors.numProperties).toBe(0);
+  });
+
+  it("supports add_group with front-to-back ordering, originCompTopLeft, all 5 primitives, fill/stroke/dashes, group operators, and group transform", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const env = createShapeOpsVmHarness(bundle);
+
+    const res = env.dispatch(AE_METHODS.SHAPE_OPS, {
+      action: "add_group",
+      createLayer: true,
+      newLayerName: "HeroIcon",
+      originCompTopLeft: true,
+      groups: [
+        {
+          name: "FrontLayer",
+          shapes: [
+            { type: "rect", name: "Card", size: [300, 120], position: [150, 60], roundness: 20 },
+            { type: "ellipse", name: "Dot", size: [24, 24], position: [20, 20] },
+            {
+              type: "star",
+              name: "Spark",
+              points: 6,
+              outerRadius: 40,
+              innerRadius: 18,
+              position: [80, 30],
+            },
+            { type: "polygon", name: "Hex", points: 6, outerRadius: 30, position: [220, 60] },
+            {
+              type: "path",
+              name: "Arc",
+              vertices: [
+                [0, 0],
+                [100, 0],
+              ],
+              inTangents: [
+                [0, 0],
+                [-20, 0],
+              ],
+              outTangents: [
+                [20, 0],
+                [0, 0],
+              ],
+              closed: false,
+            },
+          ],
+          fill: { color: [0.1, 0.5, 1], opacity: 90 },
+          stroke: {
+            color: [1, 1, 1],
+            width: 4,
+            opacity: 80,
+            lineCap: "round",
+            lineJoin: "bevel",
+            miterLimit: 6,
+            dashes: [10, 5, 2, 5],
+            dashOffset: 3,
+          },
+          operators: [{ type: "round_corners", name: "Soften", radius: 8 }],
+          transform: {
+            anchorPoint: [10, 10],
+            position: [200, 300],
+            scale: [120, 120],
+            rotation: 15,
+            opacity: 95,
+            skew: 5,
+            skewAxis: 45,
+          },
+        },
+        {
+          name: "BackLayer",
+          shapes: [{ type: "rect", size: [400, 200] }],
+          fill: { color: [0.05, 0.05, 0.08], opacity: 100 },
+        },
+      ],
+    });
+
+    expect(res.ok).toBe(true);
+    expect(env.undoEvents).toEqual(["begin:Pulse: ae.shape_ops", "end"]);
+    const parsed = AeShapeOpsResultSchema.parse(res.data);
+    expect(parsed.layer.name).toBe("HeroIcon");
+    expect(parsed.groupsAdded).toEqual(["FrontLayer", "BackLayer"]);
+    expect(parsed.operatorsAdded).toEqual(["Soften"]);
+
+    const layer = env.layers[0]!;
+    const layerTransform = layer._transform as MockShapePropNode;
+    expect(layerTransform.property?.("ADBE Anchor Point")?.value).toEqual([0, 0]);
+    expect(layerTransform.property?.("ADBE Position")?.value).toEqual([0, 0]);
+
+    const rootVectors = layer._rootVectors as MockShapePropNode;
+    expect(rootVectors.numProperties).toBe(2);
+    const frontGroup = rootVectors.property?.(1);
+    const backGroup = rootVectors.property?.(2);
+    expect(frontGroup?.name).toBe("FrontLayer");
+    expect(backGroup?.name).toBe("BackLayer");
+
+    const frontContents = frontGroup?.property?.("ADBE Vectors Group");
+    // 5 primitives + 1 fill + 1 stroke + 1 operator = 8 items
+    expect(frontContents?.numProperties).toBe(8);
+    expect(frontContents?.property?.(1)?.property?.("ADBE Vector Rect Roundness")?.value).toBe(20);
+    expect(frontContents?.property?.(3)?.property?.("ADBE Vector Star Type")?.value).toBe(1);
+    expect(frontContents?.property?.(4)?.property?.("ADBE Vector Star Type")?.value).toBe(2);
+    const pathVal = frontContents?.property?.(5)?.property?.("ADBE Vector Shape")?.value as {
+      vertices: number[][];
+      inTangents: number[][];
+      outTangents: number[][];
+      closed: boolean;
+    };
+    expect(pathVal.vertices).toEqual([
+      [0, 0],
+      [100, 0],
+    ]);
+    expect(pathVal.inTangents).toEqual([
+      [0, 0],
+      [-20, 0],
+    ]);
+    expect(pathVal.outTangents).toEqual([
+      [20, 0],
+      [0, 0],
+    ]);
+    expect(pathVal.closed).toBe(false);
+
+    const stroke = frontContents?.property?.("ADBE Vector Graphic - Stroke");
+    expect(stroke?.property?.("ADBE Vector Stroke Line Cap")?.value).toBe(2);
+    expect(stroke?.property?.("ADBE Vector Stroke Line Join")?.value).toBe(3);
+    expect(stroke?.property?.("ADBE Vector Stroke Miter Limit")?.value).toBe(6);
+    const dashes = stroke?.property?.("ADBE Vector Stroke Dashes");
+    expect(dashes?.property?.("ADBE Vector Stroke Dash 1")?.value).toBe(10);
+    expect(dashes?.property?.("ADBE Vector Stroke Gap 1")?.value).toBe(5);
+    expect(dashes?.property?.("ADBE Vector Stroke Dash 2")?.value).toBe(2);
+    expect(dashes?.property?.("ADBE Vector Stroke Gap 2")?.value).toBe(5);
+    expect(dashes?.property?.("ADBE Vector Stroke Offset")?.value).toBe(3);
+
+    const grpTf = frontGroup?.property?.("ADBE Vector Transform Group");
+    expect(grpTf?.property?.("ADBE Vector Anchor")?.value).toEqual([10, 10]);
+    expect(grpTf?.property?.("ADBE Vector Position")?.value).toEqual([200, 300]);
+    expect(grpTf?.property?.("ADBE Vector Scale")?.value).toEqual([120, 120]);
+    expect(grpTf?.property?.("ADBE Vector Rotation")?.value).toBe(15);
+    expect(grpTf?.property?.("ADBE Vector Group Opacity")?.value).toBe(95);
+    expect(grpTf?.property?.("ADBE Vector Skew")?.value).toBe(5);
+    expect(grpTf?.property?.("ADBE Vector Skew Axis")?.value).toBe(45);
+  });
+
+  it("supports all 10 vector shape operators with exact AE matchNames and properties (group-targeted and root-targeted)", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const env = createShapeOpsVmHarness(bundle);
+    const shapeLayer = env.addExistingLayer("shape", "AllOps");
+
+    // Add a group first
+    const grpRes = env.dispatch(AE_METHODS.SHAPE_OPS, {
+      action: "add_group",
+      layerIndex: 1,
+      groups: [{ name: "TargetGroup", shapes: [{ type: "rect", size: [100, 100] }] }],
+    });
+    expect(grpRes.ok).toBe(true);
+
+    const opsRes = env.dispatch(AE_METHODS.SHAPE_OPS, {
+      action: "add_operator",
+      layerIndex: 1,
+      groupName: "TargetGroup",
+      operators: [
+        { type: "trim_paths", start: 10, end: 80, offset: 45, trimMultipleShapes: "individually" },
+        {
+          type: "repeater",
+          copies: 6,
+          offset: 1,
+          composite: "above",
+          startOpacity: 100,
+          endOpacity: 10,
+          transform: { anchorPoint: [5, 5], position: [50, 0], scale: [90, 90], rotation: 30 },
+        },
+        { type: "round_corners", radius: 12 },
+        { type: "merge_paths", mergeMode: "exclude_intersections" },
+        {
+          type: "offset_paths",
+          amount: 8,
+          lineJoin: "round",
+          miterLimit: 5,
+          copies: 3,
+          copyOffset: 2,
+        },
+        {
+          type: "wiggle_paths",
+          size: 14,
+          detail: 6,
+          points: "smooth",
+          wigglesPerSecond: 3,
+          correlation: 60,
+          temporalPhase: 20,
+          spatialPhase: 40,
+          randomSeed: 7,
+        },
+        {
+          type: "wiggle_transform",
+          wigglesPerSecond: 4,
+          correlation: 75,
+          temporalPhase: 10,
+          spatialPhase: 15,
+          randomSeed: 9,
+          transform: { anchorPoint: [2, 2], position: [12, 8], scale: [110, 95], rotation: 18 },
+        },
+        { type: "pucker_bloat", amount: -25 },
+        { type: "twist", angle: 90, center: [10, -10] },
+        { type: "zig_zag", size: 6, ridgesPerSegment: 9, points: "smooth" },
+      ],
+    });
+    expect(opsRes.ok).toBe(true);
+    const parsedOps = AeShapeOpsResultSchema.parse(opsRes.data);
+    expect(parsedOps.operatorsAdded).toHaveLength(10);
+
+    const rootVectors = shapeLayer._rootVectors as MockShapePropNode;
+    const contents = rootVectors.property?.("TargetGroup")?.property?.("ADBE Vectors Group");
+    expect(
+      contents?.property?.("ADBE Vector Filter - Trim")?.property?.("ADBE Vector Trim Type")?.value,
+    ).toBe(2);
+    expect(
+      contents?.property?.("ADBE Vector Filter - Trim")?.property?.("ADBE Vector Trim Start")
+        ?.value,
+    ).toBe(10);
+    expect(
+      contents?.property?.("ADBE Vector Filter - Trim")?.property?.("ADBE Vector Trim End")?.value,
+    ).toBe(80);
+    expect(
+      contents?.property?.("ADBE Vector Filter - Trim")?.property?.("ADBE Vector Trim Offset")
+        ?.value,
+    ).toBe(45);
+
+    const rep = contents?.property?.("ADBE Vector Filter - Repeater");
+    expect(rep?.property?.("ADBE Vector Repeater Copies")?.value).toBe(6);
+    expect(rep?.property?.("ADBE Vector Repeater Order")?.value).toBe(2);
+    const repTf = rep?.property?.("ADBE Vector Repeater Transform");
+    expect(repTf?.property?.("ADBE Vector Repeater Position")?.value).toEqual([50, 0]);
+    expect(repTf?.property?.("ADBE Vector Repeater Opacity 1")?.value).toBe(100);
+    expect(repTf?.property?.("ADBE Vector Repeater Opacity 2")?.value).toBe(10);
+
+    expect(
+      contents?.property?.("ADBE Vector Filter - RC")?.property?.("ADBE Vector RoundCorner Radius")
+        ?.value,
+    ).toBe(12);
+    expect(
+      contents?.property?.("ADBE Vector Filter - Merge")?.property?.("ADBE Vector Merge Type")
+        ?.value,
+    ).toBe(5);
+    const off = contents?.property?.("ADBE Vector Filter - Offset");
+    expect(off?.property?.("ADBE Vector Offset Amount")?.value).toBe(8);
+    expect(off?.property?.("ADBE Vector Offset Line Join")?.value).toBe(2);
+    expect(off?.property?.("ADBE Vector Offset Copies")?.value).toBe(3);
+    expect(off?.property?.("ADBE Vector Offset Copy Offset")?.value).toBe(2);
+
+    const rough = contents?.property?.("ADBE Vector Filter - Roughen");
+    expect(rough?.property?.("ADBE Vector Roughen Size")?.value).toBe(14);
+    expect(rough?.property?.("ADBE Vector Roughen Detail")?.value).toBe(6);
+    expect(rough?.property?.("ADBE Vector Roughen Points")?.value).toBe(2);
+    expect(rough?.property?.("ADBE Vector Temporal Freq")?.value).toBe(3);
+    expect(rough?.property?.("ADBE Vector Random Seed")?.value).toBe(7);
+
+    const wig = contents?.property?.("ADBE Vector Filter - Wiggler");
+    expect(wig?.property?.("ADBE Vector Wiggler Freq")?.value).toBe(4);
+    expect(
+      wig?.property?.("ADBE Vector Wiggler Transform")?.property?.("ADBE Vector Wiggler Rotation")
+        ?.value,
+    ).toBe(18);
+
+    expect(
+      contents?.property?.("ADBE Vector Filter - PB")?.property?.("ADBE Vector PuckerBloat Amount")
+        ?.value,
+    ).toBe(-25);
+    const twist = contents?.property?.("ADBE Vector Filter - Twist");
+    expect(twist?.property?.("ADBE Vector Twist Angle")?.value).toBe(90);
+    expect(twist?.property?.("ADBE Vector Twist Center")?.value).toEqual([10, -10]);
+    const zig = contents?.property?.("ADBE Vector Filter - Zigzag");
+    expect(zig?.property?.("ADBE Vector Zigzag Size")?.value).toBe(6);
+    expect(zig?.property?.("ADBE Vector Zigzag Detail")?.value).toBe(9);
+    expect(zig?.property?.("ADBE Vector Zigzag Points")?.value).toBe(2);
+
+    // Root-targeted operator when neither groupName nor groupIndex is provided
+    const rootOpRes = env.dispatch(AE_METHODS.SHAPE_OPS, {
+      action: "add_operator",
+      layerIndex: 1,
+      operators: [{ type: "trim_paths", start: 0, end: 50 }],
+    });
+    expect(rootOpRes.ok).toBe(true);
+    expect(rootVectors.property?.("ADBE Vector Filter - Trim")).not.toBeNull();
+  });
+
+  it("updates stroke style and replaces dashes cleanly in set_stroke_style, failing cleanly when no stroke exists", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const env = createShapeOpsVmHarness(bundle);
+    const shapeLayer = env.addExistingLayer("shape", "Stroked");
+
+    // Group without stroke -> set_stroke_style must fail with ERR_HOST_EXECUTION
+    env.dispatch(AE_METHODS.SHAPE_OPS, {
+      action: "add_group",
+      layerIndex: 1,
+      groups: [{ name: "NoStroke", shapes: [{ type: "rect", size: [100, 100] }] }],
+    });
+    const noStrokeErr = env.dispatch(AE_METHODS.SHAPE_OPS, {
+      action: "set_stroke_style",
+      layerIndex: 1,
+      groupName: "NoStroke",
+      stroke: { width: 5 },
+    });
+    expect(noStrokeErr.ok).toBe(false);
+    expect(noStrokeErr.error?.code).toBe("ERR_HOST_EXECUTION");
+
+    // Group with initial stroke & dashes -> update style and replace dashes
+    env.dispatch(AE_METHODS.SHAPE_OPS, {
+      action: "add_group",
+      layerIndex: 1,
+      groups: [
+        {
+          name: "WithStroke",
+          shapes: [{ type: "rect", size: [100, 100] }],
+          stroke: { color: [0, 0, 0], width: 2, dashes: [20, 10, 5, 10] },
+        },
+      ],
+    });
+    const updateRes = env.dispatch(AE_METHODS.SHAPE_OPS, {
+      action: "set_stroke_style",
+      layerIndex: 1,
+      groupName: "WithStroke",
+      stroke: {
+        color: [0.2, 0.8, 1],
+        width: 8,
+        opacity: 65,
+        lineCap: "projecting",
+        lineJoin: "miter",
+        miterLimit: 10,
+        dashes: [15, 5],
+        dashOffset: 4,
+      },
+    });
+    expect(updateRes.ok).toBe(true);
+    const rootVectors = shapeLayer._rootVectors as MockShapePropNode;
+    const stroke = rootVectors
+      .property?.("WithStroke")
+      ?.property?.("ADBE Vectors Group")
+      ?.property?.("ADBE Vector Graphic - Stroke");
+    expect(stroke?.property?.("ADBE Vector Stroke Width")?.value).toBe(8);
+    expect(stroke?.property?.("ADBE Vector Stroke Line Cap")?.value).toBe(3);
+    expect(stroke?.property?.("ADBE Vector Stroke Line Join")?.value).toBe(1);
+    const dashes = stroke?.property?.("ADBE Vector Stroke Dashes");
+    expect(dashes?.numProperties).toBe(3);
+    expect(dashes?.property?.("ADBE Vector Stroke Dash 1")?.value).toBe(15);
+    expect(dashes?.property?.("ADBE Vector Stroke Gap 1")?.value).toBe(5);
+    expect(dashes?.property?.("ADBE Vector Stroke Offset")?.value).toBe(4);
+    expect(dashes?.property?.("ADBE Vector Stroke Dash 2")).toBeNull();
+  });
+
+  it("Review Focus #2: isolates & restores selection on create_from_text (3781), create_from_vector (3973), and apply_layer_style (9000-9008), rejects wrong layer types, checks numLayers, and emits 3D/track-matte warnings", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+
+    // 1. Incompatible layer type rejected BEFORE touching selection or calling executeCommand
+    const typeEnv = createShapeOpsVmHarness(bundle);
+    const textLayer = typeEnv.addExistingLayer("text", "Title", { selected: true });
+    const shapeLayer = typeEnv.addExistingLayer("shape", "Box", { selected: false });
+    const solidLayer = typeEnv.addExistingLayer("solid", "BG", { selected: true });
+    const camLayer = typeEnv.addExistingLayer("camera", "Cam", { selected: false });
+    const nullLayer = typeEnv.addExistingLayer("null", "Ctrl", { selected: false });
+    const vectorLayer = typeEnv.addExistingLayer("vector_av", "Logo.ai", { selected: false });
+
+    const badText = typeEnv.dispatch(AE_METHODS.SHAPE_OPS, {
+      action: "create_from_text",
+      layerName: "Box",
+    });
+    expect(badText.ok).toBe(false);
+    expect(badText.error?.code).toBe("ERR_INVALID_PARAMS");
+    expect(typeEnv.commandCalls).toEqual([]);
+    expect(textLayer.selected).toBe(true);
+    expect(solidLayer.selected).toBe(true);
+    expect(camLayer.selected).toBe(false);
+    expect(nullLayer.selected).toBe(false);
+    expect(shapeLayer.selected).toBe(false);
+
+    for (const wrongName of ["Title", "Box", "BG", "Cam", "Ctrl"]) {
+      const badVec = typeEnv.dispatch(AE_METHODS.SHAPE_OPS, {
+        action: "create_from_vector",
+        layerName: wrongName,
+      });
+      expect(badVec.ok).toBe(false);
+      expect(badVec.error?.code).toBe("ERR_INVALID_PARAMS");
+    }
+    expect(typeEnv.commandCalls).toEqual([]);
+    expect(textLayer.selected).toBe(true);
+    expect(solidLayer.selected).toBe(true);
+    expect(camLayer.selected).toBe(false);
+    expect(nullLayer.selected).toBe(false);
+
+    // 2. Valid create_from_text (3781) isolates selection, opens viewer, verifies numLayers increased, restores selection
+    const textConv = typeEnv.dispatch(AE_METHODS.SHAPE_OPS, {
+      action: "create_from_text",
+      layerName: "Title",
+    });
+    expect(textConv.ok).toBe(true);
+    expect(typeEnv.getViewerOpenedCount()).toBe(1);
+    expect(typeEnv.commandCalls[0]).toEqual({ cmdId: 3781, selectedAtCall: ["Title"] });
+    const parsedTextConv = AeShapeOpsResultSchema.parse(textConv.data);
+    expect(parsedTextConv.layer.layerType).toBe("shape");
+    expect(parsedTextConv.layer.name).toBe("Title Outlines");
+    // Original layers' selection restored!
+    expect(textLayer.selected).toBe(true);
+    expect(solidLayer.selected).toBe(true);
+    expect(vectorLayer.selected).toBe(false);
+
+    // 3. Valid create_from_vector (3973)
+    const vecConv = typeEnv.dispatch(AE_METHODS.SHAPE_OPS, {
+      action: "create_from_vector",
+      layerName: "Logo.ai",
+    });
+    expect(vecConv.ok).toBe(true);
+    expect(typeEnv.commandCalls[1]).toEqual({ cmdId: 3973, selectedAtCall: ["Logo.ai"] });
+    expect(textLayer.selected).toBe(true);
+    expect(solidLayer.selected).toBe(true);
+    expect(vectorLayer.selected).toBe(false);
+
+    // 4. executeCommand fails to add a layer -> throws ERR_HOST_EXECUTION AND still restores selection
+    const noOpEnv = createShapeOpsVmHarness(bundle, {
+      onExecuteCommand: () => {
+        // Does nothing — numLayers does not increase!
+      },
+    });
+    const t1 = noOpEnv.addExistingLayer("text", "Title", { selected: false });
+    const s1 = noOpEnv.addExistingLayer("solid", "BG", { selected: true });
+    const failedConv = noOpEnv.dispatch(AE_METHODS.SHAPE_OPS, {
+      action: "create_from_text",
+      layerName: "Title",
+    });
+    expect(failedConv.ok).toBe(false);
+    expect(failedConv.error?.code).toBe("ERR_HOST_EXECUTION");
+    expect(t1.selected).toBe(false);
+    expect(s1.selected).toBe(true);
+
+    // 5. apply_layer_style (9000..9008): sets styleParams, emits 3D + Track Matte warnings, restores selection, rejects unknown styleParam
+    const styleEnv = createShapeOpsVmHarness(bundle);
+    const hero = styleEnv.addExistingLayer("shape", "Hero3DMatte", {
+      selected: false,
+      threeDLayer: true,
+      trackMatteType: styleEnv.TrackMatteTypeConst.ALPHA,
+    });
+    const other = styleEnv.addExistingLayer("solid", "Other", { selected: true });
+
+    const styleRes = styleEnv.dispatch(AE_METHODS.SHAPE_OPS, {
+      action: "apply_layer_style",
+      layerName: "Hero3DMatte",
+      layerStyle: "drop_shadow",
+      styleParams: {
+        "dropShadow/opacity": 55,
+        distance: 14,
+      },
+    });
+    expect(styleRes.ok).toBe(true);
+    expect(styleEnv.commandCalls[0]).toEqual({ cmdId: 9000, selectedAtCall: ["Hero3DMatte"] });
+    const parsedStyle = AeShapeOpsResultSchema.parse(styleRes.data);
+    expect(parsedStyle.appliedLayerStyle).toBe("drop_shadow");
+    expect(parsedStyle.appliedStyleParams).toEqual(["dropShadow/opacity", "distance"]);
+    expect(parsedStyle.warnings.some((w) => w.includes("3D"))).toBe(true);
+    expect(parsedStyle.warnings.some((w) => w.includes("Track Matte"))).toBe(true);
+    expect(hero.selected).toBe(false);
+    expect(other.selected).toBe(true);
+
+    const dropShadowGrp = (hero._layerStyles as MockShapePropNode).property?.("dropShadow/enabled");
+    expect(dropShadowGrp?.property?.("dropShadow/opacity")?.value).toBe(55);
+    expect(dropShadowGrp?.property?.("dropShadow/distance")?.value).toBe(14);
+
+    // Unknown styleParam throws ERR_INVALID_PARAMS and restores selection
+    const badParamRes = styleEnv.dispatch(AE_METHODS.SHAPE_OPS, {
+      action: "apply_layer_style",
+      layerName: "Hero3DMatte",
+      layerStyle: "stroke",
+      styleParams: { nonexistentParam: 99 },
+    });
+    expect(badParamRes.ok).toBe(false);
+    expect(badParamRes.error?.code).toBe("ERR_INVALID_PARAMS");
+    expect(styleEnv.commandCalls[1]).toEqual({ cmdId: 9008, selectedAtCall: ["Hero3DMatte"] });
+    expect(hero.selected).toBe(false);
+    expect(other.selected).toBe(true);
+  });
+
+  it("supports ae.shape_ops inside ae.batch_execute without opening nested undo groups", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const env = createShapeOpsVmHarness(bundle);
+
+    const batchRes = env.dispatch(AE_METHODS.BATCH_EXECUTE, {
+      undoGroupName: "Pulse: shape batch",
+      steps: [
+        {
+          id: "badge",
+          method: AE_METHODS.SHAPE_OPS,
+          params: {
+            action: "add_group",
+            createLayer: true,
+            newLayerName: "Badge",
+            groups: [
+              {
+                name: "Ring",
+                shapes: [{ type: "ellipse", size: [120, 120] }],
+                stroke: { color: [1, 1, 1], width: 4 },
+              },
+            ],
+          },
+        },
+        {
+          id: "trim",
+          method: AE_METHODS.SHAPE_OPS,
+          params: {
+            action: "add_operator",
+            layerIndex: "$badge.layer.index",
+            groupName: "Ring",
+            operators: [{ type: "trim_paths", start: 0, end: 75 }],
+          },
+        },
+      ],
+    });
+
+    expect(batchRes.ok).toBe(true);
+    expect(env.undoEvents).toEqual(["begin:Pulse: shape batch", "end"]);
+    const rootVectors = env.layers[0]!._rootVectors as MockShapePropNode;
+    const trim = rootVectors
+      .property?.("Ring")
+      ?.property?.("ADBE Vectors Group")
+      ?.property?.("ADBE Vector Filter - Trim");
+    expect(trim?.property?.("ADBE Vector Trim End")?.value).toBe(75);
   });
 });

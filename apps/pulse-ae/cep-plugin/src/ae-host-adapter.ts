@@ -50,6 +50,8 @@ import {
   AeRenderOverlayResultSchema,
   AeSetPropertyParamsSchema,
   AeSetPropertyResultSchema,
+  AeShapeOpsParamsSchema,
+  AeShapeOpsResultSchema,
   AeStyleTextParamsSchema,
   AeStyleTextResultSchema,
   AeTextAnimateParamsSchema,
@@ -377,6 +379,11 @@ const METHOD_CONTRACTS: Record<string, MethodContract> = {
   [AE_METHODS.LAYOUT]: {
     paramsSchema: AeLayoutParamsSchema,
     resultSchema: AeLayoutResultSchema,
+    tier: "mutate",
+  },
+  [AE_METHODS.SHAPE_OPS]: {
+    paramsSchema: AeShapeOpsParamsSchema,
+    resultSchema: AeShapeOpsResultSchema,
     tier: "mutate",
   },
   [AE_METHODS.CREATE_COMP]: {

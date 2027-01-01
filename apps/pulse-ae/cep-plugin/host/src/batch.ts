@@ -25,6 +25,7 @@ import {
   handleTextAnimate,
   type UndoGroupOptions,
 } from "./pro-motion";
+import { handleShapeOps } from "./shape-ops";
 
 type AeBatchHandler = (
   params: Record<string, unknown>,
@@ -227,6 +228,8 @@ function resolveBatchHandler(method: string): AeBatchHandler | null {
       return handleEssentialGraphics;
     case "ae.layout":
       return handleLayout;
+    case "ae.shape_ops":
+      return handleShapeOps;
     case "ae.health_check":
       return function () {
         return handleHealthCheck();

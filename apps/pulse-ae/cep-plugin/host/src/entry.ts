@@ -30,6 +30,7 @@ import {
   handleStyleText,
   handleTextAnimate,
 } from "./pro-motion";
+import { handleShapeOps } from "./shape-ops";
 import { handleCaptureFrame, handleRenderOverlay } from "./vision";
 
 function isKnownErrorCode(code: string): boolean {
@@ -149,6 +150,9 @@ function dispatch(jsonPayload: string): string {
           break;
         case "ae.layout":
           data = handleLayout(params);
+          break;
+        case "ae.shape_ops":
+          data = handleShapeOps(params);
           break;
         case "ae.modify_layer":
           data = handleModifyLayer(params);
