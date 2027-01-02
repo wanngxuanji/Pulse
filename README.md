@@ -30,6 +30,10 @@ Both MCP servers return rendered frames directly to the agent as PNG images so e
 - Single frames and multi-frame contact sheets via `premiere_capture_frame` and `ae_capture_frame`.
 - Short MP4 clip exports with stitched filmstrip fallbacks via `premiere_capture_clip` and `ae_capture_clip` (including in-host Render Queue MP4 preview for unsaved/dirty projects (`render_preview_clip`), `aerender` GPU-OOM software fallback, and single-pass `signalstats` + `tblend` visual QA for black-frame, contrast, and freeze checks).
 
+![Kinetic Ice Cyan ident built and rendered live in Adobe After Effects 2025 via Pulse MCP](docs/assets/ae-wanng-ident-demo.gif)
+
+_Live After Effects 2025 ident (`wanng` / `@wanngxuanji`) authored from scratch through Pulse MCP (`ae_create_comp`, `ae_shape_ops` Bezier Trim Paths & Pucker/Bloat, `ae_text_animate`, damped-sine expressions via `ae_set_property`, `ae_apply_effect`, and in-host `ae_capture_clip` MP4 + FFmpeg Visual QA)._
+
 ![Four-frame contact sheet rendered out of Adobe After Effects 2025 via ae_capture_frame](docs/assets/ae-glitch-contact-sheet.png)
 
 _Contact sheet rendered from After Effects 2025 through `ae_capture_frame` across glitch-in, hold, glitch-out, and clean-off frames._
