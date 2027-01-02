@@ -52,6 +52,21 @@ export {
 } from "./cep-deploy.js";
 
 export {
+  readInstalledCepHashStore,
+  writeInstalledCepHashStore,
+  type InstalledCepHashStore,
+  type InstalledCepRecord,
+} from "./cep-hash-store.js";
+
+export {
+  computeBundleContentHash,
+  parseCepManifestVersion,
+  verifyCepSignature,
+  type CepSignatureVerificationOptions,
+  type CepSignatureVerificationResult,
+} from "./cep-signature.js";
+
+export {
   MIN_PREMIERE_UXP_VERSION,
   MIN_UDT_VERSION,
   UXP_REQUIRED_FILES,

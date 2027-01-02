@@ -55,6 +55,7 @@ export type ParsedCliCommand =
       repoRoot?: string;
       skillsRoot?: string;
       symlink: boolean;
+      allowDowngrade: boolean;
       noDebugMode: boolean;
       skipCep: boolean;
       skipMcp: boolean;
@@ -284,6 +285,7 @@ export function parseCliCommand(argv: string[]): ParsedCliCommand {
     let repoRoot: string | undefined;
     let skillsRoot: string | undefined;
     let symlink = false;
+    let allowDowngrade = false;
     let noDebugMode = false;
     let skipCep = false;
     let skipMcp = false;
@@ -334,6 +336,8 @@ export function parseCliCommand(argv: string[]): ParsedCliCommand {
         i = nextIdx;
       } else if (arg === "--symlink") {
         symlink = true;
+      } else if (arg === "--allow-downgrade") {
+        allowDowngrade = true;
       } else if (arg === "--no-debug-mode") {
         noDebugMode = true;
       } else if (arg === "--skip-cep") {
@@ -364,6 +368,7 @@ export function parseCliCommand(argv: string[]): ParsedCliCommand {
       ...(repoRoot !== undefined ? { repoRoot } : {}),
       ...(skillsRoot !== undefined ? { skillsRoot } : {}),
       symlink,
+      allowDowngrade,
       noDebugMode,
       skipCep,
       skipMcp,
@@ -667,6 +672,7 @@ export async function runCli(argv: string[], deps: CliRuntimeDeps = {}): Promise
           uxpSourceDir: deps.uxpSourceDir,
           nodeExecPath: deps.nodeExecPath,
           symlink: command.symlink,
+          allowDowngrade: command.allowDowngrade,
           noDebugMode: command.noDebugMode,
           skipCep: command.skipCep,
           skipMcp: command.skipMcp,

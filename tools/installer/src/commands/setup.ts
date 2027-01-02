@@ -50,6 +50,8 @@ export interface SetupOptions {
   projectDir?: string;
   homeDir?: string;
   extensionsDir?: string;
+  installedCepHashFile?: string;
+  allowDowngrade?: boolean;
   uxpStagingDir?: string;
   uxpSourceDir?: string;
   skillsRoot?: string;
@@ -252,6 +254,9 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
   const extensionsDir = options.extensionsDir
     ? path.resolve(options.extensionsDir)
     : paths.cepExtensionsDir;
+  const installedCepHashFile = options.installedCepHashFile
+    ? path.resolve(options.installedCepHashFile)
+    : paths.installedCepHashFile;
   const uxpStagingDir = options.uxpStagingDir
     ? path.resolve(options.uxpStagingDir)
     : paths.uxpStagingDir;
@@ -271,6 +276,8 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
         app,
         sourceDir,
         extensionsDir,
+        hashFilePath: installedCepHashFile,
+        allowDowngrade: options.allowDowngrade,
         symlink: options.symlink,
         dryRun,
         platform,

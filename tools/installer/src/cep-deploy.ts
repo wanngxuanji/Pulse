@@ -3,6 +3,12 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { PulseAppIdSchema, PulseError, type PulseAppId } from "@pulse/protocol";
 import { isInsideDirectory, normalizeForComparison } from "@pulse/skill-manager";
+import { readInstalledCepHashStore, writeInstalledCepHashStore } from "./cep-hash-store.js";
+import {
+  computeBundleContentHash,
+  parseCepManifestVersion,
+  verifyCepSignature,
+} from "./cep-signature.js";
 import { CEP_BUNDLE_IDS, CEP_HOST_JSX_FILES } from "./paths.js";
 
 export const CSXS_VERSIONS = [9, 10, 11, 12, 13, 14, 15] as const;
@@ -58,6 +64,8 @@ export interface DeployCepExtensionOptions {
   app: PulseAppId;
   sourceDir: string;
   extensionsDir: string;
+  hashFilePath?: string;
+  allowDowngrade?: boolean;
   symlink?: boolean;
   dryRun?: boolean;
   stopHtmlEngine?: boolean;
@@ -84,6 +92,9 @@ export interface DeployCepExtensionResult {
   destDir: string;
   mode: "copy" | "symlink";
   dryRun: boolean;
+  version?: string | null;
+  contentSha256?: string;
+  signed?: boolean;
 }
 
 export interface EnableCsxsDebugModeOptions {
@@ -105,6 +116,32 @@ function getErrorCode(err: unknown): string | undefined {
     return typeof code === "string" ? code : undefined;
   }
   return undefined;
+}
+
+function tryCompareSemver(a: string, b: string): number | null {
+  const parse = (raw: string): [number, number, number] | null => {
+    const match = /^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:\.\d+)?(?:[-+].*)?$/i.exec(raw.trim());
+    if (!match) {
+      return null;
+    }
+    return [
+      Number.parseInt(match[1] ?? "0", 10),
+      Number.parseInt(match[2] ?? "0", 10),
+      Number.parseInt(match[3] ?? "0", 10),
+    ];
+  };
+
+  const partsA = parse(a);
+  const partsB = parse(b);
+  if (!partsA || !partsB) {
+    return null;
+  }
+  for (let i = 0; i < 3; i += 1) {
+    if (partsA[i]! !== partsB[i]!) {
+      return partsA[i]! < partsB[i]! ? -1 : 1;
+    }
+  }
+  return 0;
 }
 
 /** Validates that a CEP extension directory contains manifest.xml, panel-runtime.cjs, and host .jsx. */
@@ -339,6 +376,43 @@ export async function deployCepExtension(
     );
   }
 
+  const resolvedHashFilePath =
+    options.hashFilePath !== undefined ? path.resolve(options.hashFilePath) : undefined;
+  if (
+    resolvedHashFilePath !== undefined &&
+    (normalizeForComparison(resolvedHashFilePath) === normalizeForComparison(extensionsDir) ||
+      isInsideDirectory(resolvedHashFilePath, extensionsDir))
+  ) {
+    throw new PulseError(
+      "ERR_PERMISSION_DENIED",
+      `Refusing to store CEP hash marker inside CEP/extensions/ ('${resolvedHashFilePath}')`,
+    );
+  }
+
+  const manifestXml = await fs.readFile(path.join(sourceDir, "CSXS", "manifest.xml"), "utf8");
+  const incomingVersion = parseCepManifestVersion(manifestXml);
+
+  if (resolvedHashFilePath !== undefined) {
+    const existingStore = await readInstalledCepHashStore(resolvedHashFilePath);
+    const installedRecord = existingStore.apps[app];
+    if (
+      installedRecord?.version !== undefined &&
+      installedRecord.version !== null &&
+      incomingVersion !== null
+    ) {
+      const cmp = tryCompareSemver(incomingVersion, installedRecord.version);
+      if (cmp !== null && cmp < 0 && options.allowDowngrade !== true) {
+        throw new PulseError(
+          "ERR_PERMISSION_DENIED",
+          `Refusing to downgrade CEP bundle '${bundleId}' from v${installedRecord.version} to v${incomingVersion}. Pass allowDowngrade (or --allow-downgrade) to override.`,
+        );
+      }
+    }
+  }
+
+  let contentSha256: string | undefined;
+  let signed: boolean | undefined;
+
   if (!dryRun) {
     if (options.stopHtmlEngine === true) {
       await stopCepHtmlEngine({
@@ -385,6 +459,23 @@ export async function deployCepExtension(
         await copyAndPruneInPlace(sourceDir, destDir);
       }
     }
+
+    if (resolvedHashFilePath !== undefined) {
+      contentSha256 = await computeBundleContentHash(destDir);
+      const sigResult = await verifyCepSignature(destDir);
+      signed = sigResult.valid;
+
+      const store = await readInstalledCepHashStore(resolvedHashFilePath);
+      store.apps[app] = {
+        bundleId,
+        version: incomingVersion,
+        contentSha256,
+        signed,
+        installedAt: new Date().toISOString(),
+        mode,
+      };
+      await writeInstalledCepHashStore(resolvedHashFilePath, store);
+    }
   }
 
   return {
@@ -394,6 +485,9 @@ export async function deployCepExtension(
     destDir,
     mode,
     dryRun,
+    version: incomingVersion,
+    ...(contentSha256 !== undefined ? { contentSha256 } : {}),
+    ...(signed !== undefined ? { signed } : {}),
   };
 }
 
