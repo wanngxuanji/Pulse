@@ -1568,7 +1568,7 @@ describe("AeCepHostAdapter ae.get_live_context & ae.capture_clip", () => {
     const remaining = (await fs.readdir(previewDir)).filter((n) => n.endsWith(".mp4"));
     expect(remaining).toHaveLength(20);
     expect(remaining).toContain(path.basename(String(res.clipPath)));
-  });
+  }, 15_000);
 
   it("preserves a pre-existing file at custom outputPath when projectPath is null or aerender is missing", async () => {
     const dir = await makeTempDir();

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -131,13 +132,21 @@ async function main(): Promise<void> {
   };
 }
 
+function resolveRealPathSafe(targetPath: string): string {
+  try {
+    return fs.realpathSync(targetPath);
+  } catch {
+    return path.resolve(targetPath);
+  }
+}
+
 function isEntryModule(): boolean {
   const entryPath = process.argv[1];
   if (!entryPath) {
     return false;
   }
-  const resolvedEntry = path.resolve(entryPath);
-  const resolvedSelf = path.resolve(fileURLToPath(import.meta.url));
+  const resolvedEntry = resolveRealPathSafe(entryPath);
+  const resolvedSelf = resolveRealPathSafe(fileURLToPath(import.meta.url));
   if (process.platform === "win32") {
     return resolvedEntry.toLowerCase() === resolvedSelf.toLowerCase();
   }

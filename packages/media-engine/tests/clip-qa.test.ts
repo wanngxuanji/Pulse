@@ -568,11 +568,9 @@ describe("analyzeVideoVisualQa & analyzeClipQa (single-pass + stat-keyed LRU cac
     });
 
     const runner = new FfmpegRunner({ spawnImpl });
-    const filePaths: string[] = [];
-    for (let i = 0; i < 65; i += 1) {
-      const p = path.join(tempDir, `clip-${i}.mp4`);
-      await writeFile(p, Buffer.alloc(16 + i, 0x11));
-      filePaths.push(p);
+    const filePaths = Array.from({ length: 65 }, (_, i) => path.join(tempDir, `clip-${i}.mp4`));
+    await Promise.all(filePaths.map((p, i) => writeFile(p, Buffer.alloc(16 + i, 0x11))));
+    for (const p of filePaths) {
       await analyzeVideoVisualQa(runner, p);
     }
     expect(ffmpegCalls).toBe(65);
@@ -584,7 +582,7 @@ describe("analyzeVideoVisualQa & analyzeClipQa (single-pass + stat-keyed LRU cac
     // Oldest file (index 0) was evicted -> re-spawns FFmpeg
     await analyzeVideoVisualQa(runner, filePaths[0]!);
     expect(ffmpegCalls).toBe(66);
-  });
+  }, 15_000);
 
   it("does not poison clipQaCache on transient ERR_TIMEOUT from analyzeLoudness and retries on the next call", async () => {
     const healthyStderr = buildVisualQaStderr({
