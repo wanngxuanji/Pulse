@@ -330,6 +330,341 @@ describe("ae.get_live_context ExtendScript host handler", () => {
       selectedLayers: [],
     });
   });
+
+  it("reports projectDirty when project.dirty is a boolean", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    function CompItem() {}
+
+    const comp = Object.assign(Object.create(CompItem.prototype), {
+      id: 42,
+      name: "Dirty Comp",
+      width: 1920,
+      height: 1080,
+      frameRate: 30,
+      duration: 5,
+      pixelAspect: 1,
+      time: 0,
+      workAreaStart: 0,
+      workAreaDuration: 5,
+      numLayers: 0,
+      selectedLayers: [],
+    });
+
+    let dirtyFlag = true;
+    const vmCtx = vm.createContext({
+      $: { global: {} },
+      app: {
+        version: "25.6x101",
+        effects: [],
+        project: {
+          file: { name: "Dirty.aep", fsName: "D:\\Projects\\Dirty.aep" },
+          get dirty() {
+            return dirtyFlag;
+          },
+          numItems: 1,
+          activeItem: comp,
+          item: () => comp,
+        },
+      },
+      CompItem,
+      TextLayer: function TextLayer() {},
+      ShapeLayer: function ShapeLayer() {},
+      AVLayer: function AVLayer() {},
+      CameraLayer: function CameraLayer() {},
+      LightLayer: function LightLayer() {},
+      PropertyType: { PROPERTY: 6212, INDEXED_GROUP: 6213, NAMED_GROUP: 6214 },
+      PropertyValueType: { NO_VALUE: 6412 },
+    });
+    vm.runInContext(bundle, vmCtx);
+    const dispatch = vmCtx.__pulseAeDispatch as (payload: string) => string;
+
+    const dirtyRes = JSON.parse(
+      dispatch(JSON.stringify({ method: AE_METHODS.GET_LIVE_CONTEXT, params: {} })),
+    ) as { ok: boolean; data: { projectDirty?: boolean } };
+    expect(dirtyRes.ok).toBe(true);
+    expect(dirtyRes.data.projectDirty).toBe(true);
+
+    dirtyFlag = false;
+    const cleanRes = JSON.parse(
+      dispatch(JSON.stringify({ method: AE_METHODS.GET_LIVE_CONTEXT, params: {} })),
+    ) as { ok: boolean; data: { projectDirty?: boolean } };
+    expect(cleanRes.ok).toBe(true);
+    expect(cleanRes.data.projectDirty).toBe(false);
+  });
+});
+
+describe("ae.render_overlay render_preview_clip ExtendScript host handler", () => {
+  beforeAll(() => {
+    execFileSync(process.execPath, [hostBuildScript], { cwd: pluginRoot, stdio: "pipe" });
+  });
+
+  function createPreviewRenderVm(
+    bundle: string,
+    opts?: {
+      templates?: string[];
+      throwOnRender?: boolean;
+    },
+  ) {
+    function CompItem() {}
+    const comp = Object.assign(Object.create(CompItem.prototype), {
+      id: 77,
+      name: "Unsaved Preview Comp",
+      width: 1920,
+      height: 1080,
+      frameRate: 30,
+      duration: 10,
+      pixelAspect: 1,
+      time: 0,
+      numLayers: 1,
+      selectedLayers: [],
+    });
+
+    const RQItemStatus = {
+      QUEUED: 3015,
+      UNQUEUED: 3014,
+      DONE: 3019,
+    };
+
+    const existingQueuedItem = {
+      status: RQItemStatus.QUEUED,
+      render: true,
+      remove: vi.fn(),
+      outputModule: () => ({ templates: [], file: null }),
+    };
+    const existingDoneItem = {
+      status: RQItemStatus.DONE,
+      render: false,
+      remove: vi.fn(),
+      outputModule: () => ({ templates: [], file: null }),
+    };
+
+    const rqItems: Array<Record<string, unknown>> = [existingQueuedItem, existingDoneItem];
+    const events: string[] = [];
+    const saveSpy = vi.fn();
+    let appliedTemplate: string | null = null;
+    let appliedFile: string | null = null;
+    let tempRemoved = false;
+    let capturedStart: number | undefined;
+    let capturedDur: number | undefined;
+    let existingRenderDuringRender: boolean | undefined;
+
+    const rq = {
+      get numItems() {
+        return rqItems.length;
+      },
+      item: (idx: number) => rqItems[idx - 1] ?? null,
+      items: {
+        add: (_targetComp: unknown) => {
+          const tempItem: Record<string, unknown> = {
+            status: RQItemStatus.QUEUED,
+            render: true,
+            get timeSpanStart() {
+              return capturedStart;
+            },
+            set timeSpanStart(v: number | undefined) {
+              capturedStart = v;
+            },
+            get timeSpanDuration() {
+              return capturedDur;
+            },
+            set timeSpanDuration(v: number | undefined) {
+              capturedDur = v;
+            },
+            outputModule: () => ({
+              templates: opts?.templates ?? [
+                "Lossless",
+                "H.264",
+                "H.264 - Match Render Settings - 15 Mbps",
+              ],
+              applyTemplate: (tpl: string) => {
+                appliedTemplate = tpl;
+                events.push("applyTemplate:" + tpl);
+              },
+              get file() {
+                return appliedFile ? { fsName: appliedFile } : null;
+              },
+              set file(f: { fsName: string } | null) {
+                appliedFile = f ? f.fsName : null;
+              },
+            }),
+            remove: () => {
+              tempRemoved = true;
+              const idx = rqItems.indexOf(tempItem);
+              if (idx >= 0) {
+                rqItems.splice(idx, 1);
+              }
+              events.push("removeTempItem");
+            },
+          };
+          rqItems.push(tempItem);
+          return tempItem;
+        },
+      },
+      render: () => {
+        existingRenderDuringRender = existingQueuedItem.render;
+        events.push("render");
+        if (opts?.throwOnRender) {
+          throw new Error("RenderQueue internal error");
+        }
+      },
+    };
+
+    const vmCtx = vm.createContext({
+      $: { global: {} },
+      app: {
+        version: "25.6x101",
+        beginSuppressDialogs: () => events.push("beginSuppressDialogs"),
+        endSuppressDialogs: (alert: boolean) => events.push("endSuppressDialogs:" + String(alert)),
+        beginUndoGroup: (label: string) => events.push("beginUndo:" + label),
+        endUndoGroup: () => events.push("endUndo"),
+        project: {
+          file: null,
+          dirty: true,
+          numItems: 1,
+          activeItem: comp,
+          item: () => comp,
+          renderQueue: rq,
+          save: saveSpy,
+        },
+      },
+      File: function File(
+        this: { fsName: string; name: string; parent: { exists: boolean; create: () => boolean } },
+        p: string,
+      ) {
+        this.fsName = p;
+        this.name = path.basename(p);
+        this.parent = { exists: true, create: () => true };
+      },
+      CompItem,
+      RQItemStatus,
+      TextLayer: function TextLayer() {},
+      ShapeLayer: function ShapeLayer() {},
+      AVLayer: function AVLayer() {},
+      CameraLayer: function CameraLayer() {},
+      LightLayer: function LightLayer() {},
+      PropertyType: { PROPERTY: 6212, INDEXED_GROUP: 6213, NAMED_GROUP: 6214 },
+      PropertyValueType: { NO_VALUE: 6412 },
+    });
+    vm.runInContext(bundle, vmCtx);
+    const dispatch = vmCtx.__pulseAeDispatch as (payload: string) => string;
+
+    return {
+      dispatch,
+      events,
+      saveSpy,
+      existingQueuedItem,
+      existingDoneItem,
+      rqItems,
+      getState: () => ({
+        appliedTemplate,
+        appliedFile,
+        tempRemoved,
+        capturedStart,
+        capturedDur,
+        existingRenderDuringRender,
+      }),
+    };
+  }
+
+  it("renders H.264 preview clip via Render Queue without calling project.save(), preferring Match Render Settings template, suppressing dialogs, and restoring pre-existing RQ items", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const env = createPreviewRenderVm(bundle);
+
+    const raw = JSON.parse(
+      env.dispatch(
+        JSON.stringify({
+          method: AE_METHODS.RENDER_OVERLAY,
+          params: {
+            mode: "render_preview_clip",
+            compId: 77,
+            startSec: 1.5,
+            durationSec: 3.0,
+            outputPath: "D:\\tmp\\preview.mp4",
+          },
+        }),
+      ),
+    ) as { ok: boolean; data?: Record<string, unknown> };
+
+    expect(raw.ok).toBe(true);
+    expect(raw.data).toMatchObject({
+      compName: "Unsaved Preview Comp",
+      outputPath: "D:\\tmp\\preview.mp4",
+      outputModuleTemplate: "H.264 - Match Render Settings - 15 Mbps",
+      rendered: true,
+    });
+    const state = env.getState();
+    expect(state.appliedTemplate).toBe("H.264 - Match Render Settings - 15 Mbps");
+    expect(state.appliedFile).toBe("D:\\tmp\\preview.mp4");
+    expect(state.capturedStart).toBe(1.5);
+    expect(state.capturedDur).toBe(3.0);
+    expect(state.existingRenderDuringRender).toBe(false);
+    expect(state.tempRemoved).toBe(true);
+    expect(env.existingQueuedItem.render).toBe(true);
+    expect(env.existingDoneItem.render).toBe(false);
+    expect(env.rqItems).toHaveLength(2);
+    expect(env.saveSpy).not.toHaveBeenCalled();
+    expect(env.events).toContain("beginSuppressDialogs");
+    expect(env.events).toContain("endSuppressDialogs:false");
+    expect(env.events.some((e) => e.startsWith("beginUndo:"))).toBe(false);
+  });
+
+  it("restores pre-existing RQ flags, removes temp rqItem, and closes suppressDialogs even when renderQueue.render() throws", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const env = createPreviewRenderVm(bundle, { throwOnRender: true });
+
+    const raw = JSON.parse(
+      env.dispatch(
+        JSON.stringify({
+          method: AE_METHODS.RENDER_OVERLAY,
+          params: {
+            mode: "render_preview_clip",
+            compId: 77,
+            startSec: 0,
+            durationSec: 2,
+            outputPath: "D:\\tmp\\boom.mp4",
+          },
+        }),
+      ),
+    ) as { ok: boolean; error?: { code: string; message: string } };
+
+    expect(raw.ok).toBe(false);
+    expect(raw.error?.code).toBe("ERR_HOST_EXECUTION");
+    expect(env.getState().tempRemoved).toBe(true);
+    expect(env.existingQueuedItem.render).toBe(true);
+    expect(env.rqItems).toHaveLength(2);
+    expect(env.events).toContain("endSuppressDialogs:false");
+    expect(env.saveSpy).not.toHaveBeenCalled();
+  });
+
+  it("throws ERR_HOST_EXECUTION and cleans up temp rqItem when no H.264 template exists", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const env = createPreviewRenderVm(bundle, {
+      templates: ["Lossless", "High Quality", "High Quality with Alpha"],
+    });
+
+    const raw = JSON.parse(
+      env.dispatch(
+        JSON.stringify({
+          method: AE_METHODS.RENDER_OVERLAY,
+          params: {
+            mode: "render_preview_clip",
+            compId: 77,
+            startSec: 0,
+            durationSec: 2,
+            outputPath: "D:\\tmp\\no-h264.mp4",
+          },
+        }),
+      ),
+    ) as { ok: boolean; error?: { code: string; message: string } };
+
+    expect(raw.ok).toBe(false);
+    expect(raw.error?.code).toBe("ERR_HOST_EXECUTION");
+    expect(raw.error?.message).toContain("No H.264 output module template available");
+    expect(env.getState().tempRemoved).toBe(true);
+    expect(env.existingQueuedItem.render).toBe(true);
+    expect(env.rqItems).toHaveLength(2);
+    expect(env.saveSpy).not.toHaveBeenCalled();
+  });
 });
 
 describe("aerender-runner", () => {
@@ -1566,5 +1901,220 @@ describe("AeCepHostAdapter ae.get_live_context & ae.capture_clip", () => {
 
     expect(spawnImpl).not.toHaveBeenCalled();
     expect(await fs.readFile(existingOutput)).toEqual(originalBytes);
+  });
+
+  it("Task 3.0: uses host render_preview_clip (without aerender) when projectPath is null or projectDirty is true, runs qaAnalyzer, and preserves aerender path for clean saved projects", async () => {
+    const dir = await makeTempDir();
+    const previewDir = path.join(dir, "previews");
+
+    let liveProjectPath: string | null = null;
+    let liveProjectDirty: boolean | undefined = true;
+    const previewRenderCalls: Array<Record<string, unknown>> = [];
+
+    const evalScript = vi.fn(async (script: string) => {
+      const { method, params } = parseAeDispatchScript(script);
+      if (method === AE_METHODS.GET_LIVE_CONTEXT) {
+        return JSON.stringify({
+          ok: true,
+          data: {
+            hasActiveComp: true,
+            comp: {
+              id: 55,
+              name: "Live Dirty Comp",
+              width: 1920,
+              height: 1080,
+              frameRate: 30,
+              duration: 6,
+              numLayers: 3,
+            },
+            projectPath: liveProjectPath,
+            projectDirty: liveProjectDirty,
+            playheadSec: 0,
+            timecode: "00:00:00:00",
+            workAreaStartSec: 0,
+            workAreaDurationSec: 6,
+            selectedLayers: [],
+          },
+        });
+      }
+      if (method === AE_METHODS.RENDER_OVERLAY && params.mode === "render_preview_clip") {
+        previewRenderCalls.push(params);
+        const outPath = String(params.outputPath);
+        await fs.mkdir(path.dirname(outPath), { recursive: true });
+        await fs.writeFile(outPath, Buffer.from("in-host-h264-mp4-payload"));
+        return JSON.stringify({
+          ok: true,
+          data: {
+            compName: "Live Dirty Comp",
+            outputPath: outPath,
+            outputModuleTemplate: "H.264 - Match Render Settings - 15 Mbps",
+            width: 1920,
+            height: 1080,
+            startSec: params.startSec,
+            durationSec: params.durationSec,
+            rendered: true,
+          },
+        });
+      }
+      if (method === AE_METHODS.RENDER_OVERLAY && params.mode === "preflight_render") {
+        return JSON.stringify({
+          ok: true,
+          data: { compName: "Live Dirty Comp", missingFootage: [], rqCollisions: [] },
+        });
+      }
+      if (method === AE_METHODS.CAPTURE_FRAME) {
+        await fs.writeFile(String(params.outputPath), SAMPLE_PNG);
+        return JSON.stringify({
+          ok: true,
+          data: {
+            width: 8,
+            height: 6,
+            time: typeof params.time === "number" ? params.time : 0,
+            compName: "Live Dirty Comp",
+          },
+        });
+      }
+      throw new Error(`Unexpected method ${method}`);
+    });
+
+    const aerenderRunner = vi.fn(async (opts) => {
+      await fs.writeFile(opts.outputPath, Buffer.from("aerender-clean-mp4"));
+      return {
+        outputPath: opts.outputPath,
+        usedSoftwareFallback: false,
+        exitCode: 0,
+        stdout: "",
+        stderr: "",
+        durationMs: 40,
+        warnings: [],
+      };
+    });
+
+    const qaAnalyzer = vi.fn(async () => ({
+      hasBlackFrames: false,
+      blackFrameCount: 0,
+      isClipping: false,
+      integratedLufs: -15.5,
+      truePeakDbtp: -1.2,
+    }));
+
+    const adapter = new AeCepHostAdapter({
+      evalScript,
+      tempDir: dir,
+      previewDir,
+      findAerenderImpl: async () => "C:\\Program Files\\Adobe\\AE\\aerender.exe",
+      aerenderRunner,
+      qaAnalyzer,
+    });
+
+    // Case 1: unsaved project (projectPath: null) -> uses render_preview_clip, NOT aerender
+    const unsavedMp4 = await adapter.execute<Record<string, unknown>, Record<string, unknown>>(
+      AE_METHODS.CAPTURE_CLIP,
+      { startSec: 0, endSec: 2, includeFilmstrip: true, filmstripCount: 3 },
+      readCtx,
+    );
+    expect(unsavedMp4.mode).toBe("mp4");
+    expect(unsavedMp4.mimeType).toBe("video/mp4");
+    expect(unsavedMp4.qa).toMatchObject({ integratedLufs: -15.5, hasBlackFrames: false });
+    expect(unsavedMp4.filmstrip).toBeDefined();
+    expect((unsavedMp4.warnings as string[]).some((w) => /in-host|Render Queue/i.test(w))).toBe(
+      true,
+    );
+    expect(aerenderRunner).not.toHaveBeenCalled();
+    expect(previewRenderCalls).toHaveLength(1);
+    expect(qaAnalyzer).toHaveBeenCalledTimes(1);
+
+    // Case 2: saved but dirty project (projectPath !== null, projectDirty: true) -> uses render_preview_clip, NOT aerender
+    liveProjectPath = "D:\\Projects\\Dirty.aep";
+    liveProjectDirty = true;
+    const dirtyMp4 = await adapter.execute<Record<string, unknown>, Record<string, unknown>>(
+      AE_METHODS.CAPTURE_CLIP,
+      { startSec: 1, endSec: 3, includeFilmstrip: false },
+      readCtx,
+    );
+    expect(dirtyMp4.mode).toBe("mp4");
+    expect(dirtyMp4.qa).toMatchObject({ integratedLufs: -15.5 });
+    expect((dirtyMp4.warnings as string[]).some((w) => /dirty|unsaved/i.test(w))).toBe(true);
+    expect(aerenderRunner).not.toHaveBeenCalled();
+    expect(previewRenderCalls).toHaveLength(2);
+    expect(qaAnalyzer).toHaveBeenCalledTimes(2);
+
+    // Case 3: saved and clean project (projectPath !== null, projectDirty: false) -> uses aerender, NOT render_preview_clip
+    liveProjectDirty = false;
+    const cleanMp4 = await adapter.execute<Record<string, unknown>, Record<string, unknown>>(
+      AE_METHODS.CAPTURE_CLIP,
+      { startSec: 0, endSec: 2, includeFilmstrip: false },
+      readCtx,
+    );
+    expect(cleanMp4.mode).toBe("mp4");
+    expect(aerenderRunner).toHaveBeenCalledTimes(1);
+    expect(previewRenderCalls).toHaveLength(2);
+    expect(qaAnalyzer).toHaveBeenCalledTimes(3);
+  });
+
+  it("Task 3.0: degrades cleanly to filmstrip_fallback when render_preview_clip fails (e.g. missing H.264 template)", async () => {
+    const dir = await makeTempDir();
+    const evalScript = vi.fn(async (script: string) => {
+      const { method, params } = parseAeDispatchScript(script);
+      if (method === AE_METHODS.GET_LIVE_CONTEXT) {
+        return JSON.stringify({
+          ok: true,
+          data: {
+            hasActiveComp: true,
+            comp: {
+              id: 56,
+              name: "No H264 Comp",
+              width: 1920,
+              height: 1080,
+              frameRate: 30,
+              duration: 5,
+              numLayers: 1,
+            },
+            projectPath: null,
+            projectDirty: true,
+            playheadSec: 0,
+            timecode: "00:00:00:00",
+            workAreaStartSec: 0,
+            workAreaDurationSec: 5,
+            selectedLayers: [],
+          },
+        });
+      }
+      if (method === AE_METHODS.RENDER_OVERLAY && params.mode === "render_preview_clip") {
+        return JSON.stringify({
+          ok: false,
+          error: {
+            code: "ERR_HOST_EXECUTION",
+            message:
+              "No H.264 output module template available in After Effects Render Queue for unsaved/dirty preview capture",
+          },
+        });
+      }
+      if (method === AE_METHODS.CAPTURE_FRAME) {
+        await fs.writeFile(String(params.outputPath), SAMPLE_PNG);
+        return JSON.stringify({
+          ok: true,
+          data: {
+            width: 8,
+            height: 6,
+            time: typeof params.time === "number" ? params.time : 0,
+            compName: "No H264 Comp",
+          },
+        });
+      }
+      throw new Error(`Unexpected method ${method}`);
+    });
+
+    const adapter = new AeCepHostAdapter({ evalScript, tempDir: dir });
+    const res = await adapter.execute<Record<string, unknown>, Record<string, unknown>>(
+      AE_METHODS.CAPTURE_CLIP,
+      { startSec: 0, endSec: 2, filmstripCount: 2, allowFilmstripFallback: true },
+      readCtx,
+    );
+    expect(res.mode).toBe("filmstrip_fallback");
+    expect(res.clipPath).toBeNull();
+    expect(
+      (res.warnings as string[]).some((w) => /No H\.264 output module template/i.test(w)),
+    ).toBe(true);
   });
 });

@@ -143,6 +143,32 @@ export function handleCaptureFrame(params: Record<string, unknown>): Record<stri
   };
 }
 
+function selectH264OutputModuleTemplate(templates: string[]): string | null {
+  var h264Re = /h\.?264/i;
+  var matchSettingsRe = /match render settings/i;
+  var mp4Re = /\bmp4\b/i;
+
+  for (var i = 0; i < templates.length; i += 1) {
+    var tpl = templates[i]!;
+    if (h264Re.test(tpl) && matchSettingsRe.test(tpl)) {
+      return tpl;
+    }
+  }
+  for (var j = 0; j < templates.length; j += 1) {
+    var tpl2 = templates[j]!;
+    if (h264Re.test(tpl2)) {
+      return tpl2;
+    }
+  }
+  for (var k = 0; k < templates.length; k += 1) {
+    var tpl3 = templates[k]!;
+    if (mp4Re.test(tpl3)) {
+      return tpl3;
+    }
+  }
+  return null;
+}
+
 export function handleRenderOverlay(params: Record<string, unknown>): Record<string, unknown> {
   var mode = typeof params.mode === "string" ? params.mode : "";
 
@@ -407,6 +433,166 @@ export function handleRenderOverlay(params: Record<string, unknown>): Record<str
       exported: true,
       warnings: mogrtWarnings,
     };
+  }
+
+  if (mode === "render_preview_clip") {
+    var previewOutputPath = typeof params.outputPath === "string" ? params.outputPath : "";
+    if (previewOutputPath.length === 0) {
+      throw makeHostError("ERR_INVALID_PARAMS", "outputPath is required for render_preview_clip");
+    }
+    var startSec =
+      typeof params.startSec === "number" && isFinite(params.startSec) && params.startSec >= 0
+        ? params.startSec
+        : 0;
+    var durationSec =
+      typeof params.durationSec === "number" &&
+      isFinite(params.durationSec) &&
+      params.durationSec > 0
+        ? params.durationSec
+        : 0;
+    if (durationSec <= 0) {
+      throw makeHostError(
+        "ERR_INVALID_PARAMS",
+        "durationSec must be a positive finite number for render_preview_clip",
+      );
+    }
+
+    var previewProject = requireProject();
+    var previewComp = resolveComp(params as CompSelector);
+    var previewRq = previewProject.renderQueue;
+    if (
+      !previewRq ||
+      !previewRq.items ||
+      typeof previewRq.items.add !== "function" ||
+      typeof previewRq.render !== "function"
+    ) {
+      throw makeHostError("ERR_HOST_EXECUTION", "After Effects renderQueue is unavailable");
+    }
+
+    var previewQueuedStatus: number | null = null;
+    var previewDoneStatus: number | null = null;
+    if (typeof RQItemStatus !== "undefined" && RQItemStatus) {
+      if (typeof RQItemStatus.QUEUED === "number") {
+        previewQueuedStatus = RQItemStatus.QUEUED;
+      }
+      if (typeof RQItemStatus.DONE === "number") {
+        previewDoneStatus = RQItemStatus.DONE;
+      }
+    }
+
+    var savedRenderFlags: Array<{ item: AeRenderQueueItem; prevRender: boolean }> = [];
+    var existingRqCount =
+      typeof previewRq.numItems === "number" && isFinite(previewRq.numItems)
+        ? previewRq.numItems
+        : 0;
+    for (var pIdx = 1; pIdx <= existingRqCount; pIdx += 1) {
+      var existingEntry: AeRenderQueueItem | null | undefined = null;
+      if (typeof previewRq.item === "function") {
+        existingEntry = previewRq.item(pIdx);
+      } else if (previewRq.items) {
+        existingEntry = previewRq.items[pIdx];
+      }
+      if (!existingEntry) {
+        continue;
+      }
+      if (previewDoneStatus !== null && existingEntry.status === previewDoneStatus) {
+        continue;
+      }
+      var hasQueuedStatus =
+        previewQueuedStatus !== null && existingEntry.status === previewQueuedStatus;
+      var isQueued = existingEntry.render === true || hasQueuedStatus;
+      if (isQueued) {
+        savedRenderFlags.push({
+          item: existingEntry,
+          prevRender: existingEntry.render === true,
+        });
+        try {
+          existingEntry.render = false;
+        } catch (disableErr) {
+          void disableErr;
+        }
+      }
+    }
+
+    var tempRqItem: AeRenderQueueItem | null = null;
+    try {
+      tempRqItem = previewRq.items.add(previewComp);
+      tempRqItem.timeSpanStart = startSec;
+      tempRqItem.timeSpanDuration = durationSec;
+
+      var previewOm = tempRqItem.outputModule(1);
+      var omTemplates: string[] = [];
+      var rawOmTemplates = previewOm && previewOm.templates ? previewOm.templates : null;
+      if (rawOmTemplates && typeof rawOmTemplates.length === "number") {
+        for (var ti = 0; ti < rawOmTemplates.length; ti += 1) {
+          var omTpl = rawOmTemplates[ti];
+          if (typeof omTpl === "string" && omTpl.length > 0) {
+            omTemplates.push(omTpl);
+          }
+        }
+      }
+
+      var chosenTemplate = selectH264OutputModuleTemplate(omTemplates);
+      if (!chosenTemplate) {
+        throw makeHostError(
+          "ERR_HOST_EXECUTION",
+          "No H.264 output module template available in After Effects Render Queue for unsaved/dirty preview capture",
+        );
+      }
+      if (typeof previewOm.applyTemplate !== "function") {
+        throw makeHostError(
+          "ERR_HOST_EXECUTION",
+          "After Effects output module does not support applyTemplate()",
+        );
+      }
+      previewOm.applyTemplate(chosenTemplate);
+
+      var previewOutFile = new File(previewOutputPath);
+      var previewDestFolder = previewOutFile.parent;
+      if (previewDestFolder && !previewDestFolder.exists) {
+        previewDestFolder.create();
+      }
+      previewOm.file = previewOutFile;
+
+      var previewSuppressed = enterSuppressDialogs();
+      try {
+        previewRq.render();
+      } finally {
+        exitSuppressDialogs(previewSuppressed);
+      }
+
+      var finalPreviewPath =
+        typeof previewOutFile.fsName === "string" && previewOutFile.fsName.length > 0
+          ? previewOutFile.fsName
+          : previewOutputPath;
+
+      return {
+        compName: previewComp.name,
+        outputPath: finalPreviewPath,
+        outputModuleTemplate: chosenTemplate,
+        width: previewComp.width,
+        height: previewComp.height,
+        startSec: startSec,
+        durationSec: durationSec,
+        rendered: true,
+      };
+    } finally {
+      if (tempRqItem && typeof tempRqItem.remove === "function") {
+        try {
+          tempRqItem.remove();
+        } catch (removeTempErr) {
+          void removeTempErr;
+        }
+      }
+      for (var ri = 0; ri < savedRenderFlags.length; ri += 1) {
+        var saved = savedRenderFlags[ri]!;
+        try {
+          saved.item.render = saved.prevRender;
+        } catch (restoreErr) {
+          void restoreErr;
+        }
+      }
+    }
   }
 
   throw makeHostError("ERR_INVALID_PARAMS", "Unsupported ae.render_overlay host mode: " + mode);

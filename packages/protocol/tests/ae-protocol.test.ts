@@ -19,6 +19,7 @@ import {
   AeFontInfoSchema,
   AeGetCompDetailParamsSchema,
   AeGetLayerPropertiesParamsSchema,
+  AeGetLiveContextResultSchema,
   AeHealthCheckResultSchema,
   AeKeyframeInputSchema,
   AeKeyframeInterpNameSchema,
@@ -42,6 +43,7 @@ import {
   AeListFontsParamsSchema,
   AeListFontsResultSchema,
   AeModifyLayerParamsSchema,
+  AeModifyLayerResultSchema,
   AeMotionReviewFindingSchema,
   AeProjectStateSchema,
   AePropertyKeyframeSchema,
@@ -2286,6 +2288,95 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
           code: "nonexistent_proofing_code",
           severity: "warning",
           message: "Should fail",
+        }),
+      ).toThrow();
+    });
+  });
+
+  describe("v1.5 AE 25.6 reliability contract extensions (Task 3.0)", () => {
+    it("adds replaceKeyframes (default false) to AeSetPropertyParamsSchema and optional keyframesRemoved to AeSetPropertyResultSchema", () => {
+      const defaultParsed = AeSetPropertyParamsSchema.parse({
+        propertyPath: ["ADBE Transform Group", "ADBE Opacity"],
+        keyframes: [{ time: 0, value: 0 }],
+      });
+      expect(defaultParsed.replaceKeyframes).toBe(false);
+
+      const replaceParsed = AeSetPropertyParamsSchema.parse({
+        propertyPath: ["ADBE Transform Group", "ADBE Opacity"],
+        keyframes: [{ time: 0, value: 100 }],
+        replaceKeyframes: true,
+      });
+      expect(replaceParsed.replaceKeyframes).toBe(true);
+
+      const resultWithRemoved = AeSetPropertyResultSchema.parse({
+        compName: "Main",
+        layerIndex: 1,
+        propertyPath: ["ADBE Transform Group", "ADBE Opacity"],
+        applied: {
+          valueSet: false,
+          keyframesSet: 1,
+          keyframesRemoved: 3,
+          expressionSet: false,
+        },
+      });
+      expect(resultWithRemoved.applied.keyframesRemoved).toBe(3);
+
+      const resultWithoutRemoved = AeSetPropertyResultSchema.parse({
+        compName: "Main",
+        layerIndex: 1,
+        propertyPath: ["ADBE Transform Group", "ADBE Opacity"],
+        applied: {
+          valueSet: true,
+          keyframesSet: 0,
+          expressionSet: false,
+        },
+      });
+      expect(resultWithoutRemoved.applied.keyframesRemoved).toBeUndefined();
+    });
+
+    it("supports optional warnings on AeModifyLayerResultSchema", () => {
+      const withWarnings = AeModifyLayerResultSchema.parse({
+        compName: "Main",
+        action: "update",
+        updatedFields: [],
+        warnings: ["Skipped collapseTransformation on shape layer"],
+      });
+      expect(withWarnings.warnings).toEqual(["Skipped collapseTransformation on shape layer"]);
+    });
+
+    it("supports optional projectDirty boolean on AeGetLiveContextResultSchema while keeping .strict()", () => {
+      const parsedDirty = AeGetLiveContextResultSchema.parse({
+        hasActiveComp: true,
+        comp: {
+          id: 1,
+          name: "Hero",
+          width: 1920,
+          height: 1080,
+          frameRate: 30,
+          duration: 5,
+          numLayers: 2,
+        },
+        projectPath: "D:\\Projects\\Hero.aep",
+        projectDirty: true,
+        playheadSec: 0,
+        timecode: "00:00:00:00",
+        workAreaStartSec: 0,
+        workAreaDurationSec: 5,
+        selectedLayers: [],
+      });
+      expect(parsedDirty.projectDirty).toBe(true);
+
+      expect(() =>
+        AeGetLiveContextResultSchema.parse({
+          hasActiveComp: false,
+          comp: null,
+          projectPath: null,
+          projectDirty: "yes",
+          playheadSec: null,
+          timecode: null,
+          workAreaStartSec: null,
+          workAreaDurationSec: null,
+          selectedLayers: [],
         }),
       ).toThrow();
     });

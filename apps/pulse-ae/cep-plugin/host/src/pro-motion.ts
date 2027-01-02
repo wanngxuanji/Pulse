@@ -506,6 +506,7 @@ export function handleModifyLayer(
   }
   try {
     var updatedFields: string[] = [];
+    var warnings: string[] = [];
 
     if (action === "delete") {
       if (!layer) {
@@ -649,8 +650,40 @@ export function handleModifyLayer(
         updatedFields.push("threeD");
       }
       if (typeof params.collapseTransformation === "boolean") {
-        layer.collapseTransformation = params.collapseTransformation;
-        updatedFields.push("collapseTransformation");
+        var canSetCollapse: boolean | undefined = undefined;
+        try {
+          if (typeof layer.canSetCollapseTransformation === "boolean") {
+            canSetCollapse = layer.canSetCollapseTransformation;
+          }
+        } catch (collapseFlagErr) {
+          void collapseFlagErr;
+        }
+        if (canSetCollapse === false) {
+          var currentCollapse: boolean | undefined = undefined;
+          try {
+            if (typeof layer.collapseTransformation === "boolean") {
+              currentCollapse = layer.collapseTransformation;
+            }
+          } catch (collapseReadErr) {
+            void collapseReadErr;
+          }
+          if (currentCollapse === params.collapseTransformation) {
+            warnings.push(
+              'Skipped collapseTransformation on layer "' +
+                String(layer.name || layer.index) +
+                '" because canSetCollapseTransformation is false and layer already has collapseTransformation=' +
+                String(params.collapseTransformation),
+            );
+          } else {
+            throw makeHostError(
+              "ERR_HOST_EXECUTION",
+              "Layer does not support changing collapseTransformation (canSetCollapseTransformation is false)",
+            );
+          }
+        } else {
+          layer.collapseTransformation = params.collapseTransformation;
+          updatedFields.push("collapseTransformation");
+        }
       }
       if (
         Object.prototype.hasOwnProperty.call(params, "parentIndex") &&
@@ -718,12 +751,16 @@ export function handleModifyLayer(
       updatedFields.push("compBgColor");
     }
 
-    return {
+    var updateResult: Record<string, unknown> = {
       compName: comp.name,
       action: "update",
       layer: layer ? summarizeLayer(layer) : null,
       updatedFields: updatedFields,
     };
+    if (warnings.length > 0) {
+      updateResult.warnings = warnings;
+    }
+    return updateResult;
   } finally {
     if (manageUndo) {
       app.endUndoGroup();

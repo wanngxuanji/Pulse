@@ -186,9 +186,11 @@ describe("@pulse/ae-mcp tools", () => {
       "layerIndex",
       "layerName",
       "propertyPath",
+      "replaceKeyframes",
       "springConfig",
       "value",
     ]);
+    expect(setProperty?.description).toContain("replaceKeyframes");
 
     const addLayer = tools.find((t) => t.name === "ae_add_layer");
     expect(Object.keys(addLayer?.inputSchema.properties ?? {}).sort()).toEqual([
@@ -730,6 +732,7 @@ describe("@pulse/ae-mcp tools", () => {
         layerIndex: 1,
         propertyPath: ["Transform", "Opacity"],
         value: 80,
+        replaceKeyframes: false,
       },
       { tier: "mutate", timeoutMs: 75_000 },
     );

@@ -529,6 +529,7 @@ export const AeSetPropertyParamsSchema = z
     propertyPath: z.array(AePropertyPathSegmentSchema).min(1),
     value: z.unknown().optional(),
     keyframes: z.array(AeKeyframeInputSchema).optional(),
+    replaceKeyframes: z.boolean().default(false),
     expression: z.string().nullable().optional(),
     interp: AePropertyInterpSchema.optional(),
     springConfig: AeSpringConfigSchema.optional(),
@@ -548,6 +549,7 @@ export const AeSetPropertyResultSchema = z.object({
   applied: z.object({
     valueSet: z.boolean(),
     keyframesSet: z.number().int().nonnegative(),
+    keyframesRemoved: z.number().int().nonnegative().optional(),
     expressionSet: z.boolean(),
   }),
   expressionError: z.string().nullable().optional(),
@@ -685,6 +687,7 @@ export const AeModifyLayerResultSchema = z.object({
   layer: AeLayerSummarySchema.nullable().optional(),
   deletedLayerIndex: z.number().int().positive().optional(),
   updatedFields: z.array(z.string()).default([]),
+  warnings: z.array(z.string()).optional(),
 });
 export type AeModifyLayerResult = z.infer<typeof AeModifyLayerResultSchema>;
 
@@ -1051,6 +1054,7 @@ export const AeGetLiveContextResultSchema = z
     hasActiveComp: z.boolean(),
     comp: AeCompSummarySchema.nullable(),
     projectPath: z.string().nullable().optional(),
+    projectDirty: z.boolean().optional(),
     playheadSec: z.number().finite().nonnegative().nullable(),
     timecode: z.string().nullable(),
     workAreaStartSec: z.number().finite().nonnegative().nullable(),
