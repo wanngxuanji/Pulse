@@ -480,42 +480,68 @@ export function handleRenderOverlay(params: Record<string, unknown>): Record<str
       }
     }
 
-    var savedRenderFlags: Array<{ item: AeRenderQueueItem; prevRender: boolean }> = [];
-    var existingRqCount =
-      typeof previewRq.numItems === "number" && isFinite(previewRq.numItems)
-        ? previewRq.numItems
+    var compDur =
+      typeof previewComp.duration === "number" &&
+      isFinite(previewComp.duration) &&
+      previewComp.duration > 0
+        ? previewComp.duration
         : 0;
-    for (var pIdx = 1; pIdx <= existingRqCount; pIdx += 1) {
-      var existingEntry: AeRenderQueueItem | null | undefined = null;
-      if (typeof previewRq.item === "function") {
-        existingEntry = previewRq.item(pIdx);
-      } else if (previewRq.items) {
-        existingEntry = previewRq.items[pIdx];
-      }
-      if (!existingEntry) {
-        continue;
-      }
-      if (previewDoneStatus !== null && existingEntry.status === previewDoneStatus) {
-        continue;
-      }
-      var hasQueuedStatus =
-        previewQueuedStatus !== null && existingEntry.status === previewQueuedStatus;
-      var isQueued = existingEntry.render === true || hasQueuedStatus;
-      if (isQueued) {
-        savedRenderFlags.push({
-          item: existingEntry,
-          prevRender: existingEntry.render === true,
-        });
-        try {
-          existingEntry.render = false;
-        } catch (disableErr) {
-          void disableErr;
+    var compFrameDur =
+      typeof previewComp.frameRate === "number" &&
+      isFinite(previewComp.frameRate) &&
+      previewComp.frameRate > 0
+        ? 1 / previewComp.frameRate
+        : 0;
+    if (compDur > 0) {
+      if (startSec >= compDur) {
+        if (compFrameDur > 0 && compDur > compFrameDur) {
+          startSec = compDur - compFrameDur;
+        } else {
+          startSec = 0;
         }
+      }
+      var maxAllowedDur = compDur - startSec;
+      if (durationSec > maxAllowedDur) {
+        durationSec = maxAllowedDur;
       }
     }
 
+    var savedRenderFlags: Array<{ item: AeRenderQueueItem; prevRender: boolean }> = [];
     var tempRqItem: AeRenderQueueItem | null = null;
     try {
+      var existingRqCount =
+        typeof previewRq.numItems === "number" && isFinite(previewRq.numItems)
+          ? previewRq.numItems
+          : 0;
+      for (var pIdx = 1; pIdx <= existingRqCount; pIdx += 1) {
+        var existingEntry: AeRenderQueueItem | null | undefined = null;
+        if (typeof previewRq.item === "function") {
+          existingEntry = previewRq.item(pIdx);
+        } else if (previewRq.items) {
+          existingEntry = previewRq.items[pIdx];
+        }
+        if (!existingEntry) {
+          continue;
+        }
+        if (previewDoneStatus !== null && existingEntry.status === previewDoneStatus) {
+          continue;
+        }
+        var hasQueuedStatus =
+          previewQueuedStatus !== null && existingEntry.status === previewQueuedStatus;
+        var isQueued = existingEntry.render === true || hasQueuedStatus;
+        if (isQueued) {
+          savedRenderFlags.push({
+            item: existingEntry,
+            prevRender: existingEntry.render === true,
+          });
+          try {
+            existingEntry.render = false;
+          } catch (disableErr) {
+            void disableErr;
+          }
+        }
+      }
+
       tempRqItem = previewRq.items.add(previewComp);
       tempRqItem.timeSpanStart = startSec;
       tempRqItem.timeSpanDuration = durationSec;

@@ -403,16 +403,22 @@ describe("ae.render_overlay render_preview_clip ExtendScript host handler", () =
     opts?: {
       templates?: string[];
       throwOnRender?: boolean;
+      compDuration?: number;
+      compFrameRate?: number;
+      throwOnItemIndex?: number;
+      enforceDurationBounds?: boolean;
     },
   ) {
     function CompItem() {}
+    const compDuration = opts?.compDuration ?? 10;
+    const compFrameRate = opts?.compFrameRate ?? 30;
     const comp = Object.assign(Object.create(CompItem.prototype), {
       id: 77,
       name: "Unsaved Preview Comp",
       width: 1920,
       height: 1080,
-      frameRate: 30,
-      duration: 10,
+      frameRate: compFrameRate,
+      duration: compDuration,
       pixelAspect: 1,
       time: 0,
       numLayers: 1,
@@ -452,7 +458,12 @@ describe("ae.render_overlay render_preview_clip ExtendScript host handler", () =
       get numItems() {
         return rqItems.length;
       },
-      item: (idx: number) => rqItems[idx - 1] ?? null,
+      item: (idx: number) => {
+        if (opts?.throwOnItemIndex !== undefined && idx === opts.throwOnItemIndex) {
+          throw new Error(`RenderQueue item(${idx}) access error`);
+        }
+        return rqItems[idx - 1] ?? null;
+      },
       items: {
         add: (_targetComp: unknown) => {
           const tempItem: Record<string, unknown> = {
@@ -462,12 +473,30 @@ describe("ae.render_overlay render_preview_clip ExtendScript host handler", () =
               return capturedStart;
             },
             set timeSpanStart(v: number | undefined) {
+              if (
+                opts?.enforceDurationBounds &&
+                typeof v === "number" &&
+                (v < 0 || v >= compDuration)
+              ) {
+                throw new Error(
+                  `After Effects error: timeSpanStart (${v}) out of range for comp duration (${compDuration})`,
+                );
+              }
               capturedStart = v;
             },
             get timeSpanDuration() {
               return capturedDur;
             },
             set timeSpanDuration(v: number | undefined) {
+              if (
+                opts?.enforceDurationBounds &&
+                typeof v === "number" &&
+                (v <= 0 || (capturedStart ?? 0) + v > compDuration)
+              ) {
+                throw new Error(
+                  `After Effects error: timeSpanDuration (${v}) exceeds comp.duration - timeSpanStart (${compDuration - (capturedStart ?? 0)})`,
+                );
+              }
               capturedDur = v;
             },
             outputModule: () => ({
@@ -661,6 +690,112 @@ describe("ae.render_overlay render_preview_clip ExtendScript host handler", () =
     expect(raw.error?.code).toBe("ERR_HOST_EXECUTION");
     expect(raw.error?.message).toContain("No H.264 output module template available");
     expect(env.getState().tempRemoved).toBe(true);
+    expect(env.existingQueuedItem.render).toBe(true);
+    expect(env.rqItems).toHaveLength(2);
+    expect(env.saveSpy).not.toHaveBeenCalled();
+  });
+
+  it("clamps timeSpanStart and timeSpanDuration to comp.duration on fractional-duration comps (e.g. .toFixed(4) upward rounding)", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const fractionalDur = 20 / 30; // 0.6666666666666666 -> rounded up to 0.6667 by .toFixed(4)
+    const env = createPreviewRenderVm(bundle, {
+      compDuration: fractionalDur,
+      compFrameRate: 30,
+      enforceDurationBounds: true,
+    });
+
+    // Case 1: full-comp rounded duration 0.6667 > 20/30
+    const res1 = JSON.parse(
+      env.dispatch(
+        JSON.stringify({
+          method: AE_METHODS.RENDER_OVERLAY,
+          params: {
+            mode: "render_preview_clip",
+            compId: 77,
+            startSec: 0,
+            durationSec: 0.6667,
+            outputPath: "D:\\tmp\\fractional.mp4",
+          },
+        }),
+      ),
+    ) as { ok: boolean; data?: { startSec: number; durationSec: number } };
+    expect(res1.ok).toBe(true);
+    expect(env.getState().capturedStart).toBe(0);
+    expect(env.getState().capturedDur).toBeLessThanOrEqual(fractionalDur);
+    expect(
+      (env.getState().capturedStart ?? 0) + (env.getState().capturedDur ?? 0),
+    ).toBeLessThanOrEqual(fractionalDur);
+    expect(res1.data?.durationSec).toBeLessThanOrEqual(fractionalDur);
+
+    // Case 2: non-zero startSec where startSec + durationSec > comp.duration
+    const res2 = JSON.parse(
+      env.dispatch(
+        JSON.stringify({
+          method: AE_METHODS.RENDER_OVERLAY,
+          params: {
+            mode: "render_preview_clip",
+            compId: 77,
+            startSec: 0.5,
+            durationSec: 0.5,
+            outputPath: "D:\\tmp\\tail.mp4",
+          },
+        }),
+      ),
+    ) as { ok: boolean; data?: { startSec: number; durationSec: number } };
+    expect(res2.ok).toBe(true);
+    expect(env.getState().capturedStart).toBe(0.5);
+    expect(
+      (env.getState().capturedStart ?? 0) + (env.getState().capturedDur ?? 0),
+    ).toBeLessThanOrEqual(fractionalDur);
+
+    // Case 3: startSec >= comp.duration clamped safely below comp.duration
+    const res3 = JSON.parse(
+      env.dispatch(
+        JSON.stringify({
+          method: AE_METHODS.RENDER_OVERLAY,
+          params: {
+            mode: "render_preview_clip",
+            compId: 77,
+            startSec: 2.0,
+            durationSec: 1.0,
+            outputPath: "D:\\tmp\\past-end.mp4",
+          },
+        }),
+      ),
+    ) as { ok: boolean; data?: { startSec: number; durationSec: number } };
+    expect(res3.ok).toBe(true);
+    expect(env.getState().capturedStart).toBeLessThan(fractionalDur);
+    expect(env.getState().capturedDur).toBeGreaterThan(0);
+    expect(
+      (env.getState().capturedStart ?? 0) + (env.getState().capturedDur ?? 0),
+    ).toBeLessThanOrEqual(fractionalDur);
+  });
+
+  it("restores pre-existing RQ item 1 render flag in finally if scanning item 2 throws", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const env = createPreviewRenderVm(bundle, {
+      throwOnItemIndex: 2,
+    });
+
+    const raw = JSON.parse(
+      env.dispatch(
+        JSON.stringify({
+          method: AE_METHODS.RENDER_OVERLAY,
+          params: {
+            mode: "render_preview_clip",
+            compId: 77,
+            startSec: 0,
+            durationSec: 2,
+            outputPath: "D:\\tmp\\scan-boom.mp4",
+          },
+        }),
+      ),
+    ) as { ok: boolean; error?: { code: string; message: string } };
+
+    expect(raw.ok).toBe(false);
+    expect(raw.error?.code).toBe("ERR_HOST_EXECUTION");
+    expect(raw.error?.message).toContain("item(2)");
+    // Item 1 was disabled before item 2 threw; finally MUST have restored it to true
     expect(env.existingQueuedItem.render).toBe(true);
     expect(env.rqItems).toHaveLength(2);
     expect(env.saveSpy).not.toHaveBeenCalled();
