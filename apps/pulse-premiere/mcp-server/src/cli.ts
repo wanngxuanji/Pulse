@@ -3,7 +3,31 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { ClientIdSchema } from "@pulse/protocol";
-import { PulseAgentClient, createPlatformSecretStore } from "@pulse/security";
+import { PulseAgentClient, createPlatformSecretStore, type SecretStore } from "@pulse/security";
+
+function createLazyPlatformSecretStore(): SecretStore {
+  let resolved: SecretStore | null = null;
+  const getStore = (): SecretStore => {
+    if (resolved === null) {
+      resolved = createPlatformSecretStore();
+    }
+    return resolved;
+  };
+  return {
+    saveAgentSecret: async (app, clientId, secret) =>
+      getStore().saveAgentSecret(app, clientId, secret),
+    getAgentSecret: async (app, clientId) => getStore().getAgentSecret(app, clientId),
+    hasAgentSecret: async (app, clientId) => {
+      const store = getStore();
+      if (typeof store.hasAgentSecret === "function") {
+        return store.hasAgentSecret(app, clientId);
+      }
+      return (await store.getAgentSecret(app, clientId)) !== null;
+    },
+    listAgentIds: async (app) => getStore().listAgentIds(app),
+    revokeAgentSecret: async (app, clientId) => getStore().revokeAgentSecret(app, clientId),
+  };
+}
 import {
   createDefaultMediaServices,
   createPremiereAgentInvoker,
@@ -66,7 +90,7 @@ export function parseCliArgs(argv: string[], env: NodeJS.ProcessEnv): CliConfig 
 
 async function main(): Promise<void> {
   const config = parseCliArgs(process.argv.slice(2), process.env);
-  const secretStore = createPlatformSecretStore();
+  const secretStore = createLazyPlatformSecretStore();
   const client = new PulseAgentClient({
     app: "premiere",
     clientId: config.clientId,

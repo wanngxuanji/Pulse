@@ -194,7 +194,7 @@ describe("captureKeyframesBatch", () => {
           fake.close(1);
           return;
         }
-        if (failFallback && outputs[0]!.includes("001")) {
+        if (failFallback && path.basename(outputs[0]!).includes("001")) {
           fake.stderr.write("decode failed on frame 1");
           fake.close(1);
           return;
@@ -272,7 +272,7 @@ describe("captureKeyframesBatch", () => {
           fake.close(1);
           return;
         }
-        const payload = outputs[0]!.includes("000") ? cleanFrame0 : cleanFrame1;
+        const payload = path.basename(outputs[0]!).includes("000") ? cleanFrame0 : cleanFrame1;
         await writeFile(outputs[0]!, payload);
         fake.close(0);
       })();

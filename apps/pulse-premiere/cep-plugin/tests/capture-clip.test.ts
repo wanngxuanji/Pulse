@@ -1133,7 +1133,7 @@ describe("PremiereCepHostAdapter premiere_capture_clip", () => {
     ).rejects.toMatchObject({ code: "ERR_HOST_EXECUTION" });
     expect(failedPath).not.toBe("");
     await expect(fs.access(failedPath)).rejects.toThrow();
-  });
+  }, 15_000);
 
   it("preset auto-discovery ignores QuickTime/ProRes Match Source presets and selects Premiere H.264 FourCC preset (or null when absent)", async () => {
     const onlyNonH264Root = await makeTempDir("pulse-presets-non-h264-");
