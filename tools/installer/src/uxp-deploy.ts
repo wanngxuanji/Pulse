@@ -9,6 +9,19 @@ export const MIN_PREMIERE_UXP_VERSION = "25.6.0";
 export const MIN_UDT_VERSION = "2.2.1";
 export const UXP_REQUIRED_FILES = ["manifest.json", "index.html", "panel.css", "panel.js"] as const;
 
+export const DEFAULT_UPIA_SEARCH_PATHS: Readonly<{
+  win32: readonly string[];
+  darwin: readonly string[];
+}> = {
+  win32: [
+    "%ProgramFiles%\\Common Files\\Adobe\\Adobe Desktop Common\\RemoteComponents\\UPI\\UnifiedPluginInstallerAgent\\UnifiedPluginInstallerAgent.exe",
+    "%ProgramFiles(x86)%\\Common Files\\Adobe\\Adobe Desktop Common\\RemoteComponents\\UPI\\UnifiedPluginInstallerAgent\\UnifiedPluginInstallerAgent.exe",
+  ],
+  darwin: [
+    "/Library/Application Support/Adobe/Adobe Desktop Common/RemoteComponents/UPI/UnifiedPluginInstallerAgent/UnifiedPluginInstallerAgent.app/Contents/MacOS/UnifiedPluginInstallerAgent",
+  ],
+};
+
 export interface UxpManifestSummary {
   manifestVersion: number;
   id: string;
@@ -58,6 +71,37 @@ export interface DetectUxpDeveloperToolOptions {
 export interface DetectUxpDeveloperToolResult {
   found: boolean;
   path: string | null;
+}
+
+export interface DetectUpiaBinaryOptions {
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  searchPaths?: string[];
+}
+
+export interface DetectUpiaBinaryResult {
+  found: boolean;
+  path: string | null;
+}
+
+export interface InstallUxpCcxWithUpiaOptions {
+  ccxPath: string;
+  upiaPath?: string;
+  dryRun?: boolean;
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  searchPaths?: string[];
+  execFileImpl?: ExecFileFn;
+}
+
+export interface InstallUxpCcxWithUpiaResult {
+  installed: boolean;
+  dryRun: boolean;
+  ccxPath: string;
+  upiaPath: string;
+  args: string[];
+  stdout: string;
+  stderr: string;
 }
 
 function getErrorCode(err: unknown): string | undefined {
@@ -543,4 +587,204 @@ export async function detectUxpDeveloperTool(
   }
 
   return { found: false, path: null };
+}
+
+function getDefaultUpiaPaths(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): string[] {
+  if (platform === "win32") {
+    const programFiles = env.ProgramFiles?.trim() || "C:\\Program Files";
+    const programFilesX86 = env["ProgramFiles(x86)"]?.trim() || "C:\\Program Files (x86)";
+    const candidates = [
+      path.win32.join(
+        programFiles,
+        "Common Files",
+        "Adobe",
+        "Adobe Desktop Common",
+        "RemoteComponents",
+        "UPI",
+        "UnifiedPluginInstallerAgent",
+        "UnifiedPluginInstallerAgent.exe",
+      ),
+      path.win32.join(
+        programFilesX86,
+        "Common Files",
+        "Adobe",
+        "Adobe Desktop Common",
+        "RemoteComponents",
+        "UPI",
+        "UnifiedPluginInstallerAgent",
+        "UnifiedPluginInstallerAgent.exe",
+      ),
+    ];
+    return [...new Set(candidates)];
+  }
+
+  if (platform === "darwin") {
+    return [...DEFAULT_UPIA_SEARCH_PATHS.darwin];
+  }
+
+  return [];
+}
+
+/**
+ * Detects Adobe UnifiedPluginInstallerAgent (UPIA) in canonical Windows/macOS paths
+ * or explicit caller-provided searchPaths.
+ */
+export async function detectUpiaBinary(
+  options: DetectUpiaBinaryOptions = {},
+): Promise<DetectUpiaBinaryResult> {
+  const platform = options.platform ?? process.platform;
+  const env = options.env ?? process.env;
+  const candidates = options.searchPaths ?? getDefaultUpiaPaths(platform, env);
+
+  for (const candidate of candidates) {
+    if (
+      typeof candidate !== "string" ||
+      candidate.trim().length === 0 ||
+      candidate.includes("\u0000")
+    ) {
+      continue;
+    }
+    try {
+      const info = await fs.stat(candidate);
+      if (info.isFile()) {
+        return { found: true, path: candidate };
+      }
+    } catch {
+      // Try next candidate path.
+    }
+  }
+
+  return { found: false, path: null };
+}
+
+/**
+ * Installs a `.ccx` Adobe UXP plugin using Adobe's UnifiedPluginInstallerAgent (UPIA)
+ * with zero UDT dependency. Always passes space-separated `["--install", resolvedCcxPath]`
+ * via `execFile` (`shell: false`).
+ */
+export async function installUxpCcxWithUpia(
+  options: InstallUxpCcxWithUpiaOptions,
+): Promise<InstallUxpCcxWithUpiaResult> {
+  const rawCcxPath = options.ccxPath;
+  if (
+    typeof rawCcxPath !== "string" ||
+    rawCcxPath.trim().length === 0 ||
+    rawCcxPath.includes("\u0000")
+  ) {
+    throw new PulseError(
+      "ERR_INVALID_PARAMS",
+      "ccxPath must be a non-empty file path without NUL bytes",
+    );
+  }
+  if (!/\.ccx$/i.test(rawCcxPath.trim())) {
+    throw new PulseError(
+      "ERR_INVALID_PARAMS",
+      `ccxPath '${rawCcxPath}' must point to a '.ccx' UXP package`,
+    );
+  }
+
+  const resolvedCcxPath = path.resolve(rawCcxPath.trim());
+  let ccxStat;
+  try {
+    ccxStat = await fs.lstat(resolvedCcxPath);
+  } catch {
+    throw new PulseError(
+      "ERR_INVALID_PARAMS",
+      `UXP .ccx package not found at '${resolvedCcxPath}'`,
+    );
+  }
+
+  if (ccxStat.isSymbolicLink()) {
+    throw new PulseError(
+      "ERR_PERMISSION_DENIED",
+      `Refusing to install symlinked .ccx package: '${resolvedCcxPath}'`,
+    );
+  }
+  if (!ccxStat.isFile()) {
+    throw new PulseError(
+      "ERR_INVALID_PARAMS",
+      `UXP .ccx path must be a regular file: '${resolvedCcxPath}'`,
+    );
+  }
+
+  let resolvedUpiaPath: string;
+  if (options.upiaPath !== undefined) {
+    if (
+      typeof options.upiaPath !== "string" ||
+      options.upiaPath.trim().length === 0 ||
+      options.upiaPath.includes("\u0000")
+    ) {
+      throw new PulseError(
+        "ERR_INVALID_PARAMS",
+        "upiaPath must be a non-empty file path without NUL bytes",
+      );
+    }
+    const candidateUpia = path.resolve(options.upiaPath.trim());
+    try {
+      const upiaStat = await fs.stat(candidateUpia);
+      if (!upiaStat.isFile()) {
+        throw new Error("not a file");
+      }
+      resolvedUpiaPath = candidateUpia;
+    } catch {
+      throw new PulseError(
+        "ERR_DEPENDENCY_MISSING",
+        `Adobe UnifiedPluginInstallerAgent (UPIA) was not found at '${candidateUpia}'. Install or update Adobe Creative Cloud Desktop and retry.`,
+      );
+    }
+  } else {
+    const detected = await detectUpiaBinary({
+      platform: options.platform,
+      env: options.env,
+      searchPaths: options.searchPaths,
+    });
+    if (!detected.found || detected.path === null) {
+      throw new PulseError(
+        "ERR_DEPENDENCY_MISSING",
+        "Adobe UnifiedPluginInstallerAgent (UPIA) was not found. Install or update Adobe Creative Cloud Desktop (which bundles UPIA) and retry.",
+      );
+    }
+    resolvedUpiaPath = path.resolve(detected.path);
+  }
+
+  const dryRun = options.dryRun === true;
+  const args = ["--install", resolvedCcxPath];
+
+  if (dryRun) {
+    return {
+      installed: false,
+      dryRun: true,
+      ccxPath: resolvedCcxPath,
+      upiaPath: resolvedUpiaPath,
+      args,
+      stdout: "",
+      stderr: "",
+    };
+  }
+
+  const execImpl = options.execFileImpl ?? defaultExecFile;
+  try {
+    const { stdout, stderr } = await execImpl(resolvedUpiaPath, args, {
+      windowsHide: true,
+      timeout: 60_000,
+    });
+    return {
+      installed: true,
+      dryRun: false,
+      ccxPath: resolvedCcxPath,
+      upiaPath: resolvedUpiaPath,
+      args,
+      stdout,
+      stderr,
+    };
+  } catch (err) {
+    if (err instanceof PulseError) {
+      throw err;
+    }
+    const message = err instanceof Error ? err.message : String(err);
+    throw new PulseError(
+      "ERR_HOST_EXECUTION",
+      `UnifiedPluginInstallerAgent failed while installing '${resolvedCcxPath}': ${message}`,
+    );
+  }
 }
