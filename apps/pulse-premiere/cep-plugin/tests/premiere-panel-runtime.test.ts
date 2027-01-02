@@ -1795,7 +1795,7 @@ describe("PremierePanelRuntime", () => {
 });
 
 describe("CEP 12 Premiere Pro 3-extension build bundle (Review Focus #4)", () => {
-  it("builds 1.4.0 3-extension manifest, classic Chrome 99 entrypoints (index/keepalive/approval), and panel-runtime.cjs exporting KeepAliveIpcHost", async () => {
+  it("builds 1.5.0 3-extension manifest, classic Chrome 99 entrypoints (index/keepalive/approval), and panel-runtime.cjs exporting KeepAliveIpcHost", async () => {
     const vitePackageJson = requireFromTest.resolve("vite/package.json");
     const viteBin = path.join(path.dirname(vitePackageJson), "bin", "vite.js");
     execFileSync(process.execPath, [viteBin, "build"], {
@@ -1826,16 +1826,16 @@ describe("CEP 12 Premiere Pro 3-extension build bundle (Review Focus #4)", () =>
       }
     }
 
-    // 2. dist/cep/CSXS/manifest.xml: PPRO [24.0,99.9], 1.4.0, 3 extensions
+    // 2. dist/cep/CSXS/manifest.xml: PPRO [24.0,99.9], 1.5.0, 3 extensions
     const manifest = await fs.readFile(path.join(cepDir, "CSXS", "manifest.xml"), "utf8");
     expect(manifest).toContain('ExtensionBundleId="com.pulse.premiere"');
-    expect(manifest).toContain('ExtensionBundleVersion="1.4.0"');
+    expect(manifest).toContain('ExtensionBundleVersion="1.5.0"');
     expect(manifest).toContain('<Host Name="PPRO" Version="[24.0,99.9]" />');
     expect(manifest).toContain("<Parameter>--enable-nodejs</Parameter>");
     expect(manifest).toContain("<Parameter>--mixed-context</Parameter>");
-    expect(manifest).toContain('<Extension Id="com.pulse.premiere.keepalive" Version="1.4.0" />');
-    expect(manifest).toContain('<Extension Id="com.pulse.premiere.panel" Version="1.4.0" />');
-    expect(manifest).toContain('<Extension Id="com.pulse.premiere.approval" Version="1.4.0" />');
+    expect(manifest).toContain('<Extension Id="com.pulse.premiere.keepalive" Version="1.5.0" />');
+    expect(manifest).toContain('<Extension Id="com.pulse.premiere.panel" Version="1.5.0" />');
+    expect(manifest).toContain('<Extension Id="com.pulse.premiere.approval" Version="1.5.0" />');
 
     const extractDispatchBlock = (extId: string): string => {
       const pattern = new RegExp(

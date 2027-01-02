@@ -1591,7 +1591,7 @@ describe("AePanelRuntime", () => {
 });
 
 describe("CEP 12 After Effects 3-extension build bundle (Review Focus #4)", () => {
-  it("builds 1.4.0 3-extension manifest, classic Chrome 99 entrypoints (index/keepalive/approval), and panel-runtime.cjs exporting KeepAliveIpcHost", async () => {
+  it("builds 1.5.0 3-extension manifest, classic Chrome 99 entrypoints (index/keepalive/approval), and panel-runtime.cjs exporting KeepAliveIpcHost", async () => {
     const vitePackageJson = requireFromTest.resolve("vite/package.json");
     const viteBin = path.join(path.dirname(vitePackageJson), "bin", "vite.js");
     execFileSync(process.execPath, [viteBin, "build"], {
@@ -1622,14 +1622,14 @@ describe("CEP 12 After Effects 3-extension build bundle (Review Focus #4)", () =
       }
     }
 
-    // 2. dist/cep/CSXS/manifest.xml: version 1.4.0, 3 extensions (keepalive Custom 1x1, panel Panel, approval Modeless)
+    // 2. dist/cep/CSXS/manifest.xml: version 1.5.0, 3 extensions (keepalive Custom 1x1, panel Panel, approval Modeless)
     const manifest = await fs.readFile(path.join(cepDir, "CSXS", "manifest.xml"), "utf8");
     expect(manifest).toContain('ExtensionBundleId="com.pulse.ae"');
-    expect(manifest).toContain('ExtensionBundleVersion="1.4.0"');
+    expect(manifest).toContain('ExtensionBundleVersion="1.5.0"');
     expect(manifest).toContain('<Host Name="AEFT" Version="[24.0,99.9]" />');
-    expect(manifest).toContain('<Extension Id="com.pulse.ae.keepalive" Version="1.4.0" />');
-    expect(manifest).toContain('<Extension Id="com.pulse.ae.panel" Version="1.4.0" />');
-    expect(manifest).toContain('<Extension Id="com.pulse.ae.approval" Version="1.4.0" />');
+    expect(manifest).toContain('<Extension Id="com.pulse.ae.keepalive" Version="1.5.0" />');
+    expect(manifest).toContain('<Extension Id="com.pulse.ae.panel" Version="1.5.0" />');
+    expect(manifest).toContain('<Extension Id="com.pulse.ae.approval" Version="1.5.0" />');
 
     const extractDispatchBlock = (extId: string): string => {
       const pattern = new RegExp(

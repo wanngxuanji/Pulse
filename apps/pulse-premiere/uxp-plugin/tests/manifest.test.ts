@@ -40,7 +40,7 @@ describe("UXP bundle manifest.json (Manifest v5)", () => {
     expect(manifest.manifestVersion).toBe(5);
     expect(manifest.id).toBe("com.pulse.premiere.uxp");
     expect(manifest.name).toBe("Pulse — Premiere Pro (UXP)");
-    expect(manifest.version).toBe("1.4.0");
+    expect(manifest.version).toBe("1.5.0");
     expect(manifest.main).toBe("index.html");
     expect(manifest.host).toEqual({
       app: "premierepro",
