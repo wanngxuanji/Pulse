@@ -55,7 +55,7 @@ node tools/installer/dist/cli.js setup --scope project --client-id claude-code
   - Antigravity: `<projectDir>/.antigravity/mcp.json`
   - Codex: `<projectDir>/.codex/config.toml`
 - **Symlink containment guard:** `setup --scope project` resolves `realpath` of the nearest existing ancestor for every MCP config path and rejects any symlink pointing outside `<projectDir>` (`ERR_PERMISSION_DENIED`).
-- **External CEP hash store & downgrade protection:** `pulse setup` records deployed CEP hashes and signed status in an external `installed-cep-hash.json` file under the Pulse local data directory (preserving `META-INF/signatures.xml` untouched inside signed CEP bundles) and blocks silent signed-to-unsigned downgrades unless `--allow-downgrade` is explicitly passed.
+- **External CEP hash store & version downgrade protection:** `pulse setup` records deployed CEP bundle versions, `contentSha256` hashes, and `signed` status in an external `installed-cep-hash.json` file under the Pulse local data directory (preserving `META-INF/signatures.xml` untouched inside signed CEP bundles) and blocks silent semver version downgrades (`incomingVersion < installedRecord.version`) unless `--allow-downgrade` is explicitly passed.
 - **Zero-UDT Premiere Pro UXP distribution:** `scripts/build-uxp-ccx.mjs` builds deterministic, CRC-32-verified `.ccx` packages installable via Adobe UPIA without requiring Adobe UXP Developer Tool (`UDT`).
 
 #### Option 2: Live User-Global MCP Registration (Explicit Opt-In)
@@ -117,7 +117,7 @@ node tools/installer/dist/cli.js diagnostics --json
 
 - Node.js runtime (`>= 20`)
 - Adobe Premiere Pro & After Effects installations (2024–2026+)
-- Deployed CEP bundles (`com.pulse.premiere`, `com.pulse.ae`), pure-Node XMLDSig + SHA-256 manifest verification (`META-INF/signatures.xml`), and external `installed-cep-hash.json` integrity/downgrade checks
+- Deployed CEP bundles (`com.pulse.premiere`, `com.pulse.ae`) and pure-Node XMLDSig + SHA-256 manifest verification (`META-INF/signatures.xml`) via `verifyCepSignature`
 - Platform `CSXS.9`–`CSXS.15` `PlayerDebugMode` flags (`REG_SZ` / `-string`, failing on `REG_DWORD` / wrong type) and CEP signature failure logs — passes without `PlayerDebugMode` when deployed CEP bundles verify as signed
 - `ffmpeg` & `ffprobe` availability on `PATH`
 - Optional Python `faster-whisper` availability

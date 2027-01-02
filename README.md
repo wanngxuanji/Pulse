@@ -95,7 +95,7 @@ node tools/installer/dist/cli.js doctor --json
 node tools/installer/dist/cli.js diagnostics --json
 ```
 
-`doctor` is read-only. It checks Node.js, Adobe installs, deployed CEP folders, pure-Node CEP XMLDSig signatures (passing without `CSXS` debug mode when signed bundles verify), `CSXS` debug flags when unsigned, `ffmpeg`/`ffprobe`, paired client IDs (without reading secret bytes), live loopback discovery files, and MCP config entries. `setup` tracks deployed CEP hashes in an external `installed-cep-hash.json` store with signed-to-unsigned downgrade protection. `diagnostics` wraps `doctor` with allowlisted environment metadata into a strictly redacted support bundle.
+`doctor` is read-only. It checks Node.js, Adobe installs, deployed CEP folders, pure-Node CEP XMLDSig signatures (passing without `CSXS` debug mode when signed bundles verify), `CSXS` debug flags when unsigned, `ffmpeg`/`ffprobe`, paired client IDs (without reading secret bytes), live loopback discovery files, and MCP config entries. `setup` tracks deployed CEP bundle metadata (`version`, `contentSha256`, `signed` status) in an external `installed-cep-hash.json` store (keeping `META-INF/signatures.xml` intact) with semver version downgrade protection. `diagnostics` wraps `doctor` with allowlisted environment metadata into a strictly redacted support bundle.
 
 ## Prebuilt release artifacts & packaging (v1.5.0)
 

@@ -35,24 +35,24 @@ node tools/installer/dist/cli.js setup --scope user --clients claude,antigravity
 
 **Supported `setup` options:**
 
-| Flag                                   | Description                                                                             |
-| :------------------------------------- | :-------------------------------------------------------------------------------------- |
-| `--apps <list>` / `--app <list>`       | Comma-separated Adobe hosts: `premiere`, `after-effects` (default: both)                |
-| `--clients <list>` / `--client <list>` | Comma-separated MCP clients: `claude`, `antigravity`, `codex` (default: all three)      |
-| `--scope <project\|user>`              | Install scope (default: `project`)                                                      |
-| `--client-id <id>`                     | Agent `clientId` passed to MCP servers (default: `mcp-client`)                          |
-| `--project-dir <dir>`                  | Target project root for `project` scope (default: current working directory)            |
-| `--repo-root <dir>`                    | Pulse monorepo root containing built CEP bundles and MCP servers                        |
-| `--skills-root <dir>`                  | Custom source directory for local skills (default: `<repoRoot>/.agents/skills`)         |
-| `--symlink`                            | Symlink/junction CEP bundles into Adobe CEP extensions instead of copying               |
-| `--allow-downgrade`                    | Explicitly allow replacing a previously verified signed CEP bundle with an unsigned one |
-| `--no-debug-mode`                      | Skip setting `CSXS.9`–`CSXS.15` `PlayerDebugMode = "1"` (`REG_SZ` / `-string`)          |
-| `--skip-cep`                           | Skip CEP extension deployment and CSXS debug-mode configuration                         |
-| `--skip-mcp`                           | Skip MCP client config merging                                                          |
-| `--skip-skills`                        | Skip installing Pulse skills                                                            |
-| `--overwrite-skills`                   | Overwrite existing skill folders if already present                                     |
-| `--dry-run`                            | Preview all operations without writing files                                            |
-| `--json`                               | Emit machine-readable JSON output                                                       |
+| Flag                                   | Description                                                                        |
+| :------------------------------------- | :--------------------------------------------------------------------------------- |
+| `--apps <list>` / `--app <list>`       | Comma-separated Adobe hosts: `premiere`, `after-effects` (default: both)           |
+| `--clients <list>` / `--client <list>` | Comma-separated MCP clients: `claude`, `antigravity`, `codex` (default: all three) |
+| `--scope <project\|user>`              | Install scope (default: `project`)                                                 |
+| `--client-id <id>`                     | Agent `clientId` passed to MCP servers (default: `mcp-client`)                     |
+| `--project-dir <dir>`                  | Target project root for `project` scope (default: current working directory)       |
+| `--repo-root <dir>`                    | Pulse monorepo root containing built CEP bundles and MCP servers                   |
+| `--skills-root <dir>`                  | Custom source directory for local skills (default: `<repoRoot>/.agents/skills`)    |
+| `--symlink`                            | Symlink/junction CEP bundles into Adobe CEP extensions instead of copying          |
+| `--allow-downgrade`                    | Explicitly allow downgrading an installed CEP bundle to an older semver version    |
+| `--no-debug-mode`                      | Skip setting `CSXS.9`–`CSXS.15` `PlayerDebugMode = "1"` (`REG_SZ` / `-string`)     |
+| `--skip-cep`                           | Skip CEP extension deployment and CSXS debug-mode configuration                    |
+| `--skip-mcp`                           | Skip MCP client config merging                                                     |
+| `--skip-skills`                        | Skip installing Pulse skills                                                       |
+| `--overwrite-skills`                   | Overwrite existing skill folders if already present                                |
+| `--dry-run`                            | Preview all operations without writing files                                       |
+| `--json`                               | Emit machine-readable JSON output                                                  |
 
 **Safe `.bak` atomic MCP config merging:**
 
@@ -93,7 +93,7 @@ node tools/installer/dist/cli.js doctor --json
 
 1. Node.js runtime (`>= 20`).
 2. Adobe Premiere Pro & After Effects installation paths (2024–2026+).
-3. Deployed CEP bundles (`com.pulse.premiere`, `com.pulse.ae`), pure-Node XMLDSig + SHA-256 manifest verification (`META-INF/signatures.xml`), and external `installed-cep-hash.json` tamper/downgrade checks.
+3. Deployed CEP bundles (`com.pulse.premiere`, `com.pulse.ae`) and pure-Node XMLDSig + SHA-256 manifest verification (`META-INF/signatures.xml`) on the deployed CEP directories.
 4. `CSXS.9`–`CSXS.15` `PlayerDebugMode` type/value (`REG_SZ "1"` / `-string 1`) and CEP signature failure logs — passes cleanly without `PlayerDebugMode` when deployed CEP bundles pass signature verification.
 5. `ffmpeg` and `ffprobe` availability on `PATH`.
 6. Optional Python `faster-whisper` package availability.
@@ -135,7 +135,7 @@ node scripts/smoke-consumer.mjs --json
 node scripts/build-uxp-ccx.mjs --source apps/pulse-premiere/uxp-plugin/dist/uxp-bundle --out dist-release/pulse-premiere-uxp-v1.5.0.ccx --json
 ```
 
-**External CEP hash store & downgrade protection:** `pulse setup` records each deployed CEP bundle's `bundleId`, `version`, `contentSha256`, `signed` flag, and install mode in an external `installed-cep-hash.json` file under the Pulse data directory (never inside the CEP bundle itself, so `META-INF/signatures.xml` stays valid). Replacing a previously signed bundle with an unsigned one is rejected unless `--allow-downgrade` is explicitly passed.
+**External CEP hash store & version downgrade protection:** `pulse setup` records each deployed CEP bundle's `bundleId`, `version`, `contentSha256`, `signed` flag, and install mode in an external `installed-cep-hash.json` file under the Pulse data directory (never inside the CEP bundle itself, so `META-INF/signatures.xml` stays valid). Installing an older semver version over a newer recorded version is rejected (`ERR_PERMISSION_DENIED`) unless `--allow-downgrade` is explicitly passed.
 
 ### `pulse skills list` & `pulse skills install`
 

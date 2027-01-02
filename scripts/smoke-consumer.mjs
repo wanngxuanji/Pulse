@@ -166,28 +166,36 @@ function isZeroBlock(block) {
 }
 
 /**
- * Parses a PAX extended header (`<len> <key>=<value>\n`) for `path` overrides.
+ * Parses a PAX extended header (`<len> <key>=<value>\n`) for `path` overrides
+ * using byte offsets per POSIX.1-2001 (where `<len>` is measured in octets).
  *
  * @param {Buffer} payload
  * @returns {string | null}
  */
 function parsePaxPath(payload) {
-  const text = payload.toString("utf8");
   let offset = 0;
-  while (offset < text.length) {
-    const spaceIdx = text.indexOf(" ", offset);
+  while (offset < payload.length) {
+    const spaceIdx = payload.indexOf(0x20, offset);
     if (spaceIdx < 0) {
       break;
     }
-    const recordLen = Number.parseInt(text.slice(offset, spaceIdx), 10);
-    if (!Number.isFinite(recordLen) || recordLen <= 0) {
+    const lenText = payload.subarray(offset, spaceIdx).toString("ascii");
+    if (!/^\d+$/.test(lenText)) {
       break;
     }
-    const record = text.slice(spaceIdx + 1, offset + recordLen);
+    const recordLen = Number.parseInt(lenText, 10);
+    if (!Number.isFinite(recordLen) || recordLen <= spaceIdx - offset + 1) {
+      break;
+    }
+    const recordEnd = offset + recordLen;
+    if (recordEnd > payload.length) {
+      break;
+    }
+    const record = payload.subarray(spaceIdx + 1, recordEnd).toString("utf8");
     if (record.startsWith("path=")) {
       return record.slice("path=".length).replace(/\n$/, "");
     }
-    offset += recordLen;
+    offset = recordEnd;
   }
   return null;
 }

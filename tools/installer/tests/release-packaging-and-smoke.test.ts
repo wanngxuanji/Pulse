@@ -130,16 +130,66 @@ function sha256Hex(data: Buffer | Uint8Array): string {
   return createHash("sha256").update(data).digest("hex");
 }
 
+function buildPaxRecord(keyword: string, value: string): Buffer {
+  const body = Buffer.from(` ${keyword}=${value}\n`, "utf8");
+  let len = body.length + 1;
+  while (Buffer.byteLength(String(len), "ascii") + body.length !== len) {
+    len = Buffer.byteLength(String(len), "ascii") + body.length;
+  }
+  return Buffer.concat([Buffer.from(String(len), "ascii"), body]);
+}
+
+function buildTarHeaderBlock(name: string, size: number, typeFlag: string, prefix = ""): Buffer {
+  const header = Buffer.alloc(512, 0);
+  header.write(name, 0, 100, "utf8");
+  header.write("0000644\0", 100, 8, "ascii");
+  header.write("0000000\0", 108, 8, "ascii");
+  header.write("0000000\0", 116, 8, "ascii");
+  header.write(`${size.toString(8).padStart(11, "0")}\0`, 124, 12, "ascii");
+  header.write("00000000000\0", 136, 12, "ascii");
+  header.fill(0x20, 148, 156); // checksum placeholder spaces
+  header.write(typeFlag, 156, 1, "ascii");
+  header.write("ustar\0", 257, 6, "ascii");
+  header.write("00", 263, 2, "ascii");
+  if (prefix.length > 0) {
+    header.write(prefix, 345, 155, "utf8");
+  }
+
+  let checksum = 0;
+  for (let i = 0; i < 512; i += 1) {
+    checksum += header[i] ?? 0;
+  }
+  header.write(`${checksum.toString(8).padStart(6, "0")}\0 `, 148, 8, "ascii");
+  return header;
+}
+
 /**
  * Builds a minimal valid POSIX USTAR `.tar.gz` buffer in pure Node for testing
  * tarball hygiene verification without external tar libraries.
  */
-function buildSyntheticTgz(entries: Array<{ name: string; content: string }>): Buffer {
+function buildSyntheticTgz(
+  entries: Array<{
+    name: string;
+    content: string;
+    paxRecords?: Array<{ keyword: string; value: string }>;
+  }>,
+): Buffer {
   const blocks: Buffer[] = [];
 
   for (const entry of entries) {
+    if (entry.paxRecords && entry.paxRecords.length > 0) {
+      const paxPayload = Buffer.concat(
+        entry.paxRecords.map((rec) => buildPaxRecord(rec.keyword, rec.value)),
+      );
+      blocks.push(buildTarHeaderBlock("PaxHeaders.0/entry", paxPayload.length, "x"));
+      blocks.push(paxPayload);
+      const paxRem = paxPayload.length % 512;
+      if (paxRem !== 0) {
+        blocks.push(Buffer.alloc(512 - paxRem, 0));
+      }
+    }
+
     const data = Buffer.from(entry.content, "utf8");
-    const header = Buffer.alloc(512, 0);
 
     // Split name into USTAR prefix (155) + name (100) if needed
     let nameField = entry.name;
@@ -152,26 +202,7 @@ function buildSyntheticTgz(entries: Array<{ name: string; content: string }>): B
       }
     }
 
-    header.write(nameField, 0, 100, "utf8");
-    header.write("0000644\0", 100, 8, "ascii");
-    header.write("0000000\0", 108, 8, "ascii");
-    header.write("0000000\0", 116, 8, "ascii");
-    header.write(`${data.length.toString(8).padStart(11, "0")}\0`, 124, 12, "ascii");
-    header.write("00000000000\0", 136, 12, "ascii");
-    header.fill(0x20, 148, 156); // checksum placeholder spaces
-    header.write("0", 156, 1, "ascii"); // regular file
-    header.write("ustar\0", 257, 6, "ascii");
-    header.write("00", 263, 2, "ascii");
-    if (prefixField.length > 0) {
-      header.write(prefixField, 345, 155, "utf8");
-    }
-
-    let checksum = 0;
-    for (let i = 0; i < 512; i += 1) {
-      checksum += header[i] ?? 0;
-    }
-    header.write(`${checksum.toString(8).padStart(6, "0")}\0 `, 148, 8, "ascii");
-    blocks.push(header);
+    blocks.push(buildTarHeaderBlock(nameField, data.length, "0", prefixField));
 
     if (data.length > 0) {
       blocks.push(data);
@@ -520,6 +551,46 @@ describe("consumer smoke test & tarball hygiene (scripts/smoke-consumer.mjs)", (
         "package/signing/cert.p12",
       ]),
     );
+  });
+
+  it("parseTarEntryNames and inspectPackedTarball parse multi-byte UTF-8 PAX headers using byte offsets", async () => {
+    const { inspectPackedTarball } = await loadSmokeConsumer();
+    const tempDir = await makeTempDir("pulse-tgz-pax-utf8-");
+
+    const paxPath = path.join(tempDir, "pax-utf8.tgz");
+    await fs.writeFile(
+      paxPath,
+      buildSyntheticTgz([
+        { name: "package/package.json", content: '{"name":"@pulse/ae-mcp"}\n' },
+        { name: "package/dist/cli.js", content: "#!/usr/bin/env node\n" },
+        {
+          // Placeholder USTAR name overridden by PAX path= following a multi-byte uname= record
+          name: "package/placeholder.txt",
+          content: "leaked secret\n",
+          paxRecords: [
+            { keyword: "uname", value: "日本語ユーザー-🔥" },
+            { keyword: "path", value: "package/research/秘密-メモ.md" },
+            { keyword: "comment", value: "trailing-metadata-must-not-bleed" },
+          ],
+        },
+        {
+          name: "package/clean-placeholder.txt",
+          content: "clean utf8 asset\n",
+          paxRecords: [
+            { keyword: "gname", value: "éàü-グループ" },
+            { keyword: "path", value: "package/dist/tiếng-việt-🚀.txt" },
+            { keyword: "comment", value: "after-clean-path" },
+          ],
+        },
+      ]),
+    );
+
+    const result = await inspectPackedTarball(paxPath);
+    expect(result.entries).toContain("package/research/秘密-メモ.md");
+    expect(result.entries).toContain("package/dist/tiếng-việt-🚀.txt");
+    expect(result.entries).not.toContain("package/placeholder.txt");
+    expect(result.ok).toBe(false);
+    expect(result.forbiddenEntries).toEqual(["package/research/秘密-メモ.md"]);
   });
 
   it("runConsumerSmokeTest completes live StdioClientTransport MCP handshakes for AE (28 tools) and Premiere (33 tools)", async () => {
