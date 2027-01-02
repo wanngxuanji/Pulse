@@ -22,6 +22,7 @@ import {
   inspectCepBundle,
   type ExecFileFn,
 } from "../cep-deploy.js";
+import { verifyCepSignature } from "../cep-signature.js";
 import {
   CEP_BUNDLE_IDS,
   UXP_BUNDLE_ID,
@@ -332,9 +333,80 @@ async function checkDeployedCep(app: PulseAppId, extensionsDir: string): Promise
   };
 }
 
+const SIGNED_BUNDLES_DEBUG_PASS_MESSAGE =
+  "All deployed Pulse CEP bundles have verified signatures; PlayerDebugMode is not required";
+
+interface DeployedCepSignatureSummary {
+  deployedCount: number;
+  verifiedSignedCount: number;
+  allDeployedBundlesSigned: boolean;
+  bundles: Record<
+    string,
+    {
+      deployed: boolean;
+      signed: boolean;
+      bundleVersion: string | null;
+      certificateSubject: string | null;
+    }
+  >;
+}
+
+async function inspectDeployedCepSignatures(
+  extensionsDir: string,
+): Promise<DeployedCepSignatureSummary> {
+  const apps: PulseAppId[] = ["premiere", "after-effects"];
+  let deployedCount = 0;
+  let verifiedSignedCount = 0;
+  const bundles: DeployedCepSignatureSummary["bundles"] = {};
+
+  for (const app of apps) {
+    const bundleId = CEP_BUNDLE_IDS[app];
+    const bundleDir = path.join(extensionsDir, bundleId);
+    const inspection = await inspectCepBundle(app, bundleDir);
+    if (!inspection.valid) {
+      bundles[bundleId] = {
+        deployed: false,
+        signed: false,
+        bundleVersion: null,
+        certificateSubject: null,
+      };
+      continue;
+    }
+
+    deployedCount += 1;
+    try {
+      const sig = await verifyCepSignature(bundleDir);
+      if (sig.valid) {
+        verifiedSignedCount += 1;
+      }
+      bundles[bundleId] = {
+        deployed: true,
+        signed: sig.valid,
+        bundleVersion: sig.bundleVersion,
+        certificateSubject: sig.certificateSubject,
+      };
+    } catch {
+      bundles[bundleId] = {
+        deployed: true,
+        signed: false,
+        bundleVersion: null,
+        certificateSubject: null,
+      };
+    }
+  }
+
+  return {
+    deployedCount,
+    verifiedSignedCount,
+    allDeployedBundlesSigned: deployedCount > 0 && verifiedSignedCount === deployedCount,
+    bundles,
+  };
+}
+
 async function checkCsxsDebugMode(
   platform: NodeJS.Platform,
   execImpl: ExecFileFn,
+  signatureSummary: DeployedCepSignatureSummary,
 ): Promise<DoctorCheck> {
   if (platform === "darwin") {
     const domainResults: Record<string, { enabled: boolean; type?: string }> = {};
@@ -402,6 +474,20 @@ async function checkCsxsDebugMode(
         status: "pass",
         message: "PlayerDebugMode=1 (string) enabled for com.adobe.CSXS.9-15",
         details: { domains: domainResults, wrongTypeDomains: [] },
+      };
+    }
+
+    if (signatureSummary.allDeployedBundlesSigned) {
+      return {
+        id: "csxs-debug-mode",
+        name: "macOS CSXS PlayerDebugMode",
+        status: "pass",
+        message: SIGNED_BUNDLES_DEBUG_PASS_MESSAGE,
+        details: {
+          domains: domainResults,
+          wrongTypeDomains: [],
+          signedBundles: signatureSummary.bundles,
+        },
       };
     }
 
@@ -485,6 +571,20 @@ async function checkCsxsDebugMode(
       status: "pass",
       message: "PlayerDebugMode=1 (REG_SZ) enabled for CSXS.9-15",
       details: { keys: keyResults, wrongTypeKeys: [] },
+    };
+  }
+
+  if (signatureSummary.allDeployedBundlesSigned) {
+    return {
+      id: "csxs-debug-mode",
+      name: "Windows CSXS PlayerDebugMode",
+      status: "pass",
+      message: SIGNED_BUNDLES_DEBUG_PASS_MESSAGE,
+      details: {
+        keys: keyResults,
+        wrongTypeKeys: [],
+        signedBundles: signatureSummary.bundles,
+      },
     };
   }
 
@@ -1046,13 +1146,15 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
       ? premiereInstallCheck.details.path
       : null;
 
+  const deployedCepSignatures = await inspectDeployedCepSignatures(extensionsDir);
+
   const checks: DoctorCheck[] = [
     nodeCheck,
     premiereInstallCheck,
     await checkAdobeInstall("adobe-ae", "Adobe After Effects", aeCandidates),
     await checkDeployedCep("premiere", extensionsDir),
     await checkDeployedCep("after-effects", extensionsDir),
-    await checkCsxsDebugMode(platform, execImpl),
+    await checkCsxsDebugMode(platform, execImpl, deployedCepSignatures),
     await checkCepSignatureLogs(platform, env, paths.homeDir, options.cepLogDirs),
     await checkPremiereUxpVersion(
       premiereInstallPath,

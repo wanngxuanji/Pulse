@@ -10,8 +10,8 @@
 
 Pulse connects local AI coding agents (Claude Code, Antigravity, Codex) to running instances of Adobe Premiere Pro and Adobe After Effects over an encrypted loopback WebSocket. Each Adobe app runs its own CEP 12 panel and pairs with a dedicated `stdio` MCP server:
 
-- `pulse-premiere` on `127.0.0.1:19421` exposes 33 MCP tools (25 Premiere Pro tools, including speech-aware `premiere_duck_music`, and 8 local FFmpeg/SFX tools) plus the `pulse://premiere/live-context` resource.
-- `pulse-ae` on `127.0.0.1:19422` exposes 28 MCP tools for After Effects compositions, layers, text animators, rich `characterRanges` styling, 2D affine layout (`ae_layout`), multi-group vector shapes and layer styles (`ae_shape_ops`), 3D cameras/rigs/lights (`ae_scene_3d`), font discovery (`ae_list_fonts`), multi-timestamp comp sampling (`ae_sample_comp`), deep `.aep` introspection (`includeKeyframes`, `includeShapePaths`, `nonDefaultOnly`), 14-check `reviewMotion` proofing, masks, effects, Essential Graphics (`ae_essential_graphics`), alpha overlay/MOGRT export, and rendering plus the `pulse://ae/live-context` resource.
+- `pulse-premiere` on `127.0.0.1:19421` exposes 33 MCP tools (25 Premiere Pro tools, including speech-aware `premiere_duck_music`, and 8 local FFmpeg/SFX tools with single-pass visual QA, fail-closed audio/mix preflight, and multi-`-ss` batch keyframe capture) plus the `pulse://premiere/live-context` resource.
+- `pulse-ae` on `127.0.0.1:19422` exposes 28 MCP tools for After Effects compositions, layers, text animators, rich `characterRanges` styling, 2D affine layout (`ae_layout`), multi-group vector shapes and layer styles (`ae_shape_ops`), 3D cameras/rigs/lights (`ae_scene_3d`), font discovery (`ae_list_fonts`), multi-timestamp comp sampling (`ae_sample_comp`), atomic `replaceKeyframes` updates (`ae_set_property`), deep `.aep` introspection (`includeKeyframes`, `includeShapePaths`, `nonDefaultOnly`), 14-check `reviewMotion` proofing, masks, effects, Essential Graphics (`ae_essential_graphics`), alpha overlay/MOGRT export, and rendering plus the `pulse://ae/live-context` resource.
 
 ![Pulse CEP panels showing Premiere Pro Activity Log with Live Context Bar, After Effects Plugin Catalog, and Security pairing controls](docs/assets/pulse-panel-v1.png)
 
@@ -28,7 +28,7 @@ Pulse connects local AI coding agents (Claude Code, Antigravity, Codex) to runni
 Both MCP servers return rendered frames directly to the agent as PNG images so edits can be verified against the actual timeline output.
 
 - Single frames and multi-frame contact sheets via `premiere_capture_frame` and `ae_capture_frame`.
-- Short MP4 clip exports with stitched filmstrip fallbacks via `premiere_capture_clip` and `ae_capture_clip` (using `aerender` with software fallback on GPU OOM).
+- Short MP4 clip exports with stitched filmstrip fallbacks via `premiere_capture_clip` and `ae_capture_clip` (including in-host Render Queue MP4 preview for unsaved/dirty projects (`render_preview_clip`), `aerender` GPU-OOM software fallback, and single-pass `signalstats` + `tblend` visual QA for black-frame, contrast, and freeze checks).
 
 ![Four-frame contact sheet rendered out of Adobe After Effects 2025 via ae_capture_frame](docs/assets/ae-glitch-contact-sheet.png)
 
@@ -95,23 +95,32 @@ node tools/installer/dist/cli.js doctor --json
 node tools/installer/dist/cli.js diagnostics --json
 ```
 
-`doctor` is read-only. It checks Node.js, Adobe installs, deployed CEP folders, CSXS debug flags, `ffmpeg`/`ffprobe`, paired client IDs (without reading secret bytes), live loopback discovery files, and MCP config entries. `diagnostics` wraps `doctor` with allowlisted environment metadata into a strictly redacted support bundle.
+`doctor` is read-only. It checks Node.js, Adobe installs, deployed CEP folders, pure-Node CEP XMLDSig signatures (passing without `CSXS` debug mode when signed bundles verify), `CSXS` debug flags when unsigned, `ffmpeg`/`ffprobe`, paired client IDs (without reading secret bytes), live loopback discovery files, and MCP config entries. `setup` tracks deployed CEP bundle metadata (`version`, `contentSha256`, `signed` status) in an external `installed-cep-hash.json` store (keeping `META-INF/signatures.xml` intact) with semver version downgrade protection. `diagnostics` wraps `doctor` with allowlisted environment metadata into a strictly redacted support bundle.
+
+## Prebuilt release artifacts & packaging (v1.5.0)
+
+Version tags (`v*`) run `.github/workflows/release.yml` (full CI verification gate, CEP signing + pure-Node XMLDSig verification, deterministic artifact packing, and isolated consumer MCP smoke testing) to publish verified release assets with `SHA256SUMS.txt`:
+
+- **Signed CEP bundles:** `pulse-premiere-cep-v<version>.zip` / `.zxp` and `pulse-ae-cep-v<version>.zip` / `.zxp` (built and verified via `scripts/sign-cep.mjs` and `scripts/verify-cep-signature.mjs`).
+- **Zero-UDT Premiere Pro UXP package:** `pulse-premiere-uxp-v<version>.ccx` (deterministic pure-Node ZIP built via `scripts/build-uxp-ccx.mjs`, installable via Adobe UPIA without UXP Developer Tool).
+- **MCP bundles:** `pulse-premiere-mcp-v<version>.mcpb` and `pulse-ae-mcp-v<version>.mcpb` (packaged via `scripts/package-release-artifacts.mjs`).
+- **Consumer smoke check:** `node scripts/smoke-consumer.mjs --json` validates packed `.tgz` tarball hygiene and runs live `StdioClientTransport` MCP handshakes against `@pulse/ae-mcp` (28 tools) and `@pulse/premiere-mcp` (33 tools) on isolated endpoints.
 
 ## Workspace layout
 
-| Package                      | Path                             | Purpose                                                                                                                                                    |
-| :--------------------------- | :------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@pulse/protocol`            | `packages/protocol`              | JSON-RPC 2.0 schemas, error codes, host capability types, and `HostAdapter` interface                                                                      |
-| `@pulse/security`            | `packages/security`              | Pairing bundles, AES-256-GCM + HMAC WebSocket transport, replay guard, approval gate, DPAPI and Keychain stores                                            |
-| `@pulse/media-engine`        | `packages/media-engine`          | FFmpeg/FFprobe runner (`-protocol_whitelist file,pipe`), silence/beat/scene/loudness analysis, PNG compositing, SFX search                                 |
-| `@pulse/skill-manager`       | `packages/skill-manager`         | Project-scoped skill catalog (`.agents/skills/pulse-*`, 5 first-party Pulse skills) and deterministic project/video style extractors                       |
-| `@pulse/panel-ui`            | `packages/panel-ui`              | React 19 CEP panel UI (`LiveContextBar`, readiness strip, `MCP Config` modal, lock refusal counter, Activity Log, Plugin Catalog, Security, `CSEvent` IPC) |
-| `@pulse/premiere-cep-plugin` | `apps/pulse-premiere/cep-plugin` | Premiere Pro 3-extension CEP 12 bundle (`keepalive` + `panel` + `approval`), ES3 ExtendScript host, `.mogrt`/LUT/QE scanner, `_Pulse_Backups`, capture     |
-| `@pulse/premiere-uxp-plugin` | `apps/pulse-premiere/uxp-plugin` | Premiere Pro 25.6+ UXP v5 plugin, `PremiereUxpHostAdapter`, and `PulseUxpBridge` loopback sidecar (parallel runtime alongside CEP)                         |
-| `@pulse/premiere-mcp`        | `apps/pulse-premiere/mcp-server` | `stdio` MCP server exposing 33 tools (25 Premiere Pro + 8 Media/SFX) and `pulse://premiere/live-context`                                                   |
-| `@pulse/ae-cep-plugin`       | `apps/pulse-ae/cep-plugin`       | After Effects 3-extension CEP 12 bundle (`keepalive` + `panel` + `approval`), ES3 ExtendScript host, 14-check motion proofing, `aerender` capture          |
-| `@pulse/ae-mcp`              | `apps/pulse-ae/mcp-server`       | `stdio` MCP server exposing 28 After Effects tools and `pulse://ae/live-context`                                                                           |
-| `@pulse/cli`                 | `tools/installer`                | Cross-platform CLI (`setup`, `pair`, `doctor`, `diagnostics`, `uxp-bridge`, `skills list`, `skills install`)                                               |
+| Package                      | Path                             | Purpose                                                                                                                                                                                                                                                   |
+| :--------------------------- | :------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@pulse/protocol`            | `packages/protocol`              | JSON-RPC 2.0 schemas, error codes, host capability types, and `HostAdapter` interface                                                                                                                                                                     |
+| `@pulse/security`            | `packages/security`              | Pairing bundles, AES-256-GCM + HMAC WebSocket transport, replay guard, approval gate, DPAPI and Keychain stores                                                                                                                                           |
+| `@pulse/media-engine`        | `packages/media-engine`          | FFmpeg/FFprobe runner (`-protocol_whitelist file,pipe`), input triage, fail-closed audio/mix preflight, single-pass `signalstats`/`tblend` clip QA, multi-`-ss` batch keyframe capture, silence/beat/scene/loudness analysis, PNG compositing, SFX search |
+| `@pulse/skill-manager`       | `packages/skill-manager`         | Project-scoped skill catalog (`.agents/skills/pulse-*`, 5 first-party Pulse skills) and deterministic project/video style extractors                                                                                                                      |
+| `@pulse/panel-ui`            | `packages/panel-ui`              | React 19 CEP panel UI (`LiveContextBar`, readiness strip, `MCP Config` modal, lock refusal counter, Activity Log, Plugin Catalog, Security, `CSEvent` IPC)                                                                                                |
+| `@pulse/premiere-cep-plugin` | `apps/pulse-premiere/cep-plugin` | Premiere Pro 3-extension CEP 12 bundle (`keepalive` + `panel` + `approval`), ES3 ExtendScript host, `.mogrt`/LUT/QE scanner, `_Pulse_Backups`, capture                                                                                                    |
+| `@pulse/premiere-uxp-plugin` | `apps/pulse-premiere/uxp-plugin` | Premiere Pro 25.6+ UXP v5 plugin, `PremiereUxpHostAdapter`, and `PulseUxpBridge` loopback sidecar (parallel runtime alongside CEP)                                                                                                                        |
+| `@pulse/premiere-mcp`        | `apps/pulse-premiere/mcp-server` | `stdio` MCP server exposing 33 tools (25 Premiere Pro + 8 Media/SFX) and `pulse://premiere/live-context`                                                                                                                                                  |
+| `@pulse/ae-cep-plugin`       | `apps/pulse-ae/cep-plugin`       | After Effects 3-extension CEP 12 bundle (`keepalive` + `panel` + `approval`), ES3 ExtendScript host, 14-check motion proofing, `aerender` capture                                                                                                         |
+| `@pulse/ae-mcp`              | `apps/pulse-ae/mcp-server`       | `stdio` MCP server exposing 28 After Effects tools and `pulse://ae/live-context`                                                                                                                                                                          |
+| `@pulse/cli`                 | `tools/installer`                | Cross-platform CLI (`setup`, `pair`, `doctor`, `diagnostics`, `uxp-bridge`, `skills list`, `skills install`), pure-Node CEP XMLDSig verifier, external `installed-cep-hash.json` store, and UPIA `.ccx` installer                                         |
 
 ## Development commands
 
@@ -121,6 +130,7 @@ pnpm typecheck
 pnpm lint
 pnpm format:check
 pnpm test
+node scripts/smoke-consumer.mjs --json
 ```
 
 ## Documentation

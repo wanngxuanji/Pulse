@@ -1011,7 +1011,17 @@ export function handleSetProperty(
   try {
     var valueSet = false;
     var keyframesSet = 0;
+    var keyframesRemoved = 0;
     var expressionSet = false;
+
+    if (params.replaceKeyframes === true) {
+      if (typeof prop.removeKey === "function" && prop.numKeys > 0) {
+        for (var rk = prop.numKeys; rk >= 1; rk -= 1) {
+          prop.removeKey(rk);
+          keyframesRemoved += 1;
+        }
+      }
+    }
 
     if (Object.prototype.hasOwnProperty.call(params, "value") && params.value !== undefined) {
       if (prop.numKeys > 0) {
@@ -1159,15 +1169,20 @@ export function handleSetProperty(
         ? prop.expressionError
         : null;
 
+    var appliedSummary: Record<string, unknown> = {
+      valueSet: valueSet,
+      keyframesSet: keyframesSet,
+      expressionSet: expressionSet,
+    };
+    if (params.replaceKeyframes === true) {
+      appliedSummary.keyframesRemoved = keyframesRemoved;
+    }
+
     return {
       compName: comp.name,
       layerIndex: layer.index,
       propertyPath: normalizedPath,
-      applied: {
-        valueSet: valueSet,
-        keyframesSet: keyframesSet,
-        expressionSet: expressionSet,
-      },
+      applied: appliedSummary,
       expressionError: exprError,
     };
   } finally {

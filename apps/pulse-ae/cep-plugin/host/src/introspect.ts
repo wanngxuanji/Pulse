@@ -1526,6 +1526,15 @@ export function handleGetLiveContext(params: Record<string, unknown>): Record<st
     void fileErr;
   }
 
+  var projectDirty: boolean | undefined = undefined;
+  try {
+    if (typeof project.dirty === "boolean") {
+      projectDirty = project.dirty === true;
+    }
+  } catch (dirtyErr) {
+    void dirtyErr;
+  }
+
   var comp: AeCompItem | null = null;
   if (hasSelector) {
     comp = resolveComp(safeParams as CompSelector);
@@ -1537,7 +1546,7 @@ export function handleGetLiveContext(params: Record<string, unknown>): Record<st
   }
 
   if (!comp) {
-    return {
+    var idleResult: Record<string, unknown> = {
       hasActiveComp: false,
       comp: null,
       projectPath: projectPath,
@@ -1547,6 +1556,10 @@ export function handleGetLiveContext(params: Record<string, unknown>): Record<st
       workAreaDurationSec: null,
       selectedLayers: [],
     };
+    if (typeof projectDirty === "boolean") {
+      idleResult.projectDirty = projectDirty;
+    }
+    return idleResult;
   }
 
   var playheadSec = 0;
@@ -1605,7 +1618,7 @@ export function handleGetLiveContext(params: Record<string, unknown>): Record<st
     void selErr;
   }
 
-  return {
+  var activeResult: Record<string, unknown> = {
     hasActiveComp: true,
     comp: summarizeComp(comp),
     projectPath: projectPath,
@@ -1615,6 +1628,10 @@ export function handleGetLiveContext(params: Record<string, unknown>): Record<st
     workAreaDurationSec: workAreaDurationSec,
     selectedLayers: selectedLayers,
   };
+  if (typeof projectDirty === "boolean") {
+    activeResult.projectDirty = projectDirty;
+  }
+  return activeResult;
 }
 
 export function handleGetEditContext(params: Record<string, unknown>): Record<string, unknown> {

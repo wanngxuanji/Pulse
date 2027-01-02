@@ -718,7 +718,7 @@ export function registerAeTools(
   registerJsonTool(server, invoker, {
     name: "ae_set_property",
     description:
-      "Set a layer property value, keyframes (with easing or spring/bounce interpolation), and/or expression by propertyPath.",
+      "Set a layer property value, keyframes (with easing, spring/bounce interpolation, or replaceKeyframes to clear existing keyframes before writing), and/or expression by propertyPath.",
     method: AE_METHODS.SET_PROPERTY,
     annotations: MUTATE_ANNOTATIONS,
     inputSchema: AeSetPropertyParamsSchema,

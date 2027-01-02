@@ -12,7 +12,22 @@ import {
 import { jsonStringify } from "./json-es3";
 import { clampEaseInfluence, type UndoGroupOptions } from "./pro-motion";
 
-function mapCompRendererMatchName(renderer: string): string | null {
+function hasRendererName(available: string[] | undefined, target: string): boolean {
+  if (!available) {
+    return false;
+  }
+  for (var i = 0; i < available.length; i += 1) {
+    if (available[i] === target) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function resolveCompRendererMatchName(
+  renderer: string,
+  availableRenderers: string[] | undefined,
+): string | null {
   if (renderer === "classic_3d") {
     return "ADBE Advanced 3d";
   }
@@ -20,7 +35,15 @@ function mapCompRendererMatchName(renderer: string): string | null {
     return "ADBE Ernst";
   }
   if (renderer === "advanced_3d") {
-    return "ADBE Picasso";
+    if (availableRenderers && availableRenderers.length > 0) {
+      if (hasRendererName(availableRenderers, "ADBE Calder")) {
+        return "ADBE Calder";
+      }
+      if (hasRendererName(availableRenderers, "ADBE Picasso")) {
+        return "ADBE Picasso";
+      }
+    }
+    return "ADBE Calder";
   }
   return null;
 }
@@ -406,21 +429,14 @@ function handleSetCompRenderer(
   options?: UndoGroupOptions,
 ): Record<string, unknown> {
   var rawRenderer = typeof params.renderer === "string" ? params.renderer : "";
-  var targetRenderer = mapCompRendererMatchName(rawRenderer);
+  var available = readCompAvailableRenderersSafe(comp);
+  var targetRenderer = resolveCompRendererMatchName(rawRenderer, available);
   if (!targetRenderer) {
     throw makeHostError("ERR_INVALID_PARAMS", "Unsupported 3D renderer: " + rawRenderer);
   }
 
-  var available = readCompAvailableRenderersSafe(comp);
   if (available && available.length > 0) {
-    var found = false;
-    for (var i = 0; i < available.length; i += 1) {
-      if (available[i] === targetRenderer) {
-        found = true;
-        break;
-      }
-    }
-    if (!found) {
+    if (!hasRendererName(available, targetRenderer)) {
       throw makeHostError(
         "ERR_HOST_EXECUTION",
         "Requested 3D renderer '" +

@@ -656,6 +656,23 @@ function extractLoudnormJson(stderrText: string): Record<string, unknown> | null
   }
 }
 
+function parseFiniteLoudnormNumber(raw: unknown): number | null {
+  if (typeof raw === "number") {
+    return Number.isFinite(raw) ? raw : null;
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (trimmed.length === 0) {
+      return null;
+    }
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+const SILENT_LUFS_FLOOR = -99;
+
 /**
  * Measures integrated loudness (LUFS), true peak (dBTP), loudness range (LU), clipping,
  * and optional leading black duration. Fails closed on missing or `-inf` silent measurements.
@@ -707,24 +724,25 @@ export async function analyzeLoudness(
     );
   }
 
-  const integratedLufs = Number(json.input_i);
-  const truePeakDbtp = Number(json.input_tp);
-  const loudnessRangeLu = Number(json.input_lra);
+  const integratedLufs = parseFiniteLoudnormNumber(json.input_i);
+  const truePeakDbtp = parseFiniteLoudnormNumber(json.input_tp);
+  const loudnessRangeLu = parseFiniteLoudnormNumber(json.input_lra);
 
   if (
-    !Number.isFinite(integratedLufs) ||
-    !Number.isFinite(truePeakDbtp) ||
-    !Number.isFinite(loudnessRangeLu) ||
+    integratedLufs === null ||
+    truePeakDbtp === null ||
+    loudnessRangeLu === null ||
+    integratedLufs <= SILENT_LUFS_FLOOR ||
     loudnessRangeLu < 0
   ) {
     throw new PulseError(
       "ERR_HOST_EXECUTION",
-      "FFmpeg loudnorm returned non-finite or invalid measurements (audio may be silent)",
+      "FFmpeg loudnorm returned silent, -inf LUFS, or non-finite audio measurements",
       {
         path: probe.provenance.path,
-        input_i: json.input_i,
-        input_tp: json.input_tp,
-        input_lra: json.input_lra,
+        input_i: json.input_i ?? null,
+        input_tp: json.input_tp ?? null,
+        input_lra: json.input_lra ?? null,
       },
     );
   }

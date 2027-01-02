@@ -535,6 +535,7 @@ describe("runSetup with --runtime uxp vs --runtime cep", () => {
       extensionsDir: fakeExtDir,
       skillsRoot,
       platform: "win32",
+      env: { LOCALAPPDATA: path.join(root, "fake-localappdata") },
       nodeExecPath: "node",
       execFileImpl: execFileMock,
     });
@@ -584,6 +585,7 @@ describe("runSetup with --runtime uxp vs --runtime cep", () => {
       extensionsDir: fakeExtDir,
       skipSkills: true,
       platform: "win32",
+      env: { LOCALAPPDATA: path.join(root, "fake-localappdata") },
       nodeExecPath: "node",
       execFileImpl: execFileMock,
     });

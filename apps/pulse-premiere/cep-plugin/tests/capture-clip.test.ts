@@ -798,6 +798,77 @@ describe("PremiereCepHostAdapter premiere_capture_clip", () => {
     expect(remainingTmp).toEqual([]);
   });
 
+  it("Task 3.1: propagates extended visual QA fields and deduplicated qaWarnings into warnings[]", async () => {
+    const tempDir = await makeTempDir("pulse-clip-qa-tmp-");
+    const previewDir = await makeTempDir("pulse-clip-qa-previews-");
+    const presetPath = path.join(tempDir, "h264-preview.epr");
+    await fs.writeFile(presetPath, "<preset/>", "utf8");
+
+    const fakeMp4 = Buffer.from("00000018ftypmp42-frozen-preview-bytes");
+    const duplicateWarning =
+      "Clip appears frozen or slideshow-like (95% of frame diffs < 0.35, mean diff 0.04)";
+    const qaResult: CaptureClipQaSummary = {
+      hasBlackFrames: false,
+      blackFrameCount: 0,
+      isClipping: false,
+      integratedLufs: -16.0,
+      truePeakDbtp: -1.5,
+      isFrozen: true,
+      frozenFrameRatio: 0.95,
+      meanFrameDiff: 0.04,
+      meanLuma: 35.0,
+      maxSaturation: 72,
+      isDarkCompWithChroma: true,
+      hasColorCast: false,
+      qaWarnings: [
+        duplicateWarning,
+        "Detected severe color cast in rendered clip (mean luma 140.0/255)",
+      ],
+    };
+
+    const { adapter } = makeAdapterWithHostResponses(
+      async (method, params) => {
+        if (method === PREMIERE_METHODS.CAPTURE_CLIP) {
+          const outPath = String(params.outputPath);
+          await fs.writeFile(outPath, fakeMp4);
+          return {
+            exported: true,
+            outputPath: outPath,
+            startSec: 0,
+            endSec: 3,
+            durationSec: 3,
+            width: 1920,
+            height: 1080,
+            sequenceName: "Main Edit",
+            warnings: [duplicateWarning],
+          };
+        }
+        throw new Error(`Unexpected method: ${method}`);
+      },
+      {
+        tempDir,
+        previewDir,
+        defaultPreviewPresetPath: presetPath,
+        qaAnalyzer: async () => qaResult,
+      },
+    );
+
+    const result = PremiereCaptureClipResultSchema.parse(
+      await adapter.execute(
+        PREMIERE_METHODS.CAPTURE_CLIP,
+        { startSec: 0, endSec: 3, includeFilmstrip: false },
+        readCtx,
+      ),
+    );
+
+    expect(result.mode).toBe("mp4");
+    expect(result.qa).toEqual(qaResult);
+    expect(result.warnings.filter((w) => w === duplicateWarning)).toHaveLength(1);
+    expect(result.warnings).toContain(
+      "Detected severe color cast in rendered clip (mean luma 140.0/255)",
+    );
+  });
+
   it("Review Focus #1: deletes partial temp .mp4 on export failure and falls back to opaque filmstrip_fallback", async () => {
     const tempDir = await makeTempDir("pulse-clip-fail-tmp-");
     const previewDir = await makeTempDir("pulse-clip-fail-previews-");

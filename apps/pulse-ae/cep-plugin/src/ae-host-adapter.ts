@@ -5,7 +5,7 @@ import path from "node:path";
 import {
   FfmpegRunner,
   MediaProber,
-  analyzeLoudness,
+  analyzeClipQa,
   compositePngOverBackground,
   parseRationalFrameRate,
 } from "@pulse/media-engine";
@@ -292,6 +292,17 @@ const RawExportMogrtHostResultSchema = z.object({
   exported: z.literal(true),
   templateName: z.string().optional(),
   warnings: z.array(z.string()).optional(),
+});
+
+const RawRenderPreviewClipHostResultSchema = z.object({
+  compName: z.string().min(1),
+  outputPath: z.string().min(1),
+  outputModuleTemplate: z.string().min(1).optional(),
+  width: z.number().int().positive(),
+  height: z.number().int().positive(),
+  startSec: z.number().finite().nonnegative(),
+  durationSec: z.number().finite().positive(),
+  rendered: z.literal(true),
 });
 
 const HostEnvelopeSchema = z.union([
@@ -725,43 +736,7 @@ async function prunePreviewDirectory(previewDir: string, keepPath?: string): Pro
 async function runDefaultClipQa(filePath: string): Promise<CaptureClipQaSummary> {
   const runner = new FfmpegRunner();
   const prober = new MediaProber(runner);
-
-  const blackResult = await runner.runFfmpeg([
-    "-i",
-    filePath,
-    "-vf",
-    "blackdetect=d=0.1:pix_th=0.10",
-    "-an",
-    "-f",
-    "null",
-    "-",
-  ]);
-  const blackMatches = blackResult.stderrText.match(/black_start:/g);
-  const blackFrameCount = blackMatches ? blackMatches.length : 0;
-
-  let isClipping: boolean | null = null;
-  let integratedLufs: number | null = null;
-  let truePeakDbtp: number | null = null;
-
-  try {
-    const loudness = await analyzeLoudness(runner, prober, filePath);
-    isClipping = loudness.isClipping;
-    integratedLufs = loudness.integratedLufs;
-    truePeakDbtp = loudness.truePeakDbtp;
-  } catch (err) {
-    if (err instanceof PulseError && err.code === "ERR_DEPENDENCY_MISSING") {
-      throw err;
-    }
-    // Silent or video-only preview: leave audio loudness fields null
-  }
-
-  return {
-    hasBlackFrames: blackFrameCount > 0,
-    blackFrameCount,
-    isClipping,
-    integratedLufs,
-    truePeakDbtp,
-  };
+  return analyzeClipQa(runner, prober, filePath);
 }
 
 function computeFilmstripTimes(startSec: number, endSec: number, count: number): number[] {
@@ -1506,6 +1481,109 @@ export class AeCepHostAdapter implements HostAdapter {
     }
   }
 
+  private async finalizeCapturedMp4(opts: {
+    comp: { id: number; name: string; width: number; height: number };
+    params: z.infer<typeof AeCaptureClipParamsSchema>;
+    targetOutputPath: string;
+    startSec: number;
+    endSec: number;
+    durationSec: number;
+    usedSoftwareFallback: boolean;
+    warnings: string[];
+    ctx: ExecutionContext;
+  }): Promise<z.infer<typeof AeCaptureClipResultSchema>> {
+    const {
+      comp,
+      params,
+      targetOutputPath,
+      startSec,
+      endSec,
+      durationSec,
+      usedSoftwareFallback,
+      warnings,
+      ctx,
+    } = opts;
+
+    let statSize = 0;
+    try {
+      const stat = await fs.stat(targetOutputPath);
+      statSize = stat.size;
+    } catch {
+      statSize = 0;
+    }
+
+    if (statSize <= 0) {
+      throw new PulseError(
+        "ERR_HOST_EXECUTION",
+        `Captured clip MP4 file is missing or empty at ${targetOutputPath}`,
+      );
+    }
+
+    await prunePreviewDirectory(this.previewDir, targetOutputPath);
+
+    let qa: CaptureClipQaSummary | undefined;
+    try {
+      qa = this.qaAnalyzer
+        ? await this.qaAnalyzer(targetOutputPath)
+        : await runDefaultClipQa(targetOutputPath);
+    } catch (qaErr) {
+      if (qaErr instanceof PulseError && qaErr.code === "ERR_DEPENDENCY_MISSING") {
+        warnings.push(`FFmpeg/FFprobe unavailable; skipped automated clip QA (${qaErr.message})`);
+      } else {
+        const msg = qaErr instanceof Error ? qaErr.message : String(qaErr);
+        warnings.push(`Clip QA skipped: ${msg}`);
+      }
+    }
+
+    if (qa?.qaWarnings && qa.qaWarnings.length > 0) {
+      for (const qaWarning of qa.qaWarnings) {
+        if (!warnings.includes(qaWarning)) {
+          warnings.push(qaWarning);
+        }
+      }
+    }
+
+    let filmstrip: CaptureClipFilmstrip | undefined;
+    if (params.includeFilmstrip) {
+      try {
+        filmstrip = await this.captureClipFilmstrip(
+          params.compId ?? comp.id,
+          params.compName,
+          startSec,
+          endSec,
+          params.filmstripCount,
+          ctx,
+        );
+      } catch (fsErr) {
+        const msg = fsErr instanceof Error ? fsErr.message : String(fsErr);
+        warnings.push(`Optional filmstrip capture skipped: ${msg}`);
+      }
+    }
+
+    const validated = AeCaptureClipResultSchema.safeParse({
+      compName: comp.name,
+      mode: "mp4",
+      startSec,
+      endSec,
+      durationSec,
+      width: comp.width,
+      height: comp.height,
+      clipPath: targetOutputPath,
+      mimeType: "video/mp4",
+      byteLength: statSize,
+      usedSoftwareFallback,
+      ...(filmstrip ? { filmstrip } : {}),
+      ...(qa ? { qa } : {}),
+      warnings,
+    });
+    if (!validated.success) {
+      throw new PulseError("ERR_HOST_EXECUTION", "Captured clip result failed validation", {
+        issues: validated.error.issues,
+      });
+    }
+    return validated.data;
+  }
+
   private async executeCaptureClip(
     params: z.infer<typeof AeCaptureClipParamsSchema>,
     ctx: ExecutionContext,
@@ -1589,10 +1667,80 @@ export class AeCepHostAdapter implements HostAdapter {
     let renderFailureMessage: string | null = null;
     let usedSoftwareFallback = false;
 
-    if (!projectPath) {
-      renderFailureMessage =
-        "After Effects project is unsaved (projectPath is null); save the .aep project to enable aerender MP4 capture";
-      warnings.push(renderFailureMessage);
+    const needsInHostPreview = !projectPath || live.projectDirty === true;
+    if (needsInHostPreview) {
+      const previewReason = !projectPath
+        ? "project is unsaved (projectPath is null)"
+        : "project has unsaved changes (projectDirty is true)";
+      let preExisting: ExistingFileFingerprint | null = null;
+      try {
+        const existingStat = await fs.stat(targetOutputPath);
+        if (existingStat.isFile()) {
+          preExisting = { size: existingStat.size, mtimeMs: existingStat.mtimeMs };
+        }
+      } catch {
+        preExisting = null;
+      }
+
+      try {
+        await fs.mkdir(path.dirname(targetOutputPath), { recursive: true });
+        const rawPreview = await this.invokeHost(
+          AE_METHODS.RENDER_OVERLAY,
+          {
+            mode: "render_preview_clip",
+            compId: params.compId ?? comp.id,
+            ...(params.compName !== undefined ? { compName: params.compName } : {}),
+            startSec,
+            durationSec,
+            outputPath: targetOutputPath,
+          },
+          this.captureClipTimeoutMs,
+          ctx.signal,
+        );
+        const parsedPreview = RawRenderPreviewClipHostResultSchema.safeParse(rawPreview);
+        if (!parsedPreview.success) {
+          throw new PulseError(
+            "ERR_HOST_EXECUTION",
+            `Invalid result payload returned by ${AE_METHODS.RENDER_OVERLAY} (render_preview_clip)`,
+            { issues: parsedPreview.error.issues },
+          );
+        }
+
+        const renderedPath = path.resolve(parsedPreview.data.outputPath);
+        let effectiveOutputPath = targetOutputPath;
+        if (renderedPath !== targetOutputPath) {
+          try {
+            const renderedStat = await fs.stat(renderedPath);
+            if (renderedStat.size > 0) {
+              effectiveOutputPath = renderedPath;
+            }
+          } catch {
+            // Fall back to targetOutputPath check in finalizeCapturedMp4
+          }
+        }
+
+        warnings.push(`Used in-host Render Queue preview because After Effects ${previewReason}`);
+
+        return await this.finalizeCapturedMp4({
+          comp,
+          params,
+          targetOutputPath: effectiveOutputPath,
+          startSec,
+          endSec,
+          durationSec,
+          usedSoftwareFallback: false,
+          warnings,
+          ctx,
+        });
+      } catch (err) {
+        await cleanupPartialOutput(targetOutputPath, preExisting, err);
+        if (ctx.signal?.aborted) {
+          throw err;
+        }
+        const failMsg = err instanceof Error ? err.message : String(err);
+        renderFailureMessage = `In-host Render Queue preview failed while After Effects ${previewReason}; ${failMsg}`;
+        warnings.push(renderFailureMessage);
+      }
     } else {
       const aerenderBinary = await this.findAerenderImpl(this.aerenderPath);
       if (!aerenderBinary) {
@@ -1631,78 +1779,17 @@ export class AeCepHostAdapter implements HostAdapter {
           usedSoftwareFallback = runResult.usedSoftwareFallback;
           warnings.push(...runResult.warnings);
 
-          let statSize = 0;
-          try {
-            const stat = await fs.stat(targetOutputPath);
-            statSize = stat.size;
-          } catch {
-            statSize = 0;
-          }
-
-          if (statSize <= 0) {
-            throw new PulseError(
-              "ERR_HOST_EXECUTION",
-              `Captured clip MP4 file is missing or empty at ${targetOutputPath}`,
-            );
-          }
-
-          await prunePreviewDirectory(this.previewDir, targetOutputPath);
-
-          let qa: CaptureClipQaSummary | undefined;
-          try {
-            qa = this.qaAnalyzer
-              ? await this.qaAnalyzer(targetOutputPath)
-              : await runDefaultClipQa(targetOutputPath);
-          } catch (qaErr) {
-            if (qaErr instanceof PulseError && qaErr.code === "ERR_DEPENDENCY_MISSING") {
-              warnings.push(
-                `FFmpeg/FFprobe unavailable; skipped automated clip QA (${qaErr.message})`,
-              );
-            } else {
-              const msg = qaErr instanceof Error ? qaErr.message : String(qaErr);
-              warnings.push(`Clip QA skipped: ${msg}`);
-            }
-          }
-
-          let filmstrip: CaptureClipFilmstrip | undefined;
-          if (params.includeFilmstrip) {
-            try {
-              filmstrip = await this.captureClipFilmstrip(
-                params.compId ?? comp.id,
-                params.compName,
-                startSec,
-                endSec,
-                params.filmstripCount,
-                ctx,
-              );
-            } catch (fsErr) {
-              const msg = fsErr instanceof Error ? fsErr.message : String(fsErr);
-              warnings.push(`Optional filmstrip capture skipped: ${msg}`);
-            }
-          }
-
-          const validated = AeCaptureClipResultSchema.safeParse({
-            compName: comp.name,
-            mode: "mp4",
+          return await this.finalizeCapturedMp4({
+            comp,
+            params,
+            targetOutputPath,
             startSec,
             endSec,
             durationSec,
-            width: comp.width,
-            height: comp.height,
-            clipPath: targetOutputPath,
-            mimeType: "video/mp4",
-            byteLength: statSize,
             usedSoftwareFallback,
-            ...(filmstrip ? { filmstrip } : {}),
-            ...(qa ? { qa } : {}),
             warnings,
+            ctx,
           });
-          if (!validated.success) {
-            throw new PulseError("ERR_HOST_EXECUTION", "Captured clip result failed validation", {
-              issues: validated.error.issues,
-            });
-          }
-          return validated.data;
         } catch (err) {
           // Review Focus #2: Always delete any partial/newly written temp file on failure,
           // while preserving an unmodified pre-existing caller-supplied outputPath

@@ -108,6 +108,7 @@ describe("runSetup (Review Focus #2 — zero global agent config pollution by de
       extensionsDir: fakeExtensionsDir,
       skillsRoot,
       platform: "win32",
+      env: { LOCALAPPDATA: path.join(root, "fake-localappdata") },
       clientId: "test-client",
       nodeExecPath: "C:\\Program Files\\nodejs\\node.exe",
       execFileImpl: execFileMock,

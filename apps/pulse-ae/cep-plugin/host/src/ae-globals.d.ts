@@ -16,10 +16,14 @@ interface AeFile {
 interface AeOutputModule {
   templates?: string[];
   file?: AeFile | null;
+  applyTemplate?(templateName: string): void;
 }
 
 interface AeRenderQueueItem {
   status?: number;
+  render?: boolean;
+  timeSpanStart?: number;
+  timeSpanDuration?: number;
   numOutputModules?: number;
   outputModule(index: number): AeOutputModule;
   remove(): void;
@@ -34,6 +38,7 @@ interface AeRenderQueue {
   numItems?: number;
   item?(index: number): AeRenderQueueItem | null;
   items: AeRenderQueueItemCollection;
+  render?(): void;
 }
 
 interface AePreferences {
@@ -155,6 +160,7 @@ interface AeProperty extends AePropertyBase {
   setValue(newValue: unknown): void;
   setValueAtTime(time: number, newValue: unknown): void;
   setValueAtKey?(keyIndex: number, newValue: unknown): void;
+  removeKey?(keyIndex: number): void;
   valueAtTime?(time: number, preExpression: boolean): unknown;
   nearestKeyIndex(time: number): number;
   keyTime?(keyIndex: number): number;
@@ -214,6 +220,7 @@ interface AeLayer {
   motionBlur?: boolean;
   threeDLayer?: boolean;
   collapseTransformation?: boolean;
+  canSetCollapseTransformation?: boolean;
   inPoint: number;
   outPoint: number;
   startTime: number;

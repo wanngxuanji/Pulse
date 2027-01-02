@@ -7700,7 +7700,7 @@ describe("ae.scene_3d host, camera rigs, lights, and comp 3D renderer (Task 2.3)
     const parsedOk = AeScene3dResultSchema.parse(okRes.data);
     expect(parsedOk.renderer).toBe("ADBE Ernst");
 
-    // Unsupported advanced_3d ("ADBE Picasso") not in comp.renderers
+    // Unsupported advanced_3d not in comp.renderers
     const errRes = env.dispatch(AE_METHODS.SCENE_3D, {
       action: "set_comp_renderer",
       renderer: "advanced_3d",
@@ -7712,6 +7712,60 @@ describe("ae.scene_3d host, camera rigs, lights, and comp 3D renderer (Task 2.3)
     // Must not mutate comp.renderer or open another undo group
     expect(env.comp.renderer).toBe("ADBE Ernst");
     expect(env.undoEvents).toEqual(["begin:Pulse: ae.scene_3d", "end"]);
+  });
+
+  it("Task 3.0: set_comp_renderer('advanced_3d') picks ADBE Calder in AE 25.6+, falls back to ADBE Picasso when only Picasso is present, and defaults to ADBE Calder when comp.renderers is empty/missing", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+
+    // Case A: AE 25.6 live renderers list (ADBE Calder present)
+    const calderEnv = createScene3dVmHarness(bundle, {
+      renderer: "ADBE Advanced 3d",
+      renderers: ["ADBE Advanced 3d", "ADBE Calder", "ADBE Ernst"],
+    });
+    const calderRes = calderEnv.dispatch(AE_METHODS.SCENE_3D, {
+      action: "set_comp_renderer",
+      renderer: "advanced_3d",
+    });
+    expect(calderRes.ok).toBe(true);
+    expect(calderEnv.comp.renderer).toBe("ADBE Calder");
+    expect(AeScene3dResultSchema.parse(calderRes.data).renderer).toBe("ADBE Calder");
+
+    // Case B: Legacy AE beta renderers list (only ADBE Picasso present)
+    const picassoEnv = createScene3dVmHarness(bundle, {
+      renderer: "ADBE Advanced 3d",
+      renderers: ["ADBE Advanced 3d", "ADBE Ernst", "ADBE Picasso"],
+    });
+    const picassoRes = picassoEnv.dispatch(AE_METHODS.SCENE_3D, {
+      action: "set_comp_renderer",
+      renderer: "advanced_3d",
+    });
+    expect(picassoRes.ok).toBe(true);
+    expect(picassoEnv.comp.renderer).toBe("ADBE Picasso");
+    expect(AeScene3dResultSchema.parse(picassoRes.data).renderer).toBe("ADBE Picasso");
+
+    // Case C: comp.renderers unavailable / empty -> defaults to ADBE Calder
+    const emptyEnv = createScene3dVmHarness(bundle, {
+      renderer: "ADBE Advanced 3d",
+      renderers: [],
+    });
+    const emptyRes = emptyEnv.dispatch(AE_METHODS.SCENE_3D, {
+      action: "set_comp_renderer",
+      renderer: "advanced_3d",
+    });
+    expect(emptyRes.ok).toBe(true);
+    expect(emptyEnv.comp.renderer).toBe("ADBE Calder");
+
+    const missingEnv = createScene3dVmHarness(bundle, {
+      renderer: "ADBE Advanced 3d",
+      renderers: [],
+    });
+    delete missingEnv.comp.renderers;
+    const missingRes = missingEnv.dispatch(AE_METHODS.SCENE_3D, {
+      action: "set_comp_renderer",
+      renderer: "advanced_3d",
+    });
+    expect(missingRes.ok).toBe(true);
+    expect(missingEnv.comp.renderer).toBe("ADBE Calder");
   });
 
   it("Review Focus #5: setup_camera configures optics, DOF, one-node/two-node autoOrient, and safely quotes layer names containing quotes & backslashes in toWorld/lookAt expressions", async () => {
@@ -9753,5 +9807,378 @@ describe("AE Expanded Deterministic Motion Proofing (Task 2.5)", () => {
     const emptyBoundaries = res.reviewFindings.filter((f) => f.code === "empty_boundary_frame");
     expect(emptyBoundaries).toHaveLength(2);
     expect(res.reviewFindings.some((f) => f.code === "motion_blur_mismatch")).toBe(false);
+  });
+});
+
+describe("Task 3.0 AE 25.6 live-verified reliability host fixes", () => {
+  beforeAll(() => {
+    execFileSync(process.execPath, [hostBuildScript], { cwd: pluginRoot, stdio: "pipe" });
+  });
+
+  it("ae_modify_layer guards collapseTransformation using canSetCollapseTransformation (safe no-op when equal, ERR_HOST_EXECUTION when different)", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    function CompItem() {}
+    function ShapeLayer() {}
+    function AVLayer() {}
+    function TextLayer() {}
+    function CameraLayer() {}
+    function LightLayer() {}
+
+    const shapeCollapseWrites: boolean[] = [];
+    const shapeLayer = Object.assign(Object.create(ShapeLayer.prototype), {
+      index: 1,
+      name: "Badge Shape",
+      enabled: true,
+      inPoint: 0,
+      outPoint: 5,
+      startTime: 0,
+      parent: null,
+      canSetCollapseTransformation: false,
+      numProperties: 0,
+      property: () => null,
+    });
+    Object.defineProperty(shapeLayer, "collapseTransformation", {
+      enumerable: true,
+      configurable: true,
+      get() {
+        return true;
+      },
+      set(val: boolean) {
+        shapeCollapseWrites.push(val);
+        throw new Error(
+          'After Effects error: Can not set collapseTransformation on Layer "Badge Shape". Check layer.canSetCollapseTransformation before setting.',
+        );
+      },
+    });
+
+    const precompCollapseWrites: boolean[] = [];
+    let precompCollapse = false;
+    const precompLayer = Object.assign(Object.create(AVLayer.prototype), {
+      index: 2,
+      name: "Precomp Layer",
+      enabled: true,
+      inPoint: 0,
+      outPoint: 5,
+      startTime: 0,
+      parent: null,
+      canSetCollapseTransformation: true,
+      numProperties: 0,
+      property: () => null,
+    });
+    Object.defineProperty(precompLayer, "collapseTransformation", {
+      enumerable: true,
+      configurable: true,
+      get() {
+        return precompCollapse;
+      },
+      set(val: boolean) {
+        precompCollapseWrites.push(val);
+        precompCollapse = val;
+      },
+    });
+
+    const layers = [shapeLayer, precompLayer];
+    const undoEvents: string[] = [];
+    const comp = Object.assign(Object.create(CompItem.prototype), {
+      id: 1,
+      name: "Main",
+      width: 1920,
+      height: 1080,
+      frameRate: 30,
+      duration: 5,
+      pixelAspect: 1,
+      time: 0,
+      numLayers: layers.length,
+      selectedLayers: [],
+      layer: (idx: number) => layers[idx - 1] ?? null,
+    });
+
+    const vmCtx = vm.createContext({
+      $: { global: {} },
+      app: {
+        version: "25.6x101",
+        beginUndoGroup: (label: string) => undoEvents.push("begin:" + label),
+        endUndoGroup: () => undoEvents.push("end"),
+        project: {
+          file: null,
+          numItems: 1,
+          activeItem: comp,
+          item: () => comp,
+        },
+      },
+      CompItem,
+      TextLayer,
+      ShapeLayer,
+      AVLayer,
+      CameraLayer,
+      LightLayer,
+      PropertyType: { PROPERTY: 6212, INDEXED_GROUP: 6213, NAMED_GROUP: 6214 },
+      PropertyValueType: { NO_VALUE: 6412 },
+    });
+    vm.runInContext(bundle, vmCtx);
+    const dispatch = vmCtx.__pulseAeDispatch as (payload: string) => string;
+
+    // 1. Safe no-op when canSetCollapseTransformation === false and requested value matches current (true === true)
+    const noopRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.MODIFY_LAYER,
+          params: { layerIndex: 1, collapseTransformation: true },
+        }),
+      ),
+    ) as {
+      ok: boolean;
+      data?: { updatedFields: string[]; warnings?: string[] };
+    };
+    expect(noopRes.ok).toBe(true);
+    expect(shapeCollapseWrites).toEqual([]);
+    expect(noopRes.data?.updatedFields).toEqual([]);
+    expect(noopRes.data?.warnings?.length).toBeGreaterThan(0);
+    expect(undoEvents).toEqual(["begin:Pulse: ae.modify_layer", "end"]);
+
+    // 2. Throws clear ERR_HOST_EXECUTION when canSetCollapseTransformation === false and requested value differs (false !== true)
+    const mismatchRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.MODIFY_LAYER,
+          params: { layerIndex: 1, collapseTransformation: false },
+        }),
+      ),
+    ) as {
+      ok: boolean;
+      error?: { code: string; message: string };
+    };
+    expect(mismatchRes.ok).toBe(false);
+    expect(mismatchRes.error?.code).toBe("ERR_HOST_EXECUTION");
+    expect(mismatchRes.error?.message).toContain("canSetCollapseTransformation");
+    expect(shapeCollapseWrites).toEqual([]);
+    expect(undoEvents).toEqual([
+      "begin:Pulse: ae.modify_layer",
+      "end",
+      "begin:Pulse: ae.modify_layer",
+      "end",
+    ]);
+
+    // 3. Normal toggle succeeds when canSetCollapseTransformation === true
+    const okRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.MODIFY_LAYER,
+          params: { layerIndex: 2, collapseTransformation: true },
+        }),
+      ),
+    ) as {
+      ok: boolean;
+      data?: { updatedFields: string[]; warnings?: string[] };
+    };
+    expect(okRes.ok).toBe(true);
+    expect(precompCollapseWrites).toEqual([true]);
+    expect(okRes.data?.updatedFields).toContain("collapseTransformation");
+    expect(okRes.data?.warnings).toBeUndefined();
+  });
+
+  it("ae_set_property with replaceKeyframes: true removes pre-existing keys highest-index-first before writing new keyframes, while default false preserves existing keys", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    function CompItem() {}
+    function AVLayer() {}
+    function TextLayer() {}
+    function ShapeLayer() {}
+    function CameraLayer() {}
+    function LightLayer() {}
+
+    const removedOrder: number[] = [];
+    const keyframes: Array<{ time: number; value: unknown }> = [
+      { time: 0.0, value: 0 },
+      { time: 0.5, value: 50 },
+      { time: 1.0, value: 100 },
+    ];
+    let staticValue: unknown = 100;
+
+    const opacityProp = {
+      name: "Opacity",
+      matchName: "ADBE Opacity",
+      propertyIndex: 1,
+      propertyType: 6212,
+      propertyValueType: 6417,
+      get numKeys() {
+        return keyframes.length;
+      },
+      get value() {
+        return staticValue;
+      },
+      expressionEnabled: false,
+      expression: "",
+      expressionError: "",
+      setValue(v: unknown) {
+        staticValue = v;
+      },
+      setValueAtTime(t: number, v: unknown) {
+        const existing = keyframes.find((k) => Math.abs(k.time - t) < 1e-6);
+        if (existing) {
+          existing.value = v;
+        } else {
+          keyframes.push({ time: t, value: v });
+          keyframes.sort((a, b) => a.time - b.time);
+        }
+        staticValue = v;
+      },
+      removeKey(keyIndex: number) {
+        if (keyIndex < 1 || keyIndex > keyframes.length) {
+          throw new Error("Key index out of range: " + String(keyIndex));
+        }
+        removedOrder.push(keyIndex);
+        keyframes.splice(keyIndex - 1, 1);
+      },
+      nearestKeyIndex(t: number) {
+        let best = 1;
+        let bestDist = Infinity;
+        for (let i = 0; i < keyframes.length; i += 1) {
+          const d = Math.abs(keyframes[i]!.time - t);
+          if (d < bestDist) {
+            bestDist = d;
+            best = i + 1;
+          }
+        }
+        return best;
+      },
+      setTemporalEaseAtKey: () => undefined,
+    };
+
+    const transformGroup = {
+      name: "Transform",
+      matchName: "ADBE Transform Group",
+      propertyIndex: 1,
+      propertyType: 6214,
+      property: (key: string) => (key === "ADBE Opacity" ? opacityProp : null),
+    };
+
+    const layer = Object.assign(Object.create(AVLayer.prototype), {
+      index: 1,
+      name: "Hero",
+      enabled: true,
+      inPoint: 0,
+      outPoint: 5,
+      startTime: 0,
+      parent: null,
+      property: (key: string) => (key === "ADBE Transform Group" ? transformGroup : null),
+    });
+
+    const comp = Object.assign(Object.create(CompItem.prototype), {
+      id: 1,
+      name: "Main",
+      width: 1920,
+      height: 1080,
+      frameRate: 30,
+      duration: 5,
+      pixelAspect: 1,
+      time: 0,
+      numLayers: 1,
+      selectedLayers: [],
+      layer: () => layer,
+    });
+
+    const vmCtx = vm.createContext({
+      $: { global: {} },
+      app: {
+        version: "25.6x101",
+        beginUndoGroup: () => undefined,
+        endUndoGroup: () => undefined,
+        project: {
+          file: null,
+          numItems: 1,
+          activeItem: comp,
+          item: () => comp,
+        },
+      },
+      CompItem,
+      TextLayer,
+      ShapeLayer,
+      AVLayer,
+      CameraLayer,
+      LightLayer,
+      PropertyType: { PROPERTY: 6212, INDEXED_GROUP: 6213, NAMED_GROUP: 6214 },
+      PropertyValueType: {
+        NO_VALUE: 6412,
+        OneD: 6417,
+        TwoD: 6416,
+        ThreeD: 6414,
+      },
+      KeyframeEase: function KeyframeEase(
+        this: { speed: number; influence: number },
+        speed: number,
+        influence: number,
+      ) {
+        this.speed = speed;
+        this.influence = influence;
+      },
+    });
+    vm.runInContext(bundle, vmCtx);
+    const dispatch = vmCtx.__pulseAeDispatch as (payload: string) => string;
+
+    // 1. Default replaceKeyframes: false preserves existing keyframes (appends 2.0s)
+    const preserveRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.SET_PROPERTY,
+          params: {
+            layerIndex: 1,
+            propertyPath: ["ADBE Transform Group", "ADBE Opacity"],
+            keyframes: [{ time: 2.0, value: 25 }],
+          },
+        }),
+      ),
+    ) as { ok: boolean; data?: { applied: { keyframesSet: number; keyframesRemoved?: number } } };
+    expect(preserveRes.ok).toBe(true);
+    expect(removedOrder).toEqual([]);
+    expect(keyframes).toHaveLength(4);
+    expect(preserveRes.data?.applied.keyframesRemoved).toBeUndefined();
+
+    // 2. replaceKeyframes: true removes all 4 existing keys highest-index-first (4, 3, 2, 1) before writing 2 new keys
+    const replaceRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.SET_PROPERTY,
+          params: {
+            layerIndex: 1,
+            propertyPath: ["ADBE Transform Group", "ADBE Opacity"],
+            replaceKeyframes: true,
+            keyframes: [
+              { time: 0.2, value: 10 },
+              { time: 0.8, value: 90 },
+            ],
+          },
+        }),
+      ),
+    ) as { ok: boolean; data?: { applied: { keyframesSet: number; keyframesRemoved?: number } } };
+    expect(replaceRes.ok).toBe(true);
+    expect(removedOrder).toEqual([4, 3, 2, 1]);
+    expect(keyframes).toEqual([
+      { time: 0.2, value: 10 },
+      { time: 0.8, value: 90 },
+    ]);
+    expect(replaceRes.data?.applied.keyframesSet).toBe(2);
+    expect(replaceRes.data?.applied.keyframesRemoved).toBe(4);
+
+    // 3. replaceKeyframes: true with static value clears remaining 2 keys and writes static value
+    removedOrder.length = 0;
+    const clearToStaticRes = JSON.parse(
+      dispatch(
+        JSON.stringify({
+          method: AE_METHODS.SET_PROPERTY,
+          params: {
+            layerIndex: 1,
+            propertyPath: ["ADBE Transform Group", "ADBE Opacity"],
+            replaceKeyframes: true,
+            value: 75,
+          },
+        }),
+      ),
+    ) as { ok: boolean; data?: { applied: { valueSet: boolean; keyframesRemoved?: number } } };
+    expect(clearToStaticRes.ok).toBe(true);
+    expect(removedOrder).toEqual([2, 1]);
+    expect(keyframes).toEqual([]);
+    expect(staticValue).toBe(75);
+    expect(clearToStaticRes.data?.applied.valueSet).toBe(true);
+    expect(clearToStaticRes.data?.applied.keyframesRemoved).toBe(2);
   });
 });

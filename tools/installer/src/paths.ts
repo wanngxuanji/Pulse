@@ -452,6 +452,7 @@ export interface PulsePaths {
   dataDir: string;
   secretsDir: string;
   endpointsFile: string;
+  installedCepHashFile: string;
   cepExtensionsDir: string;
   uxpStagingDir: string;
   uxpBridgeSessionFile: string;
@@ -589,6 +590,7 @@ export function resolvePulsePaths(options: ResolvePulsePathsOptions = {}): Pulse
     dataDir,
     secretsDir: path.join(dataDir, "secrets"),
     endpointsFile: path.join(dataDir, "endpoints.json"),
+    installedCepHashFile: path.join(dataDir, "installed-cep-hash.json"),
     cepExtensionsDir,
     uxpStagingDir: path.join(pulseDir, "uxp"),
     uxpBridgeSessionFile: path.join(pulseDir, "uxp-bridge-session.json"),

@@ -10,7 +10,8 @@
     "typecheck": "turbo run typecheck",
     "test": "turbo run test",
     "lint": "eslint .",
-    "format:check": "prettier --check \"**/*.{ts,tsx,js,mjs,json,md}\""
+    "format:check": "prettier --check \"**/*.{ts,tsx,js,mjs,json,md}\"",
+    "verify:cep-signature": "node scripts/verify-cep-signature.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.0",
