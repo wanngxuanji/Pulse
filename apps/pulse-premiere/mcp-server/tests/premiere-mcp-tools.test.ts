@@ -312,7 +312,6 @@ describe("@pulse/premiere-mcp tools", () => {
       expect(tool.inputSchema.type).toBe("object");
     }
 
-    // Discriminated union and superRefine schemas must advertise full JSON Schema properties
     const checkpointProps = Object.keys(
       byName.get("premiere_checkpoint_sequence")?.inputSchema.properties ?? {},
     ).sort();
@@ -338,7 +337,6 @@ describe("@pulse/premiere-mcp tools", () => {
       expect.arrayContaining(["query", "downloadItemId", "targetDir", "allowedLicenses"]),
     );
 
-    // Pure read-only tools
     const readOnlyNames = [
       "premiere_health_check",
       "premiere_get_project_state",
@@ -362,7 +360,6 @@ describe("@pulse/premiere-mcp tools", () => {
       expect(byName.get(name)?.annotations?.readOnlyHint, `${name} readOnlyHint`).toBe(true);
     }
 
-    // Tools capable of destructive actions advertise destructiveHint: true
     for (const name of [
       "premiere_checkpoint_sequence",
       "premiere_manage_tracks",
@@ -374,7 +371,6 @@ describe("@pulse/premiere-mcp tools", () => {
       expect(byName.get(name)?.annotations?.destructiveHint, `${name} destructiveHint`).toBe(true);
     }
 
-    // Non-destructive mutating tools & media_search_sfx (which can download files)
     for (const name of [
       "premiere_import_media",
       "premiere_create_sequence",
@@ -692,7 +688,6 @@ describe("@pulse/premiere-mcp tools", () => {
       { tier: "mutate", timeoutMs: 75_000 },
     );
 
-    // Benign batch -> mutate
     const benignBatch = await client.callTool({
       name: "premiere_batch_execute",
       arguments: {
@@ -711,7 +706,6 @@ describe("@pulse/premiere-mcp tools", () => {
       { tier: "mutate", timeoutMs: 75_000 },
     );
 
-    // Destructive batch (edit_clips remove) -> destructive
     const destructiveBatch = await client.callTool({
       name: "premiere_batch_execute",
       arguments: {
@@ -733,7 +727,6 @@ describe("@pulse/premiere-mcp tools", () => {
       { tier: "destructive", timeoutMs: 75_000 },
     );
 
-    // Nested batch_execute rejected before invoking host
     const callsBeforeNested = invokeMock.mock.calls.length;
     const nestedBatch = await client.callTool({
       name: "premiere_batch_execute",
@@ -747,7 +740,6 @@ describe("@pulse/premiere-mcp tools", () => {
     );
     expect(invokeMock).toHaveBeenCalledTimes(callsBeforeNested);
 
-    // Fail closed to destructive when action uses step-reference indirection ($...)
     for (const method of [
       PREMIERE_METHODS.EDIT_CLIPS,
       PREMIERE_METHODS.MANAGE_TRACKS,
@@ -879,7 +871,6 @@ describe("@pulse/premiere-mcp tools", () => {
         { visionHandoffDir: handoffDir },
       );
 
-      // 1. Valid file handoff
       const okRes = await client.callTool({
         name: "premiere_capture_frame",
         arguments: { sequenceId: "seq-1", timeSec: 4.25 },
@@ -915,10 +906,8 @@ describe("@pulse/premiere-mcp tools", () => {
       expect(meta).not.toHaveProperty("framePath");
       expect(meta).not.toHaveProperty("sha256");
 
-      // Handoff file must be deleted after consumption
       await expect(fs.stat(createdFramePath)).rejects.toThrow();
 
-      // 2. Tampered SHA-256 rejected with ERR_AUTH_INVALID and temp file cleaned up
       tamperDigest = true;
       const badRes = await client.callTool({
         name: "premiere_capture_frame",
@@ -1015,7 +1004,6 @@ describe("@pulse/premiere-mcp tools", () => {
       },
     });
 
-    // Duration > 30s rejected before invoking host
     const callsBeforeInvalid = invokeMock.mock.calls.length;
     const invalidRes = await client.callTool({
       name: "premiere_capture_clip",
@@ -1025,7 +1013,6 @@ describe("@pulse/premiere-mcp tools", () => {
     expect(getTextBlock(invalidRes.content as ToolResultContent)).toContain("30 seconds");
     expect(invokeMock).toHaveBeenCalledTimes(callsBeforeInvalid);
 
-    // Without filmstrip (includeFilmstrip: false), emits only JSON metadata and no image block
     const noStripHarness = await createHarness(async () => ({
       sequenceName: "Main Edit",
       mode: "mp4" as const,
@@ -1120,14 +1107,12 @@ describe("@pulse/premiere-mcp tools", () => {
       language: "en",
     });
 
-    // Zero Premiere RPC calls for any local media tool
     expect(invokeMock).not.toHaveBeenCalled();
   });
 
   it("supports media_search_sfx search-only and search + downloadSfx flows", async () => {
     const { client, mediaServices, invokeMock } = await createHarness();
 
-    // Search only
     const searchOnly = await client.callTool({
       name: "media_search_sfx",
       arguments: { query: "whoosh", allowedLicenses: ["CC0", "LOCAL"], limit: 5 },
@@ -1146,7 +1131,6 @@ describe("@pulse/premiere-mcp tools", () => {
     expect(searchPayload.search.items).toHaveLength(1);
     expect(searchPayload.downloaded).toBeUndefined();
 
-    // Search + download matching item
     const searchAndDownload = await client.callTool({
       name: "media_search_sfx",
       arguments: {
@@ -1169,7 +1153,6 @@ describe("@pulse/premiere-mcp tools", () => {
     expect(dlPayload.search.items[0]?.id).toBe(SAMPLE_SFX_ITEM.id);
     expect(dlPayload.downloaded).toEqual({ localPath: "C:\\SFX\\Whoosh-Fast.wav" });
 
-    // Unknown downloadItemId returns ERR_INVALID_PARAMS without calling downloadSfx again
     const missingItem = await client.callTool({
       name: "media_search_sfx",
       arguments: {
@@ -1314,7 +1297,6 @@ describe("@pulse/premiere-mcp tools", () => {
   });
 
   it("createPremiereAgentInvoker retries read ONCE on ERR_HOST_UNREACHABLE and NEVER retries mutate/destructive", async () => {
-    // 1. Read retries once
     const readConnect = vi.fn(async () => {});
     const readRequest = vi
       .fn()
@@ -1330,7 +1312,6 @@ describe("@pulse/premiere-mcp tools", () => {
     expect(readConnect).toHaveBeenCalledTimes(2);
     expect(readRequest).toHaveBeenCalledTimes(2);
 
-    // 2. Mutate & Destructive NEVER auto-retry, but mark disconnected for next explicit call
     for (const tier of ["mutate", "destructive"] as const) {
       const connect = vi.fn(async () => {});
       const request = vi
@@ -1348,7 +1329,6 @@ describe("@pulse/premiere-mcp tools", () => {
       expect(connect).toHaveBeenCalledTimes(1);
       expect(request).toHaveBeenCalledTimes(1);
 
-      // Next explicit call reconnects cleanly
       expect(
         await invoker.invoke(PREMIERE_METHODS.RAZOR_TIMELINE, { timeSec: 2 }, { tier }),
       ).toEqual({ ok: true });
@@ -1404,12 +1384,10 @@ describe("@pulse/premiere-mcp tools", () => {
     expect(await p1).toEqual({ ok: 1 });
     expect(connect).toHaveBeenCalledTimes(2);
 
-    // Stale failure from gen 1 must not trigger a 3rd connect
     rejectSecond(new PulseError("ERR_HOST_UNREACHABLE", "drop 2"));
     expect(await p2).toEqual({ ok: 2 });
     expect(connect).toHaveBeenCalledTimes(2);
 
-    // Mutate timeout resets connected state
     await expect(
       invoker.invoke(PREMIERE_METHODS.RAZOR_TIMELINE, { timeSec: 1 }, { tier: "mutate" }),
     ).rejects.toMatchObject({ code: "ERR_TIMEOUT" });
@@ -1418,7 +1396,6 @@ describe("@pulse/premiere-mcp tools", () => {
     ).toEqual({ ok: 3 });
     expect(connect).toHaveBeenCalledTimes(3);
 
-    // Auth revocation resets connected state without auto-retrying
     await expect(
       invoker.invoke(PREMIERE_METHODS.HEALTH_CHECK, {}, { tier: "read" }),
     ).rejects.toMatchObject({ code: "ERR_AUTH_REVOKED" });
@@ -1432,15 +1409,15 @@ describe("@pulse/premiere-mcp tools", () => {
     const connect = vi.fn(async () => {});
     const request = vi
       .fn()
-      // Call 1: initial read fails with ERR_HOST_UNREACHABLE -> retry also fails with ERR_HOST_UNREACHABLE
+
       .mockRejectedValueOnce(new PulseError("ERR_HOST_UNREACHABLE", "drop initial"))
       .mockRejectedValueOnce(new PulseError("ERR_HOST_UNREACHABLE", "drop retry"))
-      // Call 2: reconnects cleanly and succeeds
+
       .mockResolvedValueOnce({ ok: "recovered-after-unreachable" })
-      // Call 3: initial read fails with ERR_HOST_UNREACHABLE -> retry fails with ERR_AUTH_REVOKED
+
       .mockRejectedValueOnce(new PulseError("ERR_HOST_UNREACHABLE", "drop before revoke"))
       .mockRejectedValueOnce(new PulseError("ERR_AUTH_REVOKED", "revoked on retry"))
-      // Call 4: reconnects cleanly and succeeds
+
       .mockResolvedValueOnce({ ok: "recovered-after-revoked" });
 
     const invoker = createPremiereAgentInvoker({
@@ -1452,7 +1429,6 @@ describe("@pulse/premiere-mcp tools", () => {
     ).rejects.toMatchObject({ code: "ERR_HOST_UNREACHABLE", message: "drop retry" });
     expect(connect).toHaveBeenCalledTimes(2);
 
-    // Must reconnect (3rd connect) because failed read retry reset connected = false
     expect(await invoker.invoke(PREMIERE_METHODS.HEALTH_CHECK, {}, { tier: "read" })).toEqual({
       ok: "recovered-after-unreachable",
     });
@@ -1463,7 +1439,6 @@ describe("@pulse/premiere-mcp tools", () => {
     ).rejects.toMatchObject({ code: "ERR_AUTH_REVOKED", message: "revoked on retry" });
     expect(connect).toHaveBeenCalledTimes(4);
 
-    // Must reconnect (5th connect) because ERR_AUTH_REVOKED during retry reset connected = false
     expect(await invoker.invoke(PREMIERE_METHODS.HEALTH_CHECK, {}, { tier: "read" })).toEqual({
       ok: "recovered-after-revoked",
     });
@@ -1835,7 +1810,6 @@ describe("@pulse/premiere-mcp tools", () => {
     await gotUpdate;
     expect(updatedUris).toEqual([PREMIERE_LIVE_CONTEXT_RESOURCE_URI]);
 
-    // Also verify createPremiereAgentInvoker delegates onNotification cleanly
     const unsubscribeMock = vi.fn();
     const onNotificationMock = vi.fn(() => unsubscribeMock);
     const wiredInvoker = createPremiereAgentInvoker({

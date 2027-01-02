@@ -70,10 +70,9 @@ function float32ToBuffer(samples: Float32Array): Buffer {
 describe("detectSilencesFromPcm", () => {
   it("detects silence region and builds clamped keepSegments with margin", () => {
     const sampleRate = 8000;
-    const totalSamples = sampleRate * 4; // 4.0s
+    const totalSamples = sampleRate * 4;
     const samples = new Float32Array(totalSamples);
 
-    // [0..1.0s] speech (-6 dBFS sine), [1.0..2.5s] silence, [2.5..4.0s] speech
     for (let i = 0; i < totalSamples; i += 1) {
       const t = i / sampleRate;
       if (t < 1.0 || t >= 2.5) {
@@ -105,7 +104,7 @@ describe("detectSilencesFromPcm", () => {
   });
 
   it("handles completely silent PCM with finite avgDb and empty keepSegments", () => {
-    const samples = new Float32Array(8000 * 2); // 2.0s digital silence
+    const samples = new Float32Array(8000 * 2);
     const result = detectSilencesFromPcm(samples, 8000, {
       ...MOCK_PROVENANCE,
       durationSec: 2.0,
@@ -122,7 +121,6 @@ describe("detectBeatsFromPcm", () => {
     const durationSec = 8.0;
     const samples = new Float32Array(sampleRate * durationSec);
 
-    // 120 BPM = click every 0.5s starting at 0.25s
     for (let clickSec = 0.25; clickSec < durationSec; clickSec += 0.5) {
       const startIdx = Math.round(clickSec * sampleRate);
       for (let k = 0; k < 160 && startIdx + k < samples.length; k += 1) {
@@ -146,7 +144,7 @@ describe("detectBeatsFromPcm", () => {
       expect(beat.strength).toBeGreaterThanOrEqual(0);
       expect(beat.strength).toBeLessThanOrEqual(1);
       expect(Math.abs(beat.residualMs)).toBeLessThanOrEqual(20);
-      // Verify rational snap matches frame * 1001 / 30000
+
       expect(beat.snappedSec).toBeCloseTo((beat.frame * 1001) / 30000, 6);
     }
   });
@@ -252,7 +250,7 @@ describe("FFmpeg-backed analysis functions", () => {
             [
               "frame:0    pts:72000   pts_time:2.4",
               "lavfi.scene_score=0.612345",
-              "frame:1    pts:78000   pts_time:2.6", // too close (< 0.5s minSceneDurationSec)
+              "frame:1    pts:78000   pts_time:2.6",
               "lavfi.scene_score=0.510000",
               "frame:2    pts:210000  pts_time:7.0",
               "lavfi.scene_score=0.845000",

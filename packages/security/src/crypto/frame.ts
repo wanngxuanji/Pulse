@@ -83,7 +83,6 @@ function computeHmac(macKey: Buffer, canonical: string): Buffer {
   return createHmac("sha256", macKey).update(canonical, "utf8").digest();
 }
 
-/** Encrypts a JSON-serializable payload with AES-256-GCM and authenticates it with HKDF-derived HMAC-SHA256. */
 export function encryptFrame(payload: unknown, opts: EncryptFrameOptions): EncryptedFrameEnvelope {
   if (!ClientIdSchema.safeParse(opts.clientId).success) {
     throw new PulseError("ERR_INVALID_PARAMS", "Invalid clientId");
@@ -142,7 +141,6 @@ export function encryptFrame(payload: unknown, opts: EncryptFrameOptions): Encry
   }
 }
 
-/** Verifies HMAC (constant-time), checks timestamp/replay, and decrypts an envelope via AES-256-GCM. */
 export function decryptFrame<T>(envelope: EncryptedFrameEnvelope, opts: DecryptFrameOptions): T {
   const parsed = EncryptedFrameEnvelopeSchema.safeParse(envelope);
   if (!parsed.success) {

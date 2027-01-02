@@ -67,7 +67,6 @@ function rawDataToString(data: RawData): string {
   return Buffer.from(data).toString("utf8");
 }
 
-/** Loopback-only encrypted WebSocket RPC client for Pulse host panels. */
 export class PulseAgentClient {
   private readonly app: PulseAppId;
   private readonly clientId: string;
@@ -118,9 +117,7 @@ export class PulseAgentClient {
     for (const listener of this.notificationListeners) {
       try {
         listener(notification);
-      } catch {
-        // Isolate notification listener errors from transport handling.
-      }
+      } catch {}
     }
   }
 
@@ -190,9 +187,7 @@ export class PulseAgentClient {
 
     this.messageQueue = this.messageQueue
       .then(() => this.handleEncryptedMessage(socket, parsedJson))
-      .catch(() => {
-        // Errors reject pending requests inside handleEncryptedMessage.
-      });
+      .catch(() => {});
   }
 
   private attachRuntimeHandlers(socket: WebSocket, sessionKey: Buffer, sessionId: string): void {
@@ -210,7 +205,6 @@ export class PulseAgentClient {
       if (this.ws === socket) {
         this.scrubSessionKey();
       }
-      // Handled via close event / ERR_HOST_UNREACHABLE.
     });
 
     socket.on("close", (code) => {
@@ -300,13 +294,11 @@ export class PulseAgentClient {
           derivedSessionKey.fill(0);
           derivedSessionKey = null;
         }
-        // Keep a no-op error listener attached before terminate() so teardown errors never go uncaught.
+
         socket.on("error", () => {});
         try {
           socket.terminate();
-        } catch {
-          // Ignore teardown errors on already-closed sockets.
-        }
+        } catch {}
         reject(err);
       };
 
@@ -315,7 +307,6 @@ export class PulseAgentClient {
       };
       this.abortInFlightConnect = abortThisConnect;
 
-      // Arm handshake timeout immediately before TCP/HTTP upgrade completes so stalled servers never hang connect().
       handshakeTimer = setTimeout(() => {
         failHandshake(new PulseError("ERR_TIMEOUT", "Session handshake timed out"));
       }, this.handshakeTimeoutMs);
@@ -331,7 +322,6 @@ export class PulseAgentClient {
       };
 
       const processHandshakeMessage = async (data: RawData): Promise<void> => {
-        // Route any frames that arrived in the same TCP chunk immediately after session_ready into runtime handling.
         if (promotedToRuntime) {
           this.handleRuntimeMessage(socket, data);
           return;

@@ -124,10 +124,6 @@ function parseSemverParts(raw: string): [number, number, number] {
   return [major, minor, patch];
 }
 
-/**
- * Safely compares numeric `major.minor.patch` versions, ignoring any optional 4th
- * Windows/Adobe build segment (e.g., `25.0.0.61` compares as `25.0.0` vs `25.6.0`).
- */
 export function compareSemver(a: string, b: string): number {
   const [aMaj, aMin, aPatch] = parseSemverParts(a);
   const [bMaj, bMin, bPatch] = parseSemverParts(b);
@@ -308,7 +304,6 @@ async function removeExistingDeployTarget(destDir: string): Promise<void> {
   await fs.rm(destDir, { recursive: true, force: true });
 }
 
-/** Inspects a staged UXP bundle under `<uxpStagingDir>/com.pulse.premiere.uxp`. */
 export async function inspectUxpBundle(uxpStagingDir: string): Promise<InspectUxpBundleResult> {
   const bundleDir = path.resolve(uxpStagingDir, UXP_BUNDLE_ID);
   return validateUxpBundleDir(bundleDir);
@@ -322,10 +317,6 @@ function pathsOverlap(a: string, b: string): boolean {
   );
 }
 
-/**
- * Validates a built Premiere Pro UXP bundle (`manifest.json`, `index.html`, `panel.css`, `panel.js`)
- * and stages it cleanly into `<uxpStagingDir>/com.pulse.premiere.uxp`.
- */
 export async function deployUxpBundle(
   options: DeployUxpBundleOptions,
 ): Promise<DeployUxpBundleResult> {
@@ -447,11 +438,6 @@ function normalizeDetectedVersion(raw: string): string | null {
   return match?.[1] ?? null;
 }
 
-/**
- * Safely detects the installed Adobe Premiere Pro version from its Windows `.exe`
- * (`VersionInfo.ProductVersion` via `powershell.exe`, `shell: false`) or macOS `.app`
- * (`Contents/Info.plist` `CFBundleShortVersionString`). Returns `null` on errors or unsupported OS.
- */
 export async function detectPremiereVersion(
   premiereBinaryOrBundlePath: string,
   options: DetectPremiereVersionOptions = {},
@@ -503,9 +489,7 @@ export async function detectPremiereVersion(
           return parsed;
         }
       }
-    } catch {
-      // Fall through to plutil fallback for binary plists or unreadable XML.
-    }
+    } catch {}
 
     try {
       const { stdout } = await execImpl(
@@ -566,7 +550,6 @@ function getDefaultUdtPaths(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): 
   return [];
 }
 
-/** Detects whether Adobe UXP Developer Tool (UDT) is installed in standard paths. */
 export async function detectUxpDeveloperTool(
   options: DetectUxpDeveloperToolOptions = {},
 ): Promise<DetectUxpDeveloperToolResult> {
@@ -581,9 +564,7 @@ export async function detectUxpDeveloperTool(
     try {
       await fs.stat(candidate);
       return { found: true, path: candidate };
-    } catch {
-      // Try next candidate path.
-    }
+    } catch {}
   }
 
   return { found: false, path: null };
@@ -625,10 +606,6 @@ function getDefaultUpiaPaths(platform: NodeJS.Platform, env: NodeJS.ProcessEnv):
   return [];
 }
 
-/**
- * Detects Adobe UnifiedPluginInstallerAgent (UPIA) in canonical Windows/macOS paths
- * or explicit caller-provided searchPaths.
- */
 export async function detectUpiaBinary(
   options: DetectUpiaBinaryOptions = {},
 ): Promise<DetectUpiaBinaryResult> {
@@ -649,19 +626,12 @@ export async function detectUpiaBinary(
       if (info.isFile()) {
         return { found: true, path: candidate };
       }
-    } catch {
-      // Try next candidate path.
-    }
+    } catch {}
   }
 
   return { found: false, path: null };
 }
 
-/**
- * Installs a `.ccx` Adobe UXP plugin using Adobe's UnifiedPluginInstallerAgent (UPIA)
- * with zero UDT dependency. Always passes space-separated `["--install", resolvedCcxPath]`
- * via `execFile` (`shell: false`).
- */
 export async function installUxpCcxWithUpia(
   options: InstallUxpCcxWithUpiaOptions,
 ): Promise<InstallUxpCcxWithUpiaResult> {

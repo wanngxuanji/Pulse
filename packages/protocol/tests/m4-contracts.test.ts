@@ -72,7 +72,6 @@ describe("@pulse/protocol M4 shared live-context and capture clip contracts", ()
     });
     expect(idleAeSummary.hasActiveTarget).toBe(false);
 
-    // Accepts max 10 selectionLabels, rejects 11
     expect(
       LiveContextSummarySchema.parse({
         app: "after-effects",
@@ -99,7 +98,6 @@ describe("@pulse/protocol M4 shared live-context and capture clip contracts", ()
       }),
     ).toThrow();
 
-    // Rejects invalid app, negative playheadSec, and unknown keys (.strict())
     expect(() =>
       LiveContextSummarySchema.parse({
         app: "davinci",
@@ -175,7 +173,6 @@ describe("@pulse/protocol M4 shared live-context and capture clip contracts", ()
       }),
     ).toThrow();
 
-    // Extended visual QA fields (Task 3.1): optional for backward compatibility, validated strictly when present
     const fullVisualQa = CaptureClipQaSummarySchema.parse({
       ...SAMPLE_QA,
       isFrozen: false,
@@ -210,7 +207,6 @@ describe("@pulse/protocol M4 shared live-context and capture clip contracts", ()
     expect(nullableVisualQa.frozenFrameRatio).toBeNull();
     expect(nullableVisualQa.meanLuma).toBeNull();
 
-    // Reject out-of-range visual QA values and extra keys
     expect(() =>
       CaptureClipQaSummarySchema.parse({ ...SAMPLE_QA, frozenFrameRatio: 1.05 }),
     ).toThrow();
@@ -273,7 +269,6 @@ describe("@pulse/protocol M4 Premiere Pro contracts", () => {
   });
 
   it("keeps PremiereCheckpointCreateParamsSchema and create result backward-compatible with optional _Pulse_Backups fields", () => {
-    // Existing M2 payload still parses
     const legacyParams = PremiereCheckpointCreateParamsSchema.parse({
       action: "create",
       sequenceId: "seq-001",
@@ -282,7 +277,6 @@ describe("@pulse/protocol M4 Premiere Pro contracts", () => {
     expect(legacyParams.backupBinName).toBeUndefined();
     expect(legacyParams.maxBackups).toBeUndefined();
 
-    // New M4 optional fields parse and trim
     const m4Params = PremiereCheckpointSequenceParamsSchema.parse({
       action: "create",
       backupBinName: "  _Pulse_Backups  ",
@@ -294,7 +288,6 @@ describe("@pulse/protocol M4 Premiere Pro contracts", () => {
       expect(m4Params.maxBackups).toBe(15);
     }
 
-    // Bounds & .strict() on checkpoint create params
     expect(() =>
       PremiereCheckpointCreateParamsSchema.parse({
         action: "create",
@@ -326,7 +319,6 @@ describe("@pulse/protocol M4 Premiere Pro contracts", () => {
       }),
     ).toThrow();
 
-    // Existing M2 create result still parses
     const legacyResult = PremiereCheckpointSequenceResultSchema.parse({
       action: "create",
       sourceSequenceId: "seq-001",
@@ -338,7 +330,6 @@ describe("@pulse/protocol M4 Premiere Pro contracts", () => {
     });
     expect(legacyResult.action).toBe("create");
 
-    // New M4 create result with backupBinPath & prunedCount
     const m4Result = PremiereCheckpointSequenceResultSchema.parse({
       action: "create",
       sourceSequenceId: "seq-001",
@@ -399,7 +390,6 @@ describe("@pulse/protocol M4 Premiere Pro contracts", () => {
     });
     expect(fullPosix.filmstripCount).toBe(9);
 
-    // Reject endSec <= startSec
     expect(() =>
       PremiereCaptureClipParamsSchema.parse({
         startSec: 5,
@@ -413,7 +403,6 @@ describe("@pulse/protocol M4 Premiere Pro contracts", () => {
       }),
     ).toThrow();
 
-    // Reject endSec - startSec > 30
     expect(() =>
       PremiereCaptureClipParamsSchema.parse({
         startSec: 1,
@@ -421,15 +410,12 @@ describe("@pulse/protocol M4 Premiere Pro contracts", () => {
       }),
     ).toThrow();
 
-    // Reject durationSec <= 0 or > 30
     expect(() => PremiereCaptureClipParamsSchema.parse({ durationSec: 0 })).toThrow();
     expect(() => PremiereCaptureClipParamsSchema.parse({ durationSec: 30.1 })).toThrow();
 
-    // Reject filmstripCount out of 2..9
     expect(() => PremiereCaptureClipParamsSchema.parse({ filmstripCount: 1 })).toThrow();
     expect(() => PremiereCaptureClipParamsSchema.parse({ filmstripCount: 10 })).toThrow();
 
-    // Reject relative or non-.epr presetPath
     for (const badPreset of [
       "presets/MatchSource.epr",
       "C:/Presets/MatchSource.mp4",
@@ -443,7 +429,6 @@ describe("@pulse/protocol M4 Premiere Pro contracts", () => {
       ).toThrow();
     }
 
-    // Reject unknown keys (.strict())
     expect(() =>
       PremiereCaptureClipParamsSchema.parse({
         unknownFlag: true,
@@ -604,22 +589,17 @@ describe("@pulse/protocol M4 After Effects contracts", () => {
 
     expect(AeCaptureClipParamsSchema.parse({ filmstripCount: 9 }).filmstripCount).toBe(9);
 
-    // Reject endSec <= startSec
     expect(() => AeCaptureClipParamsSchema.parse({ startSec: 3, endSec: 3 })).toThrow();
     expect(() => AeCaptureClipParamsSchema.parse({ startSec: 5, endSec: 2 })).toThrow();
 
-    // Reject endSec - startSec > 30
     expect(() => AeCaptureClipParamsSchema.parse({ startSec: 0, endSec: 30.5 })).toThrow();
 
-    // Reject durationSec <= 0 or > 30
     expect(() => AeCaptureClipParamsSchema.parse({ durationSec: 0 })).toThrow();
     expect(() => AeCaptureClipParamsSchema.parse({ durationSec: 31 })).toThrow();
 
-    // Reject filmstripCount out of 2..9
     expect(() => AeCaptureClipParamsSchema.parse({ filmstripCount: 1 })).toThrow();
     expect(() => AeCaptureClipParamsSchema.parse({ filmstripCount: 10 })).toThrow();
 
-    // Reject unknown keys (.strict())
     expect(() => AeCaptureClipParamsSchema.parse({ unknownProp: 42 })).toThrow();
   });
 

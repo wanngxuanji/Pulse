@@ -77,12 +77,10 @@ function decodeBase64UrlFixed(value: string, expectedLength: number): Buffer | n
   return buf;
 }
 
-/** Generates a 24-byte random base64url handshake nonce. */
 export function generateHandshakeNonce(): string {
   return randomBytes(HANDSHAKE_NONCE_BYTES).toString("base64url");
 }
 
-/** Computes the server's HMAC-SHA256 handshake proof over the mutual handshake transcript. */
 export function computeServerHandshakeMac(masterSecret: Buffer, ctx: HandshakeContext): string {
   assertValidMasterSecret(masterSecret);
   assertValidHandshakeContext(ctx);
@@ -92,7 +90,6 @@ export function computeServerHandshakeMac(masterSecret: Buffer, ctx: HandshakeCo
     .toString("base64url");
 }
 
-/** Computes the client's HMAC-SHA256 handshake proof over the mutual handshake transcript. */
 export function computeClientHandshakeMac(masterSecret: Buffer, ctx: HandshakeContext): string {
   assertValidMasterSecret(masterSecret);
   assertValidHandshakeContext(ctx);
@@ -102,7 +99,6 @@ export function computeClientHandshakeMac(masterSecret: Buffer, ctx: HandshakeCo
     .toString("base64url");
 }
 
-/** Constant-time verification of base64url-encoded 32-byte HMAC handshake tags. */
 export function verifyHandshakeMac(expected: string, provided: string): boolean {
   const expectedBuf = decodeBase64UrlFixed(expected, HANDSHAKE_MAC_BYTES);
   const providedBuf = decodeBase64UrlFixed(provided, HANDSHAKE_MAC_BYTES);
@@ -112,7 +108,6 @@ export function verifyHandshakeMac(expected: string, provided: string): boolean 
   return timingSafeEqual(expectedBuf, providedBuf);
 }
 
-/** Derives an ephemeral 32-byte per-connection session key via HKDF-SHA256 bound to app, clientId, and both nonces. */
 export function deriveSessionKey(masterSecret: Buffer, ctx: HandshakeContext): Buffer {
   assertValidMasterSecret(masterSecret);
   assertValidHandshakeContext(ctx);

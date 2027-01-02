@@ -134,7 +134,6 @@ describe("MacOsKeychainSecretStore (Review Focus #4)", () => {
     await store.saveAgentSecret("after-effects", "codex-ae", aeSecret);
     await store.saveAgentSecret("premiere", "antigravity-1", randomBytes(32));
 
-    // Verify ZERO secret bytes ever appeared in process argv
     for (const call of fake.calls) {
       const joinedArgs = call.args.join(" ");
       expect(joinedArgs).not.toContain(prHex);
@@ -143,23 +142,19 @@ describe("MacOsKeychainSecretStore (Review Focus #4)", () => {
       expect(joinedArgs).not.toContain(aeSecret.toString("base64"));
     }
 
-    // Save call must invoke security -i with stdin batch line targeting com.pulse.mcp.<app>
     expect(fake.calls[0]?.args).toEqual(["-i"]);
     expect(fake.calls[0]?.stdin).toBe(
       `add-generic-password -U -s "com.pulse.mcp.premiere" -a "claude-main" -w "${prHex}"\n`,
     );
 
-    // Retrieve exact buffers
     const loadedPr = await store.getAgentSecret("premiere", "claude-main");
     const loadedAe = await store.getAgentSecret("after-effects", "codex-ae");
     expect(loadedPr?.equals(prSecret)).toBe(true);
     expect(loadedAe?.equals(aeSecret)).toBe(true);
 
-    // listAgentIds returns sorted unique per-app client IDs
     expect(await store.listAgentIds("premiere")).toEqual(["antigravity-1", "claude-main"]);
     expect(await store.listAgentIds("after-effects")).toEqual(["codex-ae"]);
 
-    // index.json must contain ONLY { version: 1, slots: { ... } } and ZERO secret material
     const rawIndex = await readFile(path.join(indexDir, "index.json"), "utf8");
     expect(rawIndex).not.toContain(prHex);
     expect(rawIndex).not.toContain(aeHex);
@@ -173,12 +168,11 @@ describe("MacOsKeychainSecretStore (Review Focus #4)", () => {
       },
     });
 
-    // Revoke deletes item and updates index
     const callsBeforeHas = fake.calls.length;
     expect(await store.hasAgentSecret("premiere", "claude-main")).toBe(true);
     expect(await store.hasAgentSecret("premiere", "unknown-client")).toBe(false);
     expect(await store.hasAgentSecret("after-effects", "claude-main")).toBe(false);
-    // hasAgentSecret must check slot index with zero /usr/bin/security subprocess spawns
+
     expect(fake.calls.length).toBe(callsBeforeHas);
 
     expect(await store.revokeAgentSecret("premiere", "claude-main")).toBe(true);
@@ -197,11 +191,9 @@ describe("MacOsKeychainSecretStore (Review Focus #4)", () => {
       runSecurity: fake.runSecurity,
     });
 
-    // Missing item returns null / false directly
     expect(await store.getAgentSecret("premiere", "missing-client")).toBeNull();
     expect(await store.revokeAgentSecret("premiere", "missing-client")).toBe(false);
 
-    // Seed stale entries in index.json that do not exist in Keychain (simulating manual deletion in Keychain Access.app)
     await writeFile(
       path.join(indexDir, "index.json"),
       JSON.stringify({

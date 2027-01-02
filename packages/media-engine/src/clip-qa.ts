@@ -5,42 +5,30 @@ import { analyzeLoudness } from "./analysis.js";
 import type { FfmpegRunner } from "./ffmpeg-runner.js";
 import type { MediaProber } from "./probe.js";
 
-/**
- * Thresholds and cache limits for single-pass visual clip QA.
- */
 export const VISUAL_QA_THRESHOLDS = {
-  /** Adjacent frame diff YAVG threshold below which a frame pair is considered near-identical. */
   FREEZE_DIFF_THRESHOLD: 0.35,
-  /** Minimum fraction of near-identical frame pairs required to flag a clip as frozen/slideshow. */
+
   FREEZE_RATIO_THRESHOLD: 0.9,
-  /** Minimum number of adjacent frame diffs required before judging freeze status. */
+
   MIN_FREEZE_DIFF_FRAMES: 2,
-  /** Maximum mean luma (0..255) for a dark composition. */
+
   DARK_COMP_MAX_LUMA: 90,
-  /** Minimum peak saturation (0..255) to qualify a dark comp as intentional motion graphics with chroma. */
+
   DARK_COMP_MIN_SATURATION: 25,
-  /** Shadow floor applied to estimated R/G/B channel averages before computing cast imbalance ratio. */
+
   COLOR_CAST_SHADOW_FLOOR: 64,
-  /** Minimum max/min floored RGB channel ratio required to flag severe color cast. */
+
   COLOR_CAST_RATIO_THRESHOLD: 1.45,
-  /** Minimum absolute U or V chroma offset from neutral 128 required to flag severe color cast. */
+
   COLOR_CAST_CHROMA_SHIFT_THRESHOLD: 22,
-  /** Mean luma below which a non-chroma dark clip is flagged as underexposed/dark. */
+
   UNDEREXPOSED_LUMA_THRESHOLD: 25,
-  /** Mean luma above which a clip is flagged as washed out / overexposed. */
+
   OVEREXPOSED_LUMA_THRESHOLD: 240,
-  /** Maximum number of stat-keyed entries retained in each in-memory LRU QA cache. */
+
   CLIP_QA_CACHE_MAX_ENTRIES: 64,
 } as const;
 
-/**
- * Single-pass FFmpeg filtergraph normalizing to 8-bit `yuv420p` and splitting into:
- * - `[s_sig]`: `blackdetect` + full `signalstats` (`YAVG`, `UAVG`, `VAVG`, `SATMAX`, ...)
- * - `[s_diff]`: `tblend=all_mode=difference` + `signalstats` (`YAVG` only)
- *
- * Both branches emit to FFmpeg stderr via `metadata=mode=print` without temp files
- * or pipe quirks across Windows, macOS, and Linux.
- */
 export const VISUAL_QA_FILTERGRAPH =
   "[0:v:0]format=yuv420p,split=2[s_sig][s_diff];" +
   "[s_sig]blackdetect=d=0.1:pix_th=0.10,signalstats,metadata=mode=print[o_sig];" +
@@ -98,7 +86,7 @@ function lruGet<T>(cache: Map<string, T>, key: string): T | undefined {
   if (existing === undefined) {
     return undefined;
   }
-  // Refresh recency in Map insertion order
+
   cache.delete(key);
   cache.set(key, existing);
   return existing;
@@ -116,9 +104,6 @@ function lruSet<T>(cache: Map<string, T>, key: string, value: T): void {
   cache.set(key, value);
 }
 
-/**
- * Clears the in-memory stat-keyed visual QA and combined clip QA LRU caches.
- */
 export function clearClipQaCache(): void {
   visualQaCache.clear();
   clipQaCache.clear();
@@ -201,10 +186,6 @@ function selectMainAndDiffBuckets(buckets: InstanceBucket[]): {
   return { main, diff };
 }
 
-/**
- * Pure parser extracting blackdetect events, main-frame `signalstats` luma/chroma/saturation,
- * and `tblend=all_mode=difference` freeze/slideshow metrics from single-pass FFmpeg stderr output.
- */
 export function parseVisualQaStderr(stderrText: string): VisualQaMetrics {
   const blackMatches = stderrText.match(/black_start:/g);
   const blackFrameCount = blackMatches ? blackMatches.length : 0;
@@ -287,8 +268,6 @@ export function parseVisualQaStderr(stderrText: string): VisualQaMetrics {
     const dU = meanU - 128;
     const dV = meanV - 128;
 
-    // Approximate 8-bit BT.709 YUV -> RGB channel means, floored at 64 so dark frames
-    // cannot produce false-positive channel-imbalance ratios.
     const r = clamp(meanLuma + 1.5748 * dV, 0, 255);
     const g = clamp(meanLuma - 0.1873 * dU - 0.4681 * dV, 0, 255);
     const b = clamp(meanLuma + 1.8556 * dU, 0, 255);
@@ -408,10 +387,6 @@ async function analyzeVideoVisualQaWithKey(
   return metrics;
 }
 
-/**
- * Runs the single-pass FFmpeg visual QA filtergraph (`blackdetect` + `signalstats` +
- * `tblend=all_mode=difference`), caching results in a bounded stat-keyed LRU cache.
- */
 export async function analyzeVideoVisualQa(
   runner: FfmpegRunner,
   filePath: string,
@@ -425,13 +400,6 @@ export async function analyzeVideoVisualQa(
   return analyzeVideoVisualQaWithKey(runner, filePath, cacheKey);
 }
 
-/**
- * Unified clip QA helper combining cached single-pass visual QA (`blackdetect`,
- * `signalstats`, `tblend` freeze detection) with audio loudness analysis.
- * Keeps loudness fields `null` on silent/video-only clips while rethrowing
- * `ERR_DEPENDENCY_MISSING` cleanly and skipping `clipQaCache` writes on transient
- * `ERR_TIMEOUT` loudness failures.
- */
 export async function analyzeClipQa(
   runner: FfmpegRunner,
   prober: MediaProber,
@@ -475,7 +443,6 @@ export async function analyzeClipQa(
     if (err instanceof PulseError && err.code === "ERR_TIMEOUT") {
       loudnessTimedOut = true;
     }
-    // Silent, video-only, or timed-out loudness pass: leave audio loudness fields null
   }
 
   const summary = CaptureClipQaSummarySchema.parse({

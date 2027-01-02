@@ -310,7 +310,7 @@ describe("scripts/sign-cep.mjs", () => {
 
       await cleanup();
       expect(await pathExists(certPath)).toBe(false);
-      // Idempotent second cleanup
+
       await expect(cleanup()).resolves.toBeUndefined();
     });
 
@@ -390,7 +390,6 @@ describe("scripts/sign-cep.mjs", () => {
         observedTempCertPath = args[3] ?? "";
         observedTempDir = path.dirname(observedTempCertPath);
 
-        // Temp .p12 must exist and contain exact decoded bytes while ZXPSignCmd runs
         expect(await readFile(observedTempCertPath)).toEqual(certBytes);
         if (process.platform !== "win32") {
           const st = await stat(observedTempCertPath);
@@ -434,7 +433,6 @@ describe("scripts/sign-cep.mjs", () => {
         warnings: [],
       });
 
-      // Temp .p12 and its private staging dir MUST be deleted in finally
       expect(await pathExists(observedTempCertPath)).toBe(false);
       expect(await pathExists(observedTempDir)).toBe(false);
     });
@@ -531,7 +529,6 @@ describe("scripts/sign-cep.mjs", () => {
       expect(combined).not.toContain(certBase64);
       expect(combined).not.toContain(observedTempCertPath);
 
-      // Temp .p12 and temp dir MUST be removed even on error
       expect(await pathExists(observedTempCertPath)).toBe(false);
       expect(await pathExists(observedTempDir)).toBe(false);
     });
@@ -541,7 +538,6 @@ describe("scripts/sign-cep.mjs", () => {
       const sourceDir = await createMockCepBundle(workDir);
       const outputZxpPath = path.join(workDir, "dev.zxp");
 
-      // Default (allowUnsignedFallback: false) -> fail closed
       await expect(
         mod.signCepBundle({
           sourceDir,
@@ -549,7 +545,6 @@ describe("scripts/sign-cep.mjs", () => {
         }),
       ).rejects.toThrow(/unsigned/i);
 
-      // Explicit local dev fallback -> succeeds cleanly
       const fallbackResult = await mod.signCepBundle({
         sourceDir,
         outputZxpPath,
@@ -681,7 +676,7 @@ describe("scripts/sign-cep.mjs", () => {
       if (result.signed) {
         expect(result.binarySha256).toBe(binarySha256);
       }
-      // Caller's local .p12 must NOT be deleted
+
       expect(await pathExists(localCertPath)).toBe(true);
     });
 
@@ -736,7 +731,6 @@ describe("scripts/sign-cep.mjs", () => {
 
       const execFileImpl = vi.fn<ExecFileImpl>();
 
-      // Case 1: malformed base64 certificate payload
       await expect(
         mod.signCepBundle({
           sourceDir,
@@ -753,7 +747,6 @@ describe("scripts/sign-cep.mjs", () => {
       expect(await readFile(outputZxpPath)).toEqual(originalBytes);
       expect(execFileImpl).not.toHaveBeenCalled();
 
-      // Case 2: missing certPath on disk
       await expect(
         mod.signCepBundle({
           sourceDir,

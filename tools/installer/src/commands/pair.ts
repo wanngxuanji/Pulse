@@ -51,13 +51,6 @@ export interface PairResult {
   healthCheck?: unknown;
 }
 
-/**
- * Redeems a `pulse-pair-v1.*` pairing bundle using its 6-digit PIN, stores the
- * decrypted 32-byte agent credential in `SecretStore` (Windows DPAPI or macOS Keychain by default),
- * zeroes in-memory secret bytes immediately, and optionally verifies live `health_check`.
- *
- * Security invariant: NEVER returns or prints raw secret bytes, pairing keys, or PINs.
- */
 export async function runPair(options: PairOptions): Promise<PairResult> {
   if (typeof options.pairingKey !== "string" || options.pairingKey.trim().length === 0) {
     throw new PulseError("ERR_INVALID_PARAMS", "Missing pairing key (--key pulse-pair-v1...)");
@@ -151,7 +144,6 @@ export async function runPair(options: PairOptions): Promise<PairResult> {
   };
 }
 
-/** Formats a sanitized summary of `runPair` with zero secret material. */
 export function formatPairResult(result: PairResult): string {
   const verifyLabel = result.verified ? "verified via health_check" : "credential stored";
   return `Paired client '${result.clientId}' for ${result.app} (127.0.0.1:${result.defaultPort}) [${verifyLabel}].\n`;

@@ -224,7 +224,6 @@ describe("scripts/build-uxp-ccx.mjs deterministic ZIP and .ccx packer", () => {
 
     const zipBuffer = packer.createDeterministicZip(inputEntries);
 
-    // Caller's input array must not be mutated.
     expect(inputEntries.map((entry) => entry.name)).toEqual(originalNamesOrder);
 
     const verified = packer.verifyZipArchive(zipBuffer);
@@ -236,7 +235,6 @@ describe("scripts/build-uxp-ccx.mjs deterministic ZIP and .ccx packer", () => {
       "z-file.txt",
     ]);
 
-    // Check normalized POSIX modes (only 0o644 or 0o755) and compression methods.
     const byName = new Map(verified.entries.map((entry) => [entry.name, entry]));
     expect(byName.get("a-empty.txt")?.mode).toBe(0o644);
     expect(byName.get("a-empty.txt")?.compressionMethod).toBe(0);
@@ -246,7 +244,6 @@ describe("scripts/build-uxp-ccx.mjs deterministic ZIP and .ccx packer", () => {
     expect(byName.get("z-file.txt")?.mode).toBe(0o644);
     expect(byName.get("z-file.txt")?.compressionMethod).toBe(8);
 
-    // Inspect raw LFH and CD headers for fixed DOS time/date, UTF-8 flag, and UNIX versionMadeBy.
     const eocdOffset = zipBuffer.length - 22;
     expect(zipBuffer.readUInt32LE(eocdOffset)).toBe(0x06054b50);
     const cdOffset = zipBuffer.readUInt32LE(eocdOffset + 16);
@@ -271,20 +268,17 @@ describe("scripts/build-uxp-ccx.mjs deterministic ZIP and .ccx packer", () => {
       cdCursor += 46 + nameLen + extraLen + commentLen;
     }
 
-    // 1-byte flip in stored payload must fail CRC-32 self-check.
     const storedTampered = Buffer.from(zipBuffer);
     const tinyIndex = storedTampered.indexOf(Buffer.from([1, 2, 3, 4]));
     expect(tinyIndex).toBeGreaterThan(0);
     storedTampered[tinyIndex] = storedTampered[tinyIndex]! ^ 0xff;
     expect(() => packer.verifyZipArchive(storedTampered)).toThrow(/CRC-32|mismatch/i);
 
-    // 1-byte flip in deflated payload must fail decompression or CRC-32 self-check.
     const deflatedTampered = Buffer.from(zipBuffer);
-    // Flip a byte inside the compressed stream of the last entry (before cdOffset).
+
     deflatedTampered[cdOffset - 2] = deflatedTampered[cdOffset - 2]! ^ 0x01;
     expect(() => packer.verifyZipArchive(deflatedTampered)).toThrow();
 
-    // Empty archive round-trips cleanly; truncated buffer fails closed.
     const emptyZip = packer.createDeterministicZip([]);
     expect(packer.verifyZipArchive(emptyZip)).toEqual({ entryCount: 0, entries: [] });
     expect(() => packer.verifyZipArchive(emptyZip.subarray(0, 10))).toThrow(/truncated/i);
@@ -376,7 +370,6 @@ describe("scripts/build-uxp-ccx.mjs deterministic ZIP and .ccx packer", () => {
     await fs.writeFile(path.join(outsideDir, "secret.txt"), "secret", "utf8");
     await fs.writeFile(outsideFile, "secret", "utf8");
 
-    // 1. Directory symlink / Windows junction inside bundle
     const bundleWithDirLink = path.join(root, "bundle-dir-link");
     await createMockUxpBundle(bundleWithDirLink);
     const dirLinkCreated = await createSymlinkOrJunction(
@@ -392,7 +385,6 @@ describe("scripts/build-uxp-ccx.mjs deterministic ZIP and .ccx packer", () => {
       }),
     ).rejects.toThrow(/symlink/i);
 
-    // 2. File symlink inside bundle (when OS permits creating file symlinks)
     const bundleWithFileLink = path.join(root, "bundle-file-link");
     await createMockUxpBundle(bundleWithFileLink);
     const fileLinkCreated = await createSymlinkOrJunction(
@@ -414,7 +406,6 @@ describe("scripts/build-uxp-ccx.mjs deterministic ZIP and .ccx packer", () => {
     const packer = await loadPacker();
     const root = await makeTempDir("pulse-ccx-invalid-");
 
-    // Missing panel.js
     const missingPanelDir = path.join(root, "missing-panel");
     await createMockUxpBundle(missingPanelDir);
     await fs.unlink(path.join(missingPanelDir, "panel.js"));
@@ -425,7 +416,6 @@ describe("scripts/build-uxp-ccx.mjs deterministic ZIP and .ccx packer", () => {
       }),
     ).rejects.toThrow(/panel\.js/i);
 
-    // Invalid manifestVersion
     const badVersionDir = path.join(root, "bad-manifest-version");
     await createMockUxpBundle(badVersionDir, { manifestOverride: { manifestVersion: 4 } });
     await expect(
@@ -435,7 +425,6 @@ describe("scripts/build-uxp-ccx.mjs deterministic ZIP and .ccx packer", () => {
       }),
     ).rejects.toThrow(/manifestVersion/i);
 
-    // Malformed JSON
     const malformedDir = path.join(root, "malformed-manifest");
     await createMockUxpBundle(malformedDir, { manifestOverride: "{not-json" });
     await expect(
@@ -445,7 +434,6 @@ describe("scripts/build-uxp-ccx.mjs deterministic ZIP and .ccx packer", () => {
       }),
     ).rejects.toThrow(/manifest\.json/i);
 
-    // Non-.ccx output path
     const validDir = path.join(root, "valid-bundle");
     await createMockUxpBundle(validDir);
     await expect(
@@ -455,7 +443,6 @@ describe("scripts/build-uxp-ccx.mjs deterministic ZIP and .ccx packer", () => {
       }),
     ).rejects.toThrow(/\.ccx/i);
 
-    // Output path inside sourceDir
     await expect(
       packer.buildUxpCcx({
         sourceDir: validDir,
@@ -463,7 +450,6 @@ describe("scripts/build-uxp-ccx.mjs deterministic ZIP and .ccx packer", () => {
       }),
     ).rejects.toThrow(/must not be inside/i);
 
-    // Empty manifest id / version
     const emptyIdDir = path.join(root, "empty-id");
     await createMockUxpBundle(emptyIdDir, { manifestOverride: { id: "   " } });
     await expect(
@@ -512,7 +498,6 @@ describe("scripts/build-uxp-ccx.mjs deterministic ZIP and .ccx packer", () => {
     await createMockUxpBundle(brokenBundle);
     await fs.unlink(path.join(brokenBundle, "index.html"));
 
-    // Exit 0 on success with --json
     const okRun = runPackerCli(["--source", validBundle, "--out", outCcx, "--json"]);
     expect(okRun.status).toBe(0);
     const parsed = JSON.parse(okRun.stdout) as BuildUxpCcxResult;
@@ -520,7 +505,6 @@ describe("scripts/build-uxp-ccx.mjs deterministic ZIP and .ccx packer", () => {
     expect(parsed.sha256).toMatch(/^[a-f0-9]{64}$/);
     expect(parsed.entryCount).toBe(4);
 
-    // Exit 1 on build/validation failure
     const buildFailRun = runPackerCli([
       "--source",
       brokenBundle,
@@ -530,7 +514,6 @@ describe("scripts/build-uxp-ccx.mjs deterministic ZIP and .ccx packer", () => {
     ]);
     expect(buildFailRun.status).toBe(1);
 
-    // Exit 2 on invalid CLI args
     const usageFailRun = runPackerCli(["--source", validBundle]);
     expect(usageFailRun.status).toBe(2);
 
@@ -567,7 +550,6 @@ describe("zero-UDT UnifiedPluginInstallerAgent (UPIA) discovery and installer", 
     });
     expect(missing).toEqual({ found: false, path: null });
 
-    // Verify Windows env expansion (%ProgramFiles%)
     const pfRoot = path.join(root, "ProgramFiles");
     const expectedWinUpia = path.join(
       pfRoot,
@@ -588,7 +570,6 @@ describe("zero-UDT UnifiedPluginInstallerAgent (UPIA) discovery and installer", 
     });
     expect(envFound).toEqual({ found: true, path: expectedWinUpia });
 
-    // Verify %ProgramFiles(x86)% fallback when %ProgramFiles% does not contain UPIA
     const x86Found = await detectUpiaBinary({
       platform: "win32",
       env: { ProgramFiles: path.join(root, "missing-pf"), "ProgramFiles(x86)": pfRoot },
@@ -608,7 +589,6 @@ describe("zero-UDT UnifiedPluginInstallerAgent (UPIA) discovery and installer", 
       stderr: "",
     }));
 
-    // dryRun validates inputs & UPIA presence without spawning
     const dryResult = await installUxpCcxWithUpia({
       ccxPath,
       searchPaths: [upiaPath],
@@ -626,7 +606,6 @@ describe("zero-UDT UnifiedPluginInstallerAgent (UPIA) discovery and installer", 
       stderr: "",
     });
 
-    // Real execution passes exact space-separated ["--install", resolvedCcxPath]
     const result = await installUxpCcxWithUpia({
       ccxPath,
       upiaPath,
@@ -659,27 +638,22 @@ describe("zero-UDT UnifiedPluginInstallerAgent (UPIA) discovery and installer", 
     await fs.mkdir(dirAsCcx, { recursive: true });
     await fs.writeFile(upiaPath, "fake-upia", "utf8");
 
-    // Non-.ccx extension
     await expect(installUxpCcxWithUpia({ ccxPath: wrongExt, upiaPath })).rejects.toMatchObject({
       code: "ERR_INVALID_PARAMS",
     });
 
-    // NUL byte
     await expect(
       installUxpCcxWithUpia({ ccxPath: `${validCcx}\0.ccx`, upiaPath }),
     ).rejects.toMatchObject({ code: "ERR_INVALID_PARAMS" });
 
-    // Missing .ccx
     await expect(
       installUxpCcxWithUpia({ ccxPath: path.join(root, "does-not-exist.ccx"), upiaPath }),
     ).rejects.toMatchObject({ code: "ERR_INVALID_PARAMS" });
 
-    // Directory with .ccx suffix
     await expect(installUxpCcxWithUpia({ ccxPath: dirAsCcx, upiaPath })).rejects.toMatchObject({
       code: "ERR_INVALID_PARAMS",
     });
 
-    // Symlinked .ccx (junction fallback on Windows EPERM)
     const dirLinkCcx = path.join(root, "linked-dir.ccx");
     const dirLinkOk = await createSymlinkOrJunction(dirAsCcx, dirLinkCcx, "dir");
     expect(dirLinkOk).toBe(true);
@@ -695,7 +669,6 @@ describe("zero-UDT UnifiedPluginInstallerAgent (UPIA) discovery and installer", 
       );
     }
 
-    // Missing UPIA binary -> ERR_DEPENDENCY_MISSING with Creative Cloud hint
     try {
       await installUxpCcxWithUpia({
         ccxPath: validCcx,
@@ -708,7 +681,6 @@ describe("zero-UDT UnifiedPluginInstallerAgent (UPIA) discovery and installer", 
       expect((err as PulseError).message).toMatch(/Creative Cloud/i);
     }
 
-    // Explicit missing upiaPath -> ERR_DEPENDENCY_MISSING
     await expect(
       installUxpCcxWithUpia({
         ccxPath: validCcx,
@@ -716,7 +688,6 @@ describe("zero-UDT UnifiedPluginInstallerAgent (UPIA) discovery and installer", 
       }),
     ).rejects.toMatchObject({ code: "ERR_DEPENDENCY_MISSING" });
 
-    // UPIA subprocess failure -> ERR_HOST_EXECUTION
     const failingExec: ExecFileFn = async () => {
       throw new Error("exit code 160");
     };

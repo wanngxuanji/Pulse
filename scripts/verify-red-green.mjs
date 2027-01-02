@@ -1,30 +1,10 @@
 #!/usr/bin/env node
-/**
- * Zero-dependency JUnit XML RED/GREEN TDD verification helper for Vitest (`--reporter=junit`).
- *
- * Usage:
- *   node scripts/verify-red-green.mjs --mode red <junit.xml> [--json]
- *   node scripts/verify-red-green.mjs --mode green <junit.xml> [--allow-skipped] [--json]
- *   node scripts/verify-red-green.mjs --mode pair --red <red.xml> --green <green.xml> [--allow-skipped] [--json]
- *
- * Exit codes:
- *   0 - verification succeeded
- *   1 - verification failed (e.g. errors in RED, failures/skips in GREEN, deleted RED test in PAIR)
- *   2 - CLI argument error, file read error, or malformed/non-JUnit XML
- */
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
-/**
- * Unescapes XML named and numeric character entities in a single pass
- * to prevent double-unescaping (e.g. `&amp;lt;` -> `&lt;`).
- *
- * @param {string} value
- * @returns {string}
- */
 function unescapeXml(value) {
   return value.replace(
     /&(?:#x([0-9a-fA-F]+)|#(\d+)|(lt|gt|amp|quot|apos));/g,
@@ -59,46 +39,25 @@ function unescapeXml(value) {
   );
 }
 
-/**
- * @param {string} ch
- * @returns {boolean}
- */
 function isWhitespace(ch) {
   return ch === " " || ch === "\t" || ch === "\n" || ch === "\r";
 }
 
-/**
- * @param {string} ch
- * @returns {boolean}
- */
 function isNameStartChar(ch) {
   return (ch >= "A" && ch <= "Z") || (ch >= "a" && ch <= "z") || ch === "_" || ch === ":";
 }
 
-/**
- * @param {string} ch
- * @returns {boolean}
- */
 function isNameChar(ch) {
   return isNameStartChar(ch) || (ch >= "0" && ch <= "9") || ch === "-" || ch === ".";
 }
 
-/**
- * Minimal zero-dependency XML tree parser supporting comments, processing instructions,
- * CDATA sections, single/double-quoted attributes, and self-closing/nested elements.
- * Never expands DTD or external entities.
- *
- * @param {string} rawXml
- * @returns {Array<{ tag: string, attrs: Record<string, string>, children: any[], text: string }>}
- */
 function parseXmlTree(rawXml) {
   const source = rawXml.startsWith("\uFEFF") ? rawXml.slice(1) : rawXml;
   const len = source.length;
   let pos = 0;
 
-  /** @type {Array<{ tag: string, attrs: Record<string, string>, children: any[], text: string }>} */
   const stack = [];
-  /** @type {Array<{ tag: string, attrs: Record<string, string>, children: any[], text: string }>} */
+
   const roots = [];
 
   function skipWs() {
@@ -141,7 +100,6 @@ function parseXmlTree(rawXml) {
       pos = nextLt;
     }
 
-    // Comment: <!-- ... -->
     if (source.startsWith("<!--", pos)) {
       const end = source.indexOf("-->", pos + 4);
       if (end === -1) {
@@ -151,7 +109,6 @@ function parseXmlTree(rawXml) {
       continue;
     }
 
-    // CDATA: <![CDATA[ ... ]]>
     if (source.startsWith("<![CDATA[", pos)) {
       const end = source.indexOf("]]>", pos + 9);
       if (end === -1) {
@@ -165,7 +122,6 @@ function parseXmlTree(rawXml) {
       continue;
     }
 
-    // Processing instruction: <? ... ?>
     if (source.startsWith("<?", pos)) {
       const end = source.indexOf("?>", pos + 2);
       if (end === -1) {
@@ -175,7 +131,6 @@ function parseXmlTree(rawXml) {
       continue;
     }
 
-    // DOCTYPE declaration: skip safely without entity expansion
     if (source.startsWith("<!DOCTYPE", pos)) {
       let depth = 0;
       let closedDoctype = false;
@@ -199,7 +154,6 @@ function parseXmlTree(rawXml) {
       continue;
     }
 
-    // Closing tag: </tag>
     if (source.startsWith("</", pos)) {
       pos += 2;
       const closeTag = readName();
@@ -223,14 +177,12 @@ function parseXmlTree(rawXml) {
       continue;
     }
 
-    // Opening or self-closing tag: <tag attr="val" ...> or <tag ... />
     pos += 1;
     const tag = readName();
     if (!tag) {
       throw new Error("Malformed XML: invalid opening tag name");
     }
 
-    /** @type {Record<string, string>} */
     const attrs = {};
     let selfClosing = false;
     let closedTag = false;
@@ -301,12 +253,6 @@ function parseXmlTree(rawXml) {
   return roots;
 }
 
-/**
- * Parses Vitest / standard JUnit XML into a normalized testcase summary,
- * strictly distinguishing `error`, `failure`, `skipped`, and `passed`.
- *
- * @param {string} xmlText
- */
 export function parseJunitXml(xmlText) {
   if (typeof xmlText !== "string" || xmlText.trim().length === 0) {
     throw new Error("JUnit XML input is empty");
@@ -315,12 +261,9 @@ export function parseJunitXml(xmlText) {
   const roots = parseXmlTree(xmlText);
 
   let testsuiteCount = 0;
-  /** @type {Array<{ tag: string, attrs: Record<string, string>, children: any[], text: string }>} */
+
   const testcaseNodes = [];
 
-  /**
-   * @param {{ tag: string, attrs: Record<string, string>, children: any[], text: string }} node
-   */
   function visit(node) {
     if (node.tag === "testsuite") {
       testsuiteCount += 1;
@@ -347,7 +290,6 @@ export function parseJunitXml(xmlText) {
   let errored = 0;
   let skipped = 0;
 
-  /** @type {Array<{ id: string, classname: string, name: string, status: "passed" | "failure" | "error" | "skipped", message?: string }>} */
   const cases = [];
 
   for (const tc of testcaseNodes) {
@@ -359,11 +301,9 @@ export function parseJunitXml(xmlText) {
     const failureChild = tc.children.find((child) => child.tag === "failure");
     const skippedChild = tc.children.find((child) => child.tag === "skipped");
 
-    /** @type {"passed" | "failure" | "error" | "skipped"} */
     let status = "passed";
     let detailChild = null;
 
-    // `<error>` takes precedence over `<failure>` if both are present.
     if (errorChild) {
       status = "error";
       detailChild = errorChild;
@@ -380,7 +320,6 @@ export function parseJunitXml(xmlText) {
       passed += 1;
     }
 
-    /** @type {{ id: string, classname: string, name: string, status: "passed" | "failure" | "error" | "skipped", message?: string }} */
     const entry = { id, classname, name, status };
     if (detailChild) {
       const attrMsg =
@@ -404,12 +343,6 @@ export function parseJunitXml(xmlText) {
   };
 }
 
-/**
- * Evaluates a RED-phase JUnit summary:
- * passes iff `total > 0 && failed > 0 && errored === 0`.
- *
- * @param {ReturnType<typeof parseJunitXml>} summary
- */
 export function evaluateRed(summary) {
   if (!summary || typeof summary !== "object") {
     return { ok: false, mode: "red", reason: "Invalid JUnit summary" };
@@ -446,13 +379,6 @@ export function evaluateRed(summary) {
   };
 }
 
-/**
- * Evaluates a GREEN-phase JUnit summary:
- * passes iff `total > 0 && failed === 0 && errored === 0 && (allowSkipped || skipped === 0)`.
- *
- * @param {ReturnType<typeof parseJunitXml>} summary
- * @param {{ allowSkipped?: boolean }} [opts]
- */
 export function evaluateGreen(summary, opts = {}) {
   const allowSkipped = opts?.allowSkipped === true;
   if (!summary || typeof summary !== "object") {
@@ -498,14 +424,6 @@ export function evaluateGreen(summary, opts = {}) {
   };
 }
 
-/**
- * Evaluates a RED -> GREEN pair, ensuring RED had valid assertion failures (0 errors),
- * GREEN is cleanly passing, and every failing RED testcase exists in GREEN as `"passed"`.
- *
- * @param {ReturnType<typeof parseJunitXml>} redSummary
- * @param {ReturnType<typeof parseJunitXml>} greenSummary
- * @param {{ allowSkipped?: boolean }} [opts]
- */
 export function evaluateRedGreenPair(redSummary, greenSummary, opts = {}) {
   const red = evaluateRed(redSummary);
   const green = evaluateGreen(greenSummary, opts);
@@ -561,16 +479,13 @@ export function evaluateRedGreenPair(redSummary, greenSummary, opts = {}) {
   };
 }
 
-/**
- * @param {string[]} argv
- */
 function parseCliArgs(argv) {
   let mode = "";
   let redPath = "";
   let greenPath = "";
   let allowSkipped = false;
   let json = false;
-  /** @type {string[]} */
+
   const positionals = [];
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -624,12 +539,6 @@ function parseCliArgs(argv) {
   return { mode, filePath: "", redPath, greenPath, allowSkipped, json };
 }
 
-/**
- * CLI entrypoint. Returns exit code `0` (pass), `1` (check fail), or `2` (usage/IO/XML error).
- *
- * @param {string[]} [argv]
- * @returns {number}
- */
 export function main(argv = process.argv.slice(2)) {
   let json = false;
   try {

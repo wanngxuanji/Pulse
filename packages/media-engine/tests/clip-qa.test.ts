@@ -95,7 +95,6 @@ function buildVisualQaStderr(opts: {
     }
   }
 
-  // Emit any remaining diff frames if diffYavgs has extra entries
   for (let d = Math.max(0, opts.mainFrames.length - 1); d < opts.diffYavgs.length; d += 1) {
     lines.push(
       `[${diffTag}] frame:${d}    pts:${(d + 1) * 1001}    pts_time:${((d + 1) / 30).toFixed(4)}`,
@@ -164,7 +163,6 @@ describe("parseVisualQaStderr", () => {
   });
 
   it("detects frozen / slideshow clip when >= 90% of adjacent frame diffs fall below 0.35", () => {
-    // 10 diff frames: 9 below 0.35 (90%) -> frozen
     const stderr = buildVisualQaStderr({
       mainFrames: Array.from({ length: 11 }, () => ({
         yavg: 128,
@@ -181,7 +179,6 @@ describe("parseVisualQaStderr", () => {
     expect(metrics.meanFrameDiff).toBeCloseTo(0.532, 3);
     expect(metrics.qaWarnings.some((w) => /frozen|slideshow/i.test(w))).toBe(true);
 
-    // 10 diff frames: 8 below 0.35 (80%) -> NOT frozen
     const notFrozenStderr = buildVisualQaStderr({
       mainFrames: Array.from({ length: 11 }, () => ({
         yavg: 128,
@@ -235,7 +232,6 @@ describe("parseVisualQaStderr", () => {
   });
 
   it("detects severe color cast on mid/bright footage while shadow floor max(avg, 64) protects dark footage", () => {
-    // Dark footage (YAVG = 10) with noticeable U shift (155) -> shadow floor keeps R/G/B >= 64 -> NO false cast
     const darkShiftedStderr = buildVisualQaStderr({
       mainFrames: [
         { yavg: 10, uavg: 155, vavg: 128, satmax: 35 },
@@ -249,7 +245,6 @@ describe("parseVisualQaStderr", () => {
     expect(darkMetrics.isDarkCompWithChroma).toBe(true);
     expect(darkMetrics.qaWarnings).toEqual([]);
 
-    // Mid/bright footage with severe green tint (YAVG = 130, UAVG = 90, VAVG = 90) -> HAS color cast
     const severeCastStderr = buildVisualQaStderr({
       mainFrames: [
         { yavg: 130, uavg: 90, vavg: 90, satmax: 70 },
@@ -362,7 +357,6 @@ describe("analyzeVideoVisualQa & analyzeClipQa (single-pass + stat-keyed LRU cac
 
     const runner = new FfmpegRunner({ spawnImpl });
 
-    // 1. First call: single FFmpeg decode pass
     const first = await analyzeVideoVisualQa(runner, clipPath);
     expect(invocations).toHaveLength(1);
     const call = invocations[0]!;
@@ -375,23 +369,19 @@ describe("analyzeVideoVisualQa & analyzeClipQa (single-pass + stat-keyed LRU cac
     expect(first.isFrozen).toBe(false);
     expect(first.meanLuma).toBeCloseTo((120 + 124 + 121) / 3, 2);
 
-    // 2. Second call on unchanged file: 0 FFmpeg spawns (cache hit)
     const second = await analyzeVideoVisualQa(runner, clipPath);
     expect(invocations).toHaveLength(1);
     expect(second).toEqual(first);
 
-    // Mutating returned warnings does not corrupt cached entry
     second.qaWarnings.push("caller-mutated");
     const third = await analyzeVideoVisualQa(runner, clipPath);
     expect(invocations).toHaveLength(1);
     expect(third.qaWarnings).toEqual([]);
 
-    // 3. Changing file size invalidates cache -> re-runs FFmpeg
     await writeFile(clipPath, Buffer.alloc(2048, 0x55));
     await analyzeVideoVisualQa(runner, clipPath);
     expect(invocations).toHaveLength(2);
 
-    // 4. Changing mtimeMs (with same size) invalidates cache -> re-runs FFmpeg
     const futureSec = Math.floor(Date.now() / 1000) + 120;
     await utimes(clipPath, futureSec, futureSec);
     await analyzeVideoVisualQa(runner, clipPath);
@@ -455,7 +445,6 @@ describe("analyzeVideoVisualQa & analyzeClipQa (single-pass + stat-keyed LRU cac
     expect(qa.qaWarnings?.some((w) => /frozen|slideshow/i.test(w))).toBe(true);
     expect(qa.qaWarnings?.some((w) => /clipping|true peak/i.test(w))).toBe(true);
 
-    // Repeated call hits cache -> 0 additional spawns
     const qaCached = await analyzeClipQa(runner, prober, clipPath);
     expect(commands).toHaveLength(3);
     expect(qaCached).toEqual(qa);
@@ -498,7 +487,6 @@ describe("analyzeVideoVisualQa & analyzeClipQa (single-pass + stat-keyed LRU cac
     expect(qa.isFrozen).toBe(false);
     expect(qa.meanLuma).toBeCloseTo(124, 2);
 
-    // Missing binary rethrows ERR_DEPENDENCY_MISSING cleanly
     clearClipQaCache();
     const missingBinSpawn: SpawnFn = vi.fn(() => {
       const fake = makeFakeChild();
@@ -515,7 +503,6 @@ describe("analyzeVideoVisualQa & analyzeClipQa (single-pass + stat-keyed LRU cac
       code: "ERR_DEPENDENCY_MISSING",
     });
 
-    // Missing ffprobe during loudness step also rethrows ERR_DEPENDENCY_MISSING cleanly
     clearClipQaCache();
     const missingProbeSpawn: SpawnFn = vi.fn((command) => {
       const fake = makeFakeChild();
@@ -538,7 +525,6 @@ describe("analyzeVideoVisualQa & analyzeClipQa (single-pass + stat-keyed LRU cac
       code: "ERR_DEPENDENCY_MISSING",
     });
 
-    // Empty filePath fails fast with ERR_INVALID_PARAMS
     await expect(analyzeVideoVisualQa(runner, "   ")).rejects.toMatchObject({
       code: "ERR_INVALID_PARAMS",
     });
@@ -575,11 +561,9 @@ describe("analyzeVideoVisualQa & analyzeClipQa (single-pass + stat-keyed LRU cac
     }
     expect(ffmpegCalls).toBe(65);
 
-    // Most recent file (index 64) should still be cached -> 0 spawns
     await analyzeVideoVisualQa(runner, filePaths[64]!);
     expect(ffmpegCalls).toBe(65);
 
-    // Oldest file (index 0) was evicted -> re-spawns FFmpeg
     await analyzeVideoVisualQa(runner, filePaths[0]!);
     expect(ffmpegCalls).toBe(66);
   }, 15_000);
@@ -617,7 +601,6 @@ describe("analyzeVideoVisualQa & analyzeClipQa (single-pass + stat-keyed LRU cac
       if (args.includes("-af")) {
         loudnessCalls += 1;
         if (loudnessCalls === 1) {
-          // Hang first loudness call so defaultTimeoutMs triggers ERR_TIMEOUT
           return fake.child;
         }
         queueMicrotask(() => {
@@ -643,7 +626,6 @@ describe("analyzeVideoVisualQa & analyzeClipQa (single-pass + stat-keyed LRU cac
     });
     const prober = new MediaProber(runner);
 
-    // 1. First call: visual succeeds and caches in visualQaCache, loudness hits transient ERR_TIMEOUT
     const first = await analyzeClipQa(runner, prober, clipPath);
     expect(first.integratedLufs).toBeNull();
     expect(first.truePeakDbtp).toBeNull();
@@ -651,7 +633,6 @@ describe("analyzeVideoVisualQa & analyzeClipQa (single-pass + stat-keyed LRU cac
     expect(visualCalls).toBe(1);
     expect(loudnessCalls).toBe(1);
 
-    // 2. Second call: clipQaCache was NOT poisoned -> retries loudness while reusing visualQaCache
     const second = await analyzeClipQa(runner, prober, clipPath);
     expect(second.integratedLufs).toBe(-14.2);
     expect(second.truePeakDbtp).toBe(-1.5);
@@ -659,7 +640,6 @@ describe("analyzeVideoVisualQa & analyzeClipQa (single-pass + stat-keyed LRU cac
     expect(visualCalls).toBe(1);
     expect(loudnessCalls).toBe(2);
 
-    // 3. Third call: valid combined summary is now cached -> 0 additional visual or loudness spawns
     const third = await analyzeClipQa(runner, prober, clipPath);
     expect(third).toEqual(second);
     expect(visualCalls).toBe(1);

@@ -270,10 +270,6 @@ function readActionField(params: unknown): string | undefined {
   return undefined;
 }
 
-/**
- * Resolves the dynamic permission tier for a Premiere Pro method and payload,
- * matching `PremiereCepHostAdapter.resolveMethodTier(method, params)`.
- */
 export function resolvePremiereToolTier(method: PremiereMethod, params?: unknown): PermissionTier {
   const action = readActionField(params);
 
@@ -444,9 +440,7 @@ async function emitProgressNotification(
         message,
       },
     });
-  } catch {
-    // Ignore progress delivery errors so clients that ignore progress never break tool calls.
-  }
+  } catch {}
 }
 
 interface PremiereJsonToolSpec<TResult> {
@@ -508,10 +502,6 @@ function registerPremiereJsonTool<TResult>(
   );
 }
 
-/**
- * Registers Premiere Pro MCP resources (live context) and forwards CEP push notifications
- * into MCP `notifications/resources/updated` events.
- */
 export function registerPremiereResources(server: McpServer, invoker: PremiereRpcInvoker): void {
   server.registerResource(
     "premiere_live_context",
@@ -565,17 +555,12 @@ export interface RegisterPremiereToolsOptions {
   visionHandoffDir?: string;
 }
 
-/**
- * Registers all 33 Premiere Pro MCP tools (25 Premiere Pro bridge tools + 8 local media/SFX tools).
- */
 export function registerPremiereTools(
   server: McpServer,
   invoker: PremiereRpcInvoker,
   mediaServices: PremiereMediaServices,
   options?: RegisterPremiereToolsOptions,
 ): void {
-  // ── 25 Premiere Pro Bridge Tools ────────────────────────────────────────────
-
   registerPremiereJsonTool(server, invoker, {
     name: "premiere_health_check",
     description:
@@ -1220,8 +1205,6 @@ export function registerPremiereTools(
       }
     },
   );
-
-  // ── 8 Local Media & SFX Engine Tools (no Premiere connection required) ─────
 
   server.registerTool(
     "media_probe",

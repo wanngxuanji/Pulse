@@ -93,9 +93,7 @@ function loadUxpModule(): UxpModuleLike | null {
       if (typeof mod === "object" && mod !== null) {
         return mod as UxpModuleLike;
       }
-    } catch {
-      // Try fallback require candidate.
-    }
+    } catch {}
   }
   return null;
 }
@@ -137,9 +135,7 @@ function saveConfig(config: SavedBridgeConfig): void {
   }
   try {
     storage.setItem(STORAGE_KEY, JSON.stringify(config));
-  } catch {
-    // Ignore quota/storage errors in restricted sandboxes.
-  }
+  } catch {}
 }
 
 function formatDuration(ms: number | undefined): string {
@@ -463,7 +459,6 @@ class PulseUxpPanelController {
       }
     }
 
-    // Live Context Bar
     const liveSeq = this.getEl("live-seq");
     const liveTc = this.getEl("live-tc");
     const liveSel = this.getEl("live-selection");
@@ -483,7 +478,6 @@ class PulseUxpPanelController {
       }
     }
 
-    // Pending Approval Card
     const approvalCard = this.getEl("approval-card");
     const approval = snap?.pendingApproval ?? null;
     if (approvalCard) {
@@ -507,7 +501,6 @@ class PulseUxpPanelController {
       }
     }
 
-    // Pairing Box
     const pairingBox = this.getEl("pairing-active");
     const pairing = snap?.activePairing ?? null;
     if (pairingBox) {
@@ -526,7 +519,6 @@ class PulseUxpPanelController {
       }
     }
 
-    // Paired Agents List
     const agentsList = this.getEl("paired-agents-list");
     if (agentsList) {
       agentsList.innerHTML = "";
@@ -555,7 +547,6 @@ class PulseUxpPanelController {
       }
     }
 
-    // Safety Toggles
     const confirmToggle = this.getInput("toggle-confirm-mutations");
     const destructiveToggle = this.getInput("toggle-allow-destructive");
     if (confirmToggle) {
@@ -567,7 +558,6 @@ class PulseUxpPanelController {
       destructiveToggle.disabled = !isConnected;
     }
 
-    // Action Log
     const logList = this.getEl("action-log-list");
     if (logList) {
       logList.innerHTML = "";

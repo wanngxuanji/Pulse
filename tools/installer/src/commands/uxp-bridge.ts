@@ -37,11 +37,6 @@ function waitForAbort(signal: AbortSignal): Promise<void> {
   });
 }
 
-/**
- * Starts the local Node.js `PulseUxpBridge` sidecar for Adobe Premiere Pro 25.6+ UXP,
- * notifies `onReady` with secret-free status metadata, waits until `signal` aborts (if provided),
- * and stops the bridge cleanly so `uxp-bridge-session.json` is removed.
- */
 export async function runUxpBridge(
   options: RunUxpBridgeOptions = {},
 ): Promise<PulseUxpBridgeStatus> {
@@ -102,7 +97,6 @@ export async function runUxpBridge(
   return status;
 }
 
-/** Formats a concise, secret-free human summary of a running `PulseUxpBridge`. */
 export function formatUxpBridgeStatus(status: PulseUxpBridgeStatus): string {
   const lines = [
     "Pulse UXP Bridge listening:",

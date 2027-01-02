@@ -107,7 +107,6 @@ describe("captureKeyframesBatch", () => {
     expect(call.args).toContain("-protocol_whitelist");
     expect(call.args).toContain("file,pipe");
 
-    // Verify repeated -ss <t> -i <file> input pairs
     const ssIndices = call.args
       .map((arg, idx) => (arg === "-ss" ? idx : -1))
       .filter((idx) => idx >= 0);
@@ -118,7 +117,6 @@ describe("captureKeyframesBatch", () => {
     expect(call.args[ssIndices[1]! + 1]).toBe("2.25");
     expect(call.args[ssIndices[2]! + 1]).toBe("5");
 
-    // Verify -map <i>:v:0 -frames:v 1 -vf scale=640:-2 per output
     expect(call.args).toContain("0:v:0");
     expect(call.args).toContain("1:v:0");
     expect(call.args).toContain("2:v:0");
@@ -148,13 +146,11 @@ describe("captureKeyframesBatch", () => {
       void (async () => {
         const outputs = extractOutputPngArgs(args);
         if (calls.length === 1) {
-          // Batch call writes frame 0 and frame 2, writes 0 bytes for frame 1
           await writeFile(outputs[0]!, Buffer.alloc(100, 0xaa));
           await writeFile(outputs[1]!, Buffer.alloc(0));
           await writeFile(outputs[2]!, Buffer.alloc(300, 0xcc));
           fake.close(0);
         } else {
-          // Fallback call for frame 1 only
           await writeFile(outputs[0]!, Buffer.alloc(200, 0xbb));
           fake.close(0);
         }
@@ -166,7 +162,7 @@ describe("captureKeyframesBatch", () => {
     const result = await captureKeyframesBatch(runner, sourcePath, [1, 3.5, 7], { outputDir });
 
     expect(calls).toHaveLength(2);
-    // Fallback call targets only timestamp 3.5 without multi-input -map
+
     expect(calls[1]).toContain("-ss");
     expect(calls[1]![calls[1]!.indexOf("-ss") + 1]).toBe("3.5");
     expect(calls[1]).toContain("-frames:v");
@@ -189,7 +185,6 @@ describe("captureKeyframesBatch", () => {
         await Promise.resolve();
         const outputs = extractOutputPngArgs(args);
         if (outputs.length > 1) {
-          // Single-call batch fails
           fake.stderr.write("batch filter error");
           fake.close(1);
           return;
@@ -207,12 +202,11 @@ describe("captureKeyframesBatch", () => {
 
     const runner = new FfmpegRunner({ spawnImpl });
     const recovered = await captureKeyframesBatch(runner, sourcePath, [0, 2], { outputDir });
-    expect(calls).toHaveLength(3); // 1 failed batch + 2 fallback calls
+    expect(calls).toHaveLength(3);
     expect(recovered.usedFallback).toBe(true);
     expect(recovered.warnings.length).toBeGreaterThan(0);
     expect(recovered.totalBytes).toBe(300);
 
-    // Now fail fallback on frame 1 -> must clean up frame 0 and throw ERR_HOST_EXECUTION
     const failDir = path.join(tempDir, "fail-fallback");
     failFallback = true;
     await expect(
@@ -224,7 +218,6 @@ describe("captureKeyframesBatch", () => {
     const remaining = await readdir(failDir);
     expect(remaining).toEqual([]);
 
-    // Also fail-closed and clean up if fallback exits 0 but writes a 0-byte file
     const emptyFallbackDir = path.join(tempDir, "empty-fallback");
     const emptyFallbackSpawn: SpawnFn = vi.fn((_command, args) => {
       const fake = makeFakeChild();
@@ -265,7 +258,6 @@ describe("captureKeyframesBatch", () => {
         await Promise.resolve();
         const outputs = extractOutputPngArgs(args);
         if (outputs.length > 1) {
-          // Batch invocation writes non-empty partial/truncated files before failing non-zero
           await writeFile(outputs[0]!, corruptPayload);
           await writeFile(outputs[1]!, corruptPayload);
           fake.stderr.write("error writing PNG stream");
@@ -282,7 +274,6 @@ describe("captureKeyframesBatch", () => {
     const runner = new FfmpegRunner({ spawnImpl });
     const result = await captureKeyframesBatch(runner, sourcePath, [0.5, 2.0], { outputDir });
 
-    // Must run 1 failed batch + 2 per-frame fallback calls (not trust the truncated batch files)
     expect(calls).toHaveLength(3);
     expect(result.usedFallback).toBe(true);
     expect(result.warnings.length).toBeGreaterThan(0);
@@ -306,7 +297,6 @@ describe("captureKeyframesBatch", () => {
     });
     const runner = new FfmpegRunner({ spawnImpl });
 
-    // Single frame cap exceeded (1000 > 500)
     const frameCapDir = path.join(tempDir, "frame-cap");
     let frameErr: unknown;
     try {
@@ -326,7 +316,6 @@ describe("captureKeyframesBatch", () => {
     });
     expect(await readdir(frameCapDir)).toEqual([]);
 
-    // Total batch cap exceeded (3 * 1000 = 3000 > 2500, while each frame <= 1500)
     const totalCapDir = path.join(tempDir, "total-cap");
     let totalErr: unknown;
     try {
@@ -366,7 +355,6 @@ describe("captureKeyframesBatch", () => {
     });
     expect(missingCalls).toBe(1);
 
-    // Timeout via pre-aborted signal -> 0 spawns or immediate ERR_TIMEOUT, no fallback loop
     let timeoutCalls = 0;
     const slowSpawn: SpawnFn = vi.fn(() => {
       timeoutCalls += 1;
@@ -389,7 +377,6 @@ describe("captureKeyframesBatch", () => {
   });
 
   it("treats aborted AbortSignal as non-retryable and never spawns per-frame fallback processes", async () => {
-    // Case 1: signal aborts just as batch FFmpeg exits non-zero (race with ERR_HOST_EXECUTION)
     const abortCtrl1 = new AbortController();
     let calls1 = 0;
     const raceFailDir = path.join(tempDir, "abort-race-fail");
@@ -417,7 +404,6 @@ describe("captureKeyframesBatch", () => {
     expect(calls1).toBe(1);
     expect(await readdir(raceFailDir)).toEqual([]);
 
-    // Case 2: signal aborts after batch FFmpeg exits 0 with a missing frame (before fallback loop)
     const abortCtrl2 = new AbortController();
     let calls2 = 0;
     const raceMissingDir = path.join(tempDir, "abort-race-missing");
@@ -429,7 +415,7 @@ describe("captureKeyframesBatch", () => {
         if (outputs[0]) {
           await writeFile(outputs[0], Buffer.alloc(64, 0xbb));
         }
-        // Leave outputs[1] missing, then abort signal right as batch completes
+
         fake.close(0);
         abortCtrl2.abort();
       })();
@@ -491,7 +477,6 @@ describe("captureKeyframesBatch", () => {
 
     expect(spawnImpl).not.toHaveBeenCalled();
 
-    // Verify filenamePrefix sanitization prevents path traversal
     const sanitizedSpawn: SpawnFn = vi.fn((_command, args) => {
       const fake = makeFakeChild();
       void (async () => {

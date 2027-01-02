@@ -67,7 +67,7 @@ function buildTestPng(
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(width, 0);
   ihdr.writeUInt32BE(height, 4);
-  ihdr[8] = 8; // bitDepth
+  ihdr[8] = 8;
   ihdr[9] = colorType;
   ihdr[10] = 0;
   ihdr[11] = 0;
@@ -122,25 +122,22 @@ function decodeOutputPng(buf: Buffer): { width: number; height: number; pixels: 
 
 describe("compositePngOverBackground", () => {
   it("composites straight RGBA over default black and custom RGB across all 5 PNG filter types", () => {
-    // 2x5 image so each row exercises one of filters 0..4
     const width = 2;
     const height = 5;
     const rgba = new Uint8Array([
-      // Row 0 (None): fully opaque red, fully transparent
       255, 0, 0, 255, 100, 200, 50, 0,
-      // Row 1 (Sub): 50% green, 25% blue
+
       0, 200, 0, 128, 0, 0, 200, 64,
-      // Row 2 (Up): 75% white, 100% dark gray
+
       255, 255, 255, 191, 40, 50, 60, 255,
-      // Row 3 (Average): semi-transparent orange & cyan
+
       240, 120, 20, 100, 10, 220, 230, 150,
-      // Row 4 (Paeth): mixed alpha
+
       180, 90, 45, 200, 15, 30, 240, 50,
     ]);
 
     const inputPng = buildTestPng(width, height, 6, rgba, [0, 1, 2, 3, 4]);
 
-    // Default black background [0, 0, 0]
     const overBlack = compositePngOverBackground(inputPng);
     const decodedBlack = decodeOutputPng(overBlack);
     expect(decodedBlack.width).toBe(width);
@@ -157,7 +154,6 @@ describe("compositePngOverBackground", () => {
       expect(decodedBlack.pixels[i + 3]).toBe(255);
     }
 
-    // Custom background [20, 100, 220]
     const bg: [number, number, number] = [20, 100, 220];
     const overCustom = compositePngOverBackground(inputPng, bg);
     const decodedCustom = decodeOutputPng(overCustom);
@@ -190,7 +186,7 @@ describe("compositePngOverBackground", () => {
 
     const validRgba = buildTestPng(1, 1, 6, new Uint8Array([10, 20, 30, 128]));
     const corrupted = Buffer.from(validRgba);
-    corrupted[corrupted.length - 1] = (corrupted[corrupted.length - 1] ?? 0) ^ 0xff; // Break IEND CRC
+    corrupted[corrupted.length - 1] = (corrupted[corrupted.length - 1] ?? 0) ^ 0xff;
     expect(() => compositePngOverBackground(corrupted)).toThrow(PulseError);
 
     expect(() => compositePngOverBackground(validRgba, [300, 0, 0])).toThrow(PulseError);
@@ -199,15 +195,14 @@ describe("compositePngOverBackground", () => {
 
   it("fails closed with ERR_INVALID_PARAMS on decompression bomb oversized IDAT payload", () => {
     const ihdr = Buffer.alloc(13);
-    ihdr.writeUInt32BE(1, 0); // width = 1
-    ihdr.writeUInt32BE(1, 4); // height = 1
-    ihdr[8] = 8; // bitDepth
-    ihdr[9] = 6; // RGBA -> expected decompressed size = 5 bytes
+    ihdr.writeUInt32BE(1, 0);
+    ihdr.writeUInt32BE(1, 4);
+    ihdr[8] = 8;
+    ihdr[9] = 6;
     ihdr[10] = 0;
     ihdr[11] = 0;
     ihdr[12] = 0;
 
-    // Highly compressible 100 KB zero payload in a 1x1 PNG
     const oversizedCompressed = deflateSync(Buffer.alloc(100_000, 0));
     const bombPng = Buffer.concat([
       PNG_SIG,
@@ -245,7 +240,6 @@ describe("compositePngOverBackground", () => {
       return Buffer.concat(chunks);
     };
 
-    // Invalid colorType 99
     expect(() => compositePngOverBackground(makeRawPng(99, true))).toThrow(PulseError);
     try {
       compositePngOverBackground(makeRawPng(99, true));
@@ -253,7 +247,6 @@ describe("compositePngOverBackground", () => {
       expect((err as PulseError).code).toBe("ERR_INVALID_PARAMS");
     }
 
-    // colorType 2 (RGB) missing IDAT
     expect(() => compositePngOverBackground(makeRawPng(2, false))).toThrow(PulseError);
     try {
       compositePngOverBackground(makeRawPng(2, false));
@@ -261,7 +254,6 @@ describe("compositePngOverBackground", () => {
       expect((err as PulseError).code).toBe("ERR_INVALID_PARAMS");
     }
 
-    // colorType 4 (Grayscale+Alpha) rejected rather than passed through uncomposited
     expect(() => compositePngOverBackground(makeRawPng(4, true))).toThrow(PulseError);
     try {
       compositePngOverBackground(makeRawPng(4, true));

@@ -153,7 +153,6 @@ async function readDiscoveryMapLenient(filePath: string): Promise<DiscoveryMap> 
   return map;
 }
 
-/** Atomically merges an endpoint record into `endpoints.json` under a cross-process lockfile. */
 export async function writeEndpointDiscovery(
   filePath: string,
   entry: EndpointRecord,
@@ -194,7 +193,6 @@ export async function writeEndpointDiscovery(
   }
 }
 
-/** Reads an endpoint record for `app`; returns `null` when missing, corrupt, or invalid. */
 export async function readEndpointDiscovery(
   filePath: string,
   app: PulseAppId,

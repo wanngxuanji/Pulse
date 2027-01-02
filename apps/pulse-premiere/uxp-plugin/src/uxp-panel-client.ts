@@ -251,12 +251,6 @@ function attachSocketListeners(
   };
 }
 
-/**
- * UXP-sandbox-safe WebSocket client running inside Adobe Premiere Pro 25.6+ UXP V8.
- * Performs mutual HMAC-SHA256 authentication with the local `PulseUxpBridge` sidecar,
- * dispatches RPC calls to `PremiereUxpHostAdapter`, streams panel state snapshots,
- * and pushes adaptive live-context updates. Zero `node:*` imports.
- */
 export class UxpPanelClient {
   private readonly bridgeUrl: string;
   private readonly bridgeSecret: string;
@@ -349,9 +343,7 @@ export class UxpPanelClient {
     for (const listener of this.connectionStateListeners) {
       try {
         listener(event);
-      } catch {
-        // Isolate subscriber exceptions from transport handling.
-      }
+      } catch {}
     }
   }
 
@@ -360,9 +352,7 @@ export class UxpPanelClient {
     for (const listener of this.panelStateListeners) {
       try {
         listener(snapshot);
-      } catch {
-        // Isolate subscriber exceptions from transport handling.
-      }
+      } catch {}
     }
   }
 
@@ -444,9 +434,7 @@ export class UxpPanelClient {
           if (ws.readyState !== WS_CLOSED) {
             ws.close(closeCode ?? 1000, err.code);
           }
-        } catch {
-          // Ignore close errors during teardown.
-        }
+        } catch {}
         reject(err);
       };
 
@@ -477,7 +465,6 @@ export class UxpPanelClient {
           return;
         }
         if (msg.type === "uxp_error") {
-          // Informational/transport error from bridge after ready; no-op unless socket closes.
           return;
         }
       };
@@ -951,7 +938,6 @@ export class UxpPanelClient {
         this.sendRaw(this.socket, eventMsg);
       }
     } catch {
-      // Non-fatal: keep polling on schedule when Premiere has no open project yet.
       this.consecutiveUnchangedPolls += 1;
     } finally {
       this.pollInFlight = false;
@@ -987,9 +973,7 @@ export class UxpPanelClient {
     if (ws !== null && ws.readyState !== WS_CLOSED) {
       try {
         ws.close(1000, "UXP panel disconnecting");
-      } catch {
-        // Ignore teardown errors on already-closed sockets.
-      }
+      } catch {}
     }
 
     if (wasConnected) {

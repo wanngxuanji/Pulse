@@ -42,7 +42,6 @@ function lookupQeEffect(
   mediaType: string,
   name: string,
 ): PremiereQeEffect | null {
-  // Probe directly first — getVideoEffectList() can be incomplete or localized
   var direct: PremiereQeEffect | null | undefined = null;
   if (mediaType === "audio") {
     if (typeof qeProj.getAudioEffectByName === "function") {
@@ -590,7 +589,6 @@ export function handleApplyEffectOrTransition(
     var beforeCount = domClip.components ? domClip.components.numItems : 0;
 
     if (action === "remove") {
-      // Preflight block on requested intrinsic name before touching QE DOM
       if (isIntrinsicComponentName(name, "")) {
         throw makeHostError(
           "ERR_INVALID_PARAMS",
@@ -598,7 +596,6 @@ export function handleApplyEffectOrTransition(
         );
       }
 
-      // Also catch localized DOM displayNames whose matchName is intrinsic (e.g. Bewegung / AE.ADBE Motion)
       var domCandidate = findMatchingDomComponent(domClip, name);
       if (domCandidate) {
         var domCandName = "";
@@ -700,7 +697,6 @@ export function handleApplyEffectOrTransition(
         throw makeHostError("ERR_HOST_EXECUTION", "Effect not found on clip to remove: " + name);
       }
 
-      // Remove strictly highest-index-first to prevent index shifting
       var rmUndoBefore = readUndoStackIndex();
       for (var ri = matchedIndices.length - 1; ri >= 0; ri -= 1) {
         var targetQeComp = matchedComps[ri]!;
@@ -787,7 +783,6 @@ export function handleApplyEffectOrTransition(
       );
     }
 
-    // action === "apply"
     var startTicks = readTimeTicks(domClip.start);
 
     var q = ensureQe();
@@ -863,7 +858,6 @@ export function handleApplyEffectOrTransition(
     );
   }
 
-  // kind === "transition"
   if (action === "set") {
     throw makeHostError(
       "ERR_INVALID_PARAMS",
@@ -931,7 +925,6 @@ export function handleApplyEffectOrTransition(
     );
   }
 
-  // transition apply
   var atStart = true;
   var edgeLabel = "start";
   if (typeof params.edge !== "undefined") {
@@ -976,7 +969,6 @@ export function handleApplyEffectOrTransition(
   var cutTicks = atStart ? trStartTicks : readTimeTicks(targetTrClip.end);
   var cutTicksNum = Number(cutTicks);
 
-  // Occupied-cut preflight before calling QE addTransition()
   var existingTr = findTransitionAtCut(domTrack, cutTicksNum, frameTicks);
   if (existingTr !== null) {
     var existingTrName = String(existingTr.name || existingTr.displayName || "unknown");
@@ -996,7 +988,6 @@ export function handleApplyEffectOrTransition(
     );
   }
 
-  // Source-handle preflight when durationSec is specified and source bounds are inspectable
   if (reqDurationSec !== null) {
     validateTransitionHandles(
       domTrack,
@@ -1095,9 +1086,7 @@ function readMediaEndSeconds(clip: PremiereTrackItem, clipOutSec: number | null)
   if (!item) {
     return null;
   }
-  // Only trust authoritative physical duration metadata (item.duration).
-  // projectItem.getOutPoint() returns the Source Monitor Out mark rather than physical file end,
-  // so trusting it without confirmed media duration can false-reject valid edits/trims.
+
   if (item.duration) {
     var durSec = readOptionalTimeSeconds(item.duration);
     if (durSec !== null && durSec > 0) {
@@ -1182,7 +1171,6 @@ function validateTransitionHandles(
   var adjacent = findAdjacentClipAtCut(domTrack, targetClip, cutTicksNum, frameTicks, atStart);
 
   if (adjacent !== null) {
-    // Two-sided abutting cut: centered transition requires half duration on each side
     var neededHandleSec = reqDurationSec / 2;
     var outgoingClip = atStart ? adjacent : targetClip;
     var incomingClip = atStart ? targetClip : adjacent;
@@ -1225,7 +1213,6 @@ function validateTransitionHandles(
     return;
   }
 
-  // Open-ended single-sided fade-in / fade-out: fits inside visible clip duration without needing off-clip handles
   var clipStartSec = readOptionalTimeSeconds(targetClip.start);
   var clipEndSec = readOptionalTimeSeconds(targetClip.end);
   if (clipStartSec !== null && clipEndSec !== null && clipEndSec > clipStartSec) {
@@ -1381,7 +1368,6 @@ export function handleCreateCaptionTrack(params: Record<string, unknown>): Recor
     throw makeHostError("ERR_HOST_EXECUTION", "Imported SRT project item not found: " + srtPath);
   }
 
-  // Omit argument 3 when formatCode is undefined so Premiere defaults to Subtitle format
   var created: boolean;
   if (typeof params.formatCode === "number") {
     created = Boolean(seq.createCaptionTrack(item, startSec, Math.floor(params.formatCode)));
@@ -1804,7 +1790,6 @@ export function handlePlaceMogrt(params: Record<string, unknown>): Record<string
   var resolvedClipIndex = -1;
 
   if (seq.videoTracks && typeof seq.videoTracks.numTracks === "number") {
-    // Check expected track first, then scan all video tracks
     var checkTracks: number[] = [];
     if (videoTrackOffset < seq.videoTracks.numTracks) {
       checkTracks.push(videoTrackOffset);

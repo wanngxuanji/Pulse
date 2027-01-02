@@ -367,9 +367,7 @@ async function prunePreviewDirectory(previewDir: string, keepPath?: string): Pro
       try {
         const stat = await fs.stat(fullPath);
         candidates.push({ fullPath, mtimeMs: stat.mtimeMs });
-      } catch {
-        // Ignore files removed concurrently
-      }
+      } catch {}
     }
 
     if (candidates.length <= MAX_PREVIEW_FILES) {
@@ -384,9 +382,7 @@ async function prunePreviewDirectory(previewDir: string, keepPath?: string): Pro
       }
       await fs.unlink(item.fullPath).catch(() => undefined);
     }
-  } catch {
-    // Non-fatal cleanup
-  }
+  } catch {}
 }
 
 async function runDefaultClipQa(filePath: string): Promise<CaptureClipQaSummary> {
@@ -555,9 +551,6 @@ function readActionField(params: unknown): string | undefined {
   return undefined;
 }
 
-/**
- * Authoritative server-side permission tier resolver for Adobe Premiere Pro RPC methods.
- */
 export function resolvePremiereMethodTier(method: string, params?: unknown): PermissionTier {
   const action = readActionField(params);
 
@@ -606,7 +599,7 @@ export function resolvePremiereMethodTier(method: string, params?: unknown): Per
             if (typeof stepMethod !== "string") {
               continue;
             }
-            // Fail closed on nested batch_execute (also rejected by Zod + host) without recursing
+
             if (stepMethod === PREMIERE_METHODS.BATCH_EXECUTE) {
               return "destructive";
             }
@@ -742,18 +735,11 @@ async function resolveDefaultHostJsxPath(): Promise<string> {
     try {
       await fs.access(candidate);
       return candidate;
-    } catch {
-      // try next candidate
-    }
+    } catch {}
   }
   return candidates[0]!;
 }
 
-/**
- * CEP ExtendScript host adapter for Adobe Premiere Pro 2025 (v25.x).
- * Bootstraps the compiled ES3 host once via `$.evalFile` guarded by SHA-256 hash
- * and enforces a non-wedging `evalScriptBusy` lock across timeouts.
- */
 export class PremiereCepHostAdapter implements HostAdapter {
   private readonly evalScript: EvalScriptFn;
   private readonly configuredHostJsxPath?: string;
@@ -937,7 +923,7 @@ export class PremiereCepHostAdapter implements HostAdapter {
 
     const deadlineMs = Date.now() + this.captureTimeoutMs;
     await fs.mkdir(this.tempDir, { recursive: true });
-    // Dot-free basename because Premiere QE exportFramePNG appends ".png" at first dot
+
     const outputStem = path.join(this.tempDir, `pulseframe_${randomUUID().replace(/-/g, "")}`);
     const expectedPngPath = `${outputStem}.png`;
 
@@ -1113,9 +1099,7 @@ export class PremiereCepHostAdapter implements HostAdapter {
         playheadSec = parsed.data.playheadSec;
         seqDurationSec = parsed.data.sequence.durationSec;
       }
-    } catch {
-      // Fall back to requested defaults if timeline introspection is unavailable
-    }
+    } catch {}
 
     const dur = Math.min(30, params.durationSec);
     let startSec: number;
@@ -1295,9 +1279,6 @@ export class PremiereCepHostAdapter implements HostAdapter {
         }
         return validated.data;
       } catch (err) {
-        // Review Focus #1: Always remove any partial/corrupt temp .mp4 on export failure,
-        // but preserve a pre-existing caller-supplied outputPath if invokeHost rejected
-        // before exportAsMediaDirect could run.
         const isPreInvocationRejection =
           err instanceof PulseError &&
           (err.code === "ERR_INVALID_PARAMS" ||
@@ -1498,7 +1479,6 @@ export class PremiereCepHostAdapter implements HostAdapter {
       throw new PulseError("ERR_TIMEOUT", "Host execution aborted");
     }
 
-    // Non-wedging lock: reject immediately while a prior native PlugPlug callback is still pending
     if (this.evalScriptBusy) {
       throw new PulseError("ERR_HOST_EXECUTION", HOST_BUSY_ERROR_MESSAGE);
     }
@@ -1507,7 +1487,7 @@ export class PremiereCepHostAdapter implements HostAdapter {
     if (signal?.aborted) {
       throw new PulseError("ERR_TIMEOUT", "Host execution aborted");
     }
-    // Re-check synchronously after async bootstrap load to eliminate TOCTOU race
+
     if (this.evalScriptBusy) {
       throw new PulseError("ERR_HOST_EXECUTION", HOST_BUSY_ERROR_MESSAGE);
     }
@@ -1535,8 +1515,6 @@ export class PremiereCepHostAdapter implements HostAdapter {
       throw syncErr;
     }
 
-    // Defer post-callback continuation via setTimeout(..., 0) so Node I/O never runs synchronously
-    // inside the PlugPlug callback stack, and ONLY release evalScriptBusy when nativePromise settles.
     const deferredPromise = new Promise<string>((resolve, reject) => {
       nativePromise.then(
         (value) => {
@@ -1553,7 +1531,7 @@ export class PremiereCepHostAdapter implements HostAdapter {
         },
       );
     });
-    // Prevent unhandled rejection if nativePromise settles after raceTimeout already rejected
+
     deferredPromise.catch(() => undefined);
 
     const rawResponse = await raceTimeout(deferredPromise, timeoutMs, method, signal);

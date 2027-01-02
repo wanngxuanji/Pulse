@@ -227,10 +227,6 @@ function setFontCapsOptionSafe(doc: AeTextDocument, mode: "normal" | "all" | "sm
   }
 }
 
-/**
- * Resets sticky After Effects Character/Paragraph panel defaults on a newly created
- * TextDocument so prior user styles never leak into generated text layers.
- */
 export function resetNeutralTextDocument(doc: AeTextDocument, textValue: string): void {
   doc.text = textValue;
   doc.applyFill = true;
@@ -246,15 +242,10 @@ export function resetNeutralTextDocument(doc: AeTextDocument, textValue: string)
   if (leftJust !== null) {
     doc.justification = leftJust;
   }
-  // Never write strokeWidth/strokeColor when disabling stroke: writing them re-enables applyStroke in AE
+
   doc.applyStroke = false;
 }
 
-/**
- * Applies text content and typography properties to an AE TextDocument.
- * Explicitly sets `autoLeading = false` BEFORE `leading` and enables
- * `applyStroke = true` BEFORE assigning stroke color/width when stroke fields are supplied.
- */
 export function applyTextStyleToDocument(
   doc: AeTextDocument,
   style: Record<string, unknown>,
@@ -289,7 +280,6 @@ export function applyTextStyleToDocument(
   var hasStrokeWidth =
     typeof style.strokeWidth === "number" && isFinite(style.strokeWidth) && style.strokeWidth >= 0;
   if (style.applyStroke === false) {
-    // Skip strokeColor/strokeWidth when disabling stroke so AE never auto-re-enables applyStroke
     doc.applyStroke = false;
     applied.push("applyStroke");
   } else {

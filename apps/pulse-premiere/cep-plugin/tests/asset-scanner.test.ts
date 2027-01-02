@@ -64,25 +64,25 @@ function buildSyntheticZip(entries: SyntheticZipEntry[]): Buffer {
     const uncompressedSize = entry.spoofedUncompressedSize ?? entry.content.length;
 
     const lfh = Buffer.alloc(30);
-    lfh.writeUInt32LE(0x04034b50, 0); // local file header signature
-    lfh.writeUInt16LE(20, 4); // version needed
-    lfh.writeUInt16LE(0x0800, 6); // UTF-8 flag
+    lfh.writeUInt32LE(0x04034b50, 0);
+    lfh.writeUInt16LE(20, 4);
+    lfh.writeUInt16LE(0x0800, 6);
     lfh.writeUInt16LE(method, 8);
-    lfh.writeUInt16LE(0, 10); // mod time
-    lfh.writeUInt16LE(0, 12); // mod date
+    lfh.writeUInt16LE(0, 10);
+    lfh.writeUInt16LE(0, 12);
     lfh.writeUInt32LE(crc, 14);
     lfh.writeUInt32LE(compressed.length, 18);
     lfh.writeUInt32LE(uncompressedSize, 22);
     lfh.writeUInt16LE(nameBuf.length, 26);
-    lfh.writeUInt16LE(0, 28); // extra len
+    lfh.writeUInt16LE(0, 28);
 
     localParts.push(lfh, nameBuf, compressed);
 
     const cdh = Buffer.alloc(46);
-    cdh.writeUInt32LE(0x02014b50, 0); // central directory header signature
-    cdh.writeUInt16LE(20, 4); // version made by
-    cdh.writeUInt16LE(20, 6); // version needed
-    cdh.writeUInt16LE(0x0800, 8); // UTF-8 flag
+    cdh.writeUInt32LE(0x02014b50, 0);
+    cdh.writeUInt16LE(20, 4);
+    cdh.writeUInt16LE(20, 6);
+    cdh.writeUInt16LE(0x0800, 8);
     cdh.writeUInt16LE(method, 10);
     cdh.writeUInt16LE(0, 12);
     cdh.writeUInt16LE(0, 14);
@@ -90,11 +90,11 @@ function buildSyntheticZip(entries: SyntheticZipEntry[]): Buffer {
     cdh.writeUInt32LE(compressed.length, 20);
     cdh.writeUInt32LE(uncompressedSize, 24);
     cdh.writeUInt16LE(nameBuf.length, 28);
-    cdh.writeUInt16LE(0, 30); // extra len
-    cdh.writeUInt16LE(0, 32); // comment len
-    cdh.writeUInt16LE(0, 34); // disk start
-    cdh.writeUInt16LE(0, 36); // internal attrs
-    cdh.writeUInt32LE(0, 38); // external attrs
+    cdh.writeUInt16LE(0, 30);
+    cdh.writeUInt16LE(0, 32);
+    cdh.writeUInt16LE(0, 34);
+    cdh.writeUInt16LE(0, 36);
+    cdh.writeUInt32LE(0, 38);
     cdh.writeUInt32LE(offset, 42);
 
     centralParts.push(cdh, nameBuf);
@@ -103,14 +103,14 @@ function buildSyntheticZip(entries: SyntheticZipEntry[]): Buffer {
 
   const centralDir = Buffer.concat(centralParts);
   const eocd = Buffer.alloc(22);
-  eocd.writeUInt32LE(0x06054b50, 0); // EOCD signature
-  eocd.writeUInt16LE(0, 4); // disk number
-  eocd.writeUInt16LE(0, 6); // start disk
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
   eocd.writeUInt16LE(entries.length, 8);
   eocd.writeUInt16LE(entries.length, 10);
   eocd.writeUInt32LE(centralDir.length, 12);
   eocd.writeUInt32LE(offset, 16);
-  eocd.writeUInt16LE(0, 20); // comment length
+  eocd.writeUInt16LE(0, 20);
 
   return Buffer.concat([...localParts, centralDir, eocd]);
 }
@@ -247,7 +247,6 @@ describe("Incremental asset index cache (premiere-assets-v1.json)", () => {
       "utf8",
     );
 
-    // 1. Cold scan populates cache
     const coldMisses: string[] = [];
     const coldRes = await scanLocalPremiereAssets({
       mogrtDirs: [mogrtDir],
@@ -257,15 +256,14 @@ describe("Incremental asset index cache (premiere-assets-v1.json)", () => {
       onCacheMiss: (p) => coldMisses.push(p),
     });
     expect(coldRes.warnings).toEqual([]);
-    expect(coldRes.assets).toHaveLength(9); // 5 mogrt + 2 lut + 2 preset
-    expect(coldMisses).toHaveLength(8); // 5 mogrt + 2 lut + 1 prfpset
+    expect(coldRes.assets).toHaveLength(9);
+    expect(coldMisses).toHaveLength(8);
 
     const rawCache = JSON.parse(await fs.readFile(cacheFilePath, "utf8")) as unknown;
     const parsedCache = PremiereAssetIndexCacheSchema.parse(rawCache);
     expect(parsedCache.version).toBe(1);
     expect(Object.keys(parsedCache.entries)).toHaveLength(8);
 
-    // 2. Warm rescan hits cache completely (zero re-inflates, < 100 ms)
     const warmMisses: string[] = [];
     const t0 = performance.now();
     const warmRes = await scanLocalPremiereAssets({
@@ -280,7 +278,6 @@ describe("Incremental asset index cache (premiere-assets-v1.json)", () => {
     expect(warmRes.assets).toEqual(coldRes.assets);
     expect(elapsedMs).toBeLessThan(process.env.CI ? 1_000 : 100);
 
-    // 3. Modifying one .mogrt invalidates ONLY that entry
     const targetMogrt = mogrtPaths[0]!;
     await fs.writeFile(
       targetMogrt,
@@ -312,7 +309,6 @@ describe("Incremental asset index cache (premiere-assets-v1.json)", () => {
     expect(modMisses).toEqual([targetMogrt]);
     expect(modRes.assets.find((a) => a.path === targetMogrt)?.name).toBe("Title Card 1 Updated");
 
-    // 4. Partial scan (includeMogrt only) does NOT prune cached LUTs or presets
     await scanLocalPremiereAssets({
       mogrtDirs: [mogrtDir],
       includeMogrt: true,
@@ -325,7 +321,6 @@ describe("Incremental asset index cache (premiere-assets-v1.json)", () => {
     );
     expect(Object.keys(afterPartial.entries)).toHaveLength(8);
 
-    // 5. Deleting a .mogrt and a LUT prunes them from the cache on next full scan
     await fs.unlink(mogrtPaths[4]!);
     await fs.unlink(lutB);
     const prunedMisses: string[] = [];
@@ -337,13 +332,12 @@ describe("Incremental asset index cache (premiere-assets-v1.json)", () => {
       onCacheMiss: (p) => prunedMisses.push(p),
     });
     expect(prunedMisses).toEqual([]);
-    expect(prunedRes.assets).toHaveLength(7); // 4 mogrt + 1 lut + 2 preset
+    expect(prunedRes.assets).toHaveLength(7);
     const afterPrune = PremiereAssetIndexCacheSchema.parse(
       JSON.parse(await fs.readFile(cacheFilePath, "utf8")),
     );
-    expect(Object.keys(afterPrune.entries)).toHaveLength(6); // 4 mogrt + 1 lut + 1 prfpset
+    expect(Object.keys(afterPrune.entries)).toHaveLength(6);
 
-    // 6. Corrupt cache JSON rebuilds cleanly without failing scan
     await fs.writeFile(cacheFilePath, "{corrupt-json!!", "utf8");
     const rebuiltMisses: string[] = [];
     const rebuiltRes = await scanLocalPremiereAssets({
@@ -361,7 +355,6 @@ describe("Incremental asset index cache (premiere-assets-v1.json)", () => {
     );
     expect(Object.keys(rebuiltCache.entries)).toHaveLength(6);
 
-    // 7. cacheFilePath: null disables cache completely
     const disabledMisses: string[] = [];
     await scanLocalPremiereAssets({
       mogrtDirs: [mogrtDir],
@@ -516,7 +509,6 @@ describe("readMogrtManifest & .mogrt ZIP scanner", () => {
       },
     ]);
 
-    // Zero extracted files written to disk
     const filesAfter = (await fs.readdir(dir)).sort();
     expect(filesAfter).toEqual(filesBefore);
   });
@@ -524,7 +516,6 @@ describe("readMogrtManifest & .mogrt ZIP scanner", () => {
   it("skips ZIP bomb (> 4 MiB inflated), truncated/corrupt archives, >256 entries, and path traversal with warnings while sibling valid .mogrt still returns", async () => {
     const dir = await makeTempDir();
 
-    // 1. Valid sibling .mogrt
     const validPath = path.join(dir, "valid-title.mogrt");
     await fs.writeFile(
       validPath,
@@ -543,7 +534,6 @@ describe("readMogrtManifest & .mogrt ZIP scanner", () => {
       ]),
     );
 
-    // 2. Deflate ZIP bomb: 5 MiB of zeros (compresses to ~5 KiB) with spoofed small uncompressedSize
     const bombPayload = Buffer.alloc(5 * 1024 * 1024, 0x41);
     const bombPath = path.join(dir, "zip-bomb.mogrt");
     await fs.writeFile(
@@ -558,11 +548,9 @@ describe("readMogrtManifest & .mogrt ZIP scanner", () => {
       ]),
     );
 
-    // 3. Truncated / corrupt .mogrt
     const corruptPath = path.join(dir, "corrupt.mogrt");
     await fs.writeFile(corruptPath, Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00, 0x01, 0x02]));
 
-    // 4. Archive exceeding 256 entry cap
     const manyEntries: SyntheticZipEntry[] = [];
     for (let i = 0; i < 260; i += 1) {
       manyEntries.push({
@@ -574,7 +562,6 @@ describe("readMogrtManifest & .mogrt ZIP scanner", () => {
     const tooManyEntriesPath = path.join(dir, "too-many.mogrt");
     await fs.writeFile(tooManyEntriesPath, buildSyntheticZip(manyEntries));
 
-    // 5. Archive with path traversal entry alongside a valid definition.json
     const traversalPath = path.join(dir, "traversal.mogrt");
     await fs.writeFile(
       traversalPath,
@@ -606,13 +593,11 @@ describe("readMogrtManifest & .mogrt ZIP scanner", () => {
     expect(scanResult.assets[0]?.name).toBe("Valid Sibling Title");
     expect(scanResult.assets[0]?.path).toBe(validPath);
 
-    // Every bad archive produced a structured warning
     expect(scanResult.warnings.some((w) => w.includes("zip-bomb.mogrt"))).toBe(true);
     expect(scanResult.warnings.some((w) => w.includes("corrupt.mogrt"))).toBe(true);
     expect(scanResult.warnings.some((w) => w.includes("too-many.mogrt"))).toBe(true);
     expect(scanResult.warnings.some((w) => w.includes("traversal.mogrt"))).toBe(true);
 
-    // No extracted files written anywhere in dir
     const filesAfter = (await fs.readdir(dir)).sort();
     expect(filesAfter).toEqual(filesBefore);
   });
@@ -805,7 +790,6 @@ describe("ES3 host handleListInstalledEffects & PremiereCepHostAdapter integrati
       warnings: [],
     });
 
-    // Partial QE failure degrades to [] with warning instead of throwing
     const partialRes = runInVm({
       getVideoEffectList: () => ["Transform"],
       getAudioEffectList: () => {
@@ -821,7 +805,6 @@ describe("ES3 host handleListInstalledEffects & PremiereCepHostAdapter integrati
     expect(partialRes.data?.audioTransitions).toEqual(["Exponential Fade"]);
     expect((partialRes.data?.warnings as string[]).length).toBeGreaterThan(0);
 
-    // Missing QE degrades gracefully
     const noQeRes = runInVm(null);
     expect(noQeRes.ok).toBe(true);
     expect(noQeRes.data?.videoEffects).toEqual([]);
@@ -884,7 +867,6 @@ describe("ES3 host handleListInstalledEffects & PremiereCepHostAdapter integrati
       },
     });
 
-    // Full merged scan
     const allRaw = await adapter.execute(PREMIERE_METHODS.LIST_INSTALLED_ASSETS, {}, readCtx);
     const all = PremiereListInstalledAssetsResultSchema.parse(allRaw);
     expect(all.totalCount).toBe(8);
@@ -901,7 +883,6 @@ describe("ES3 host handleListInstalledEffects & PremiereCepHostAdapter integrati
       ]),
     );
 
-    // Filter by kinds (local-only avoids unnecessary QE call)
     evalScript.mockClear();
     const localOnlyRaw = await adapter.execute(
       PREMIERE_METHODS.LIST_INSTALLED_ASSETS,
@@ -913,7 +894,6 @@ describe("ES3 host handleListInstalledEffects & PremiereCepHostAdapter integrati
     expect(localOnly.assets.map((a) => a.kind)).toEqual(["mogrt", "preset"]);
     expect(localOnly.assets[0]?.controls).toHaveLength(1);
 
-    // Case-insensitive search across merged results + includeMogrtControls: false
     const searchedRaw = await adapter.execute(
       PREMIERE_METHODS.LIST_INSTALLED_ASSETS,
       { search: "neon", includeMogrtControls: false, maxResults: 2 },

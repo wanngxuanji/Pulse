@@ -224,7 +224,7 @@ describe("FfmpegRunner", () => {
     const killTreeImpl = vi.fn();
     const spawnImpl: SpawnFn = () => {
       const fake = createFakeChild(7777);
-      // Never emits close -> forces timeout
+
       return fake.child;
     };
 
@@ -280,7 +280,7 @@ describe("defaultKillProcessTree", () => {
         shell: false,
       },
     ]);
-    // Must NOT call child.kill("SIGKILL") synchronously before taskkill finishes
+
     expect(target.killSpy).not.toHaveBeenCalled();
 
     killerEmitter.emit("close", 0, null);
@@ -341,7 +341,7 @@ describe("computePartialSha256 and MediaProber", () => {
     const fileB = path.join(tempDir, "b.bin");
     const bufA = Buffer.alloc(80_000, 0x11);
     const bufB = Buffer.alloc(80_000, 0x11);
-    bufB[70_000] = 0x22; // Beyond 64 KB boundary
+    bufB[70_000] = 0x22;
     await writeFile(fileA, bufA);
     await writeFile(fileB, bufB);
 
@@ -350,7 +350,7 @@ describe("computePartialSha256 and MediaProber", () => {
     expect(hashA).toMatch(/^[0-9a-f]{64}$/);
     expect(hashA).toBe(hashB);
 
-    bufB[10] = 0x99; // Inside first 64 KB
+    bufB[10] = 0x99;
     await writeFile(fileB, bufB);
     const hashB2 = await computePartialSha256(fileB);
     expect(hashB2).not.toBe(hashA);
@@ -403,7 +403,6 @@ describe("computePartialSha256 and MediaProber", () => {
     expect(first.provenance.timebase).toEqual({ numerator: 30000, denominator: 1001 });
     expect(first.provenance.fps).toBeCloseTo(29.97, 2);
 
-    // Mutate file size -> cache miss
     await writeFile(mediaPath, Buffer.alloc(2048, 0x07));
     const third = await prober.probe(mediaPath);
     expect(ffprobeCalls).toBe(2);
@@ -417,7 +416,6 @@ describe("computePartialSha256 and MediaProber", () => {
     const spawnImpl: SpawnFn = () => {
       const fake = createFakeChild();
       void (async () => {
-        // Mutate file while ffprobe is running
         await writeFile(mediaPath, Buffer.alloc(2048, 0x09));
         fake.stdout.write(
           JSON.stringify({

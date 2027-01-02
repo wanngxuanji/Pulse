@@ -2,7 +2,7 @@ import { lstat } from "node:fs/promises";
 import path from "node:path";
 import { PulseError } from "@pulse/protocol";
 
-export const MAX_JSON_PLAN_BYTES = 2 * 1024 * 1024; // 2 MiB
+export const MAX_JSON_PLAN_BYTES = 2 * 1024 * 1024;
 
 export interface ParseBoundedJsonPlanOptions<T = unknown> {
   maxBytes?: number;
@@ -22,9 +22,9 @@ export interface MediaResolutionSource {
 }
 
 export interface ResolutionMatchOptions {
-  aspectRatioTolerance?: number; // default 0.02 (2% relative diff)
-  maxUpscaleFactor?: number; // default 2.0 (warn or error if target/source > 2x)
-  strict?: boolean; // default false: mismatches emit warnings; if true, mismatches become errors
+  aspectRatioTolerance?: number;
+  maxUpscaleFactor?: number;
+  strict?: boolean;
 }
 
 export interface ResolutionMatchResult {
@@ -70,10 +70,6 @@ async function tryLstat(filePath: string): Promise<Awaited<ReturnType<typeof lst
   }
 }
 
-/**
- * Decodes raw bytes strictly as UTF-8, stripping a single leading UTF-8 BOM if present,
- * rejecting any invalid UTF-8 byte sequence and any embedded NUL byte.
- */
 export function decodeStrictUtf8(input: Uint8Array | Buffer): string {
   if (!(input instanceof Uint8Array)) {
     throw new PulseError("ERR_INVALID_PARAMS", "Input must be a Uint8Array or Buffer");
@@ -96,10 +92,6 @@ export function decodeStrictUtf8(input: Uint8Array | Buffer): string {
   return decoded;
 }
 
-/**
- * Enforces a hard byte cap (default 2 MiB) BEFORE UTF-8 decoding and JSON parsing,
- * then strictly decodes UTF-8, rejects NUL bytes, parses JSON, and runs an optional validator.
- */
 export function parseBoundedJsonPlan<T = unknown>(
   input: string | Uint8Array | Buffer,
   opts: ParseBoundedJsonPlanOptions<T> = {},
@@ -159,11 +151,6 @@ export function parseBoundedJsonPlan<T = unknown>(
   return parsed as T;
 }
 
-/**
- * Preflights media source resolutions against a target canvas resolution.
- * Invalid dimensions or empty/NUL paths always produce errors. Aspect-ratio
- * mismatches and excessive upscaling produce warnings by default, or errors when `strict: true`.
- */
 export function validateResolutionMatch(
   target: CanvasResolution,
   sources: MediaResolutionSource[],
@@ -293,10 +280,6 @@ export function validateResolutionMatch(
   };
 }
 
-/**
- * Validates that an output path does not clobber an existing file by default (`overwrite: false`).
- * Symlinks and directories are ALWAYS refused even when `overwrite: true`.
- */
 export async function assertNoClobberOutputPath(
   outputPath: string,
   opts: AssertNoClobberOptions = {},
@@ -334,11 +317,6 @@ export async function assertNoClobberOutputPath(
   return resolved;
 }
 
-/**
- * Resolves a non-clobbering output path. Returns the resolved original path if absent,
- * otherwise tries `<stem>_1<ext>`, `<stem>_2<ext>`, ... up to `maxAttempts` (default 100).
- * Always refuses symlink or directory targets.
- */
 export async function resolveNoClobberOutputPath(
   outputPath: string,
   opts: ResolveNoClobberOptions = {},

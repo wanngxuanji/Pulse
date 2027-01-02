@@ -22,6 +22,7 @@ export default tseslint.config(
   ...tseslint.configs.recommended,
   {
     rules: {
+      "no-empty": ["error", { allowEmptyCatch: true }],
       "@typescript-eslint/no-unused-vars": [
         "error",
         {

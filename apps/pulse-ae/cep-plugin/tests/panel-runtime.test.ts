@@ -235,7 +235,6 @@ describe("AePanelRuntime", () => {
     clients.push(client);
     await client.connect();
 
-    // 1. Approve flow
     const approvePromise = client.request<{ name: string }, { comp: { name: string } }>(
       AE_METHODS.CREATE_COMP,
       { name: "ApprovedComp" },
@@ -256,11 +255,10 @@ describe("AePanelRuntime", () => {
     await waitFor(() =>
       runtime.getSnapshot().actionLogs.some((entry) => entry.status === "success"),
     );
-    // Ensure running -> success updates in place with no duplicate IDs
+
     const idsAfterApprove = runtime.getSnapshot().actionLogs.map((e) => e.id);
     expect(new Set(idsAfterApprove).size).toBe(idsAfterApprove.length);
 
-    // 2. Reject flow
     const rejectPromise = client.request(
       AE_METHODS.CREATE_COMP,
       { name: "RejectedComp" },
@@ -288,7 +286,6 @@ describe("AePanelRuntime", () => {
         ),
     ).toBe(true);
 
-    // 3. Approve All (5m) flow
     const approve5mPromise = client.request<{ name: string }, { comp: { name: string } }>(
       AE_METHODS.CREATE_COMP,
       { name: "WindowComp1" },
@@ -573,7 +570,6 @@ describe("AePanelRuntime", () => {
     clients.push(client);
     await client.connect();
 
-    // Spoofed tier: "read" on ae.create_comp must still trigger Confirm Mode as "mutate".
     const createPromise = client.request(
       AE_METHODS.CREATE_COMP,
       { name: "SpoofedComp" },
@@ -585,7 +581,6 @@ describe("AePanelRuntime", () => {
     runtime.resolveApproval(runtime.getSnapshot().pendingApproval!.requestId, "approve");
     await createPromise;
 
-    // Spoofed tier: "read" on ae.apply_effect must also be gated as "mutate" and rejected cleanly.
     const applyPromise = client
       .request(AE_METHODS.APPLY_EFFECT, { matchName: "ADBE Glo2" }, { tier: "read" })
       .catch((err: unknown) => err);
@@ -729,7 +724,7 @@ describe("AePanelRuntime", () => {
     });
     runtimes.push(runtime);
     const { port } = await runtime.start();
-    order.length = 0; // ignore initial startup rescan
+    order.length = 0;
     await runtime.startPairing("claude-code");
 
     const client = new PulseAgentClient({
@@ -751,7 +746,6 @@ describe("AePanelRuntime", () => {
     const rescanPromise = runtime.rescanEffects();
     const undoPromise = runtime.undoLast();
 
-    // Give microtasks a chance to expose any overlap if unserialized.
     await new Promise((resolve) => setTimeout(resolve, 25));
     expect(order).toEqual(["start:ae.create_comp"]);
 
@@ -868,7 +862,6 @@ describe("AePanelRuntime", () => {
     runtimes.push(runtime);
     await runtime.start();
 
-    // Tick 1: populates liveContext without pushing to actionLogs
     await vi.advanceTimersByTimeAsync(1_500);
     expect(pollCalls).toBe(1);
     expect(runtime.getSnapshot().actionLogs).toHaveLength(0);
@@ -881,7 +874,6 @@ describe("AePanelRuntime", () => {
       selectionLabels: ["Headline", "Accent Shape"],
     });
 
-    // Tick 2 starts a slow poll; ticks 3 & 4 must be skipped while in-flight
     currentTimecode = "00:00:04:00";
     await vi.advanceTimersByTimeAsync(1_500);
     expect(pollCalls).toBe(2);
@@ -894,27 +886,23 @@ describe("AePanelRuntime", () => {
     }
     expect(runtime.getSnapshot().liveContext?.timecode).toBe("00:00:04:00");
 
-    // Transient host error swallowed cleanly without overwriting lastError
     throwNext = true;
     await vi.advanceTimersByTimeAsync(1_500);
     expect(pollCalls).toBe(3);
     expect(runtime.getSnapshot().lastError).toBeNull();
     expect(runtime.getSnapshot().liveContext?.timecode).toBe("00:00:04:00");
 
-    // Locking pauses polling completely
     await runtime.toggleLock();
     expect(runtime.getSnapshot().connectionState).toBe("locked");
     await vi.advanceTimersByTimeAsync(6_000);
     expect(pollCalls).toBe(3);
 
-    // Unlocking resumes polling
     await runtime.toggleLock();
     currentTimecode = "00:00:06:00";
     await vi.advanceTimersByTimeAsync(1_500);
     expect(pollCalls).toBe(4);
     expect(runtime.getSnapshot().liveContext?.timecode).toBe("00:00:06:00");
 
-    // stop() clears timer deterministically — zero host calls after stop()
     await runtime.stop();
     await vi.advanceTimersByTimeAsync(10_000);
     expect(pollCalls).toBe(4);
@@ -995,43 +983,35 @@ describe("AePanelRuntime", () => {
     await runtime.start();
     expect(visibilityListeners.size).toBe(1);
 
-    // Poll 1 at base (1500ms): null -> active (material change) -> next poll stays at base (1500ms)
     await vi.advanceTimersByTimeAsync(1_500);
     expect(pollCalls).toBe(1);
 
-    // Poll 2 at +1500ms: unchanged #1 -> backs off to 2*base (3000ms)
     await vi.advanceTimersByTimeAsync(1_500);
     expect(pollCalls).toBe(2);
 
-    // Advancing 1500ms does NOT fire; advancing remaining 1500ms (total 3000ms) fires Poll 3
     await vi.advanceTimersByTimeAsync(1_500);
     expect(pollCalls).toBe(2);
     await vi.advanceTimersByTimeAsync(1_500);
     expect(pollCalls).toBe(3);
 
-    // Poll 3 was unchanged #2 -> backs off to max (5000ms)
     await vi.advanceTimersByTimeAsync(3_000);
     expect(pollCalls).toBe(3);
     await vi.advanceTimersByTimeAsync(1_999);
     expect(pollCalls).toBe(3);
 
-    // On Poll 4 at +5000ms, timecode changes -> resets immediately back to base (1500ms)
     currentTimecode = "00:00:02:00";
     await vi.advanceTimersByTimeAsync(1);
     expect(pollCalls).toBe(4);
     expect(runtime.getSnapshot().liveContext?.timecode).toBe("00:00:02:00");
 
-    // Next poll fires at base (1500ms)
     await vi.advanceTimersByTimeAsync(1_500);
     expect(pollCalls).toBe(5);
 
-    // Poll 5 was unchanged -> backed off to 3000ms; manual refreshLiveContext() resets to base (1500ms)
     await runtime.refreshLiveContext();
     expect(pollCalls).toBe(6);
     await vi.advanceTimersByTimeAsync(1_500);
     expect(pollCalls).toBe(7);
 
-    // Poll 7 was unchanged -> backed off to 3000ms; undoLast() wakes immediately and resets to base (1500ms)
     await runtime.undoLast();
     for (let i = 0; i < 10; i += 1) {
       await Promise.resolve();
@@ -1040,12 +1020,10 @@ describe("AePanelRuntime", () => {
     await vi.advanceTimersByTimeAsync(1_500);
     expect(pollCalls).toBe(9);
 
-    // Poll 9 was unchanged -> backed off to 3000ms; hiding panel pauses polling completely
     setVisibility("hidden");
     await vi.advanceTimersByTimeAsync(30_000);
     expect(pollCalls).toBe(9);
 
-    // Returning to visible triggers an immediate wake refresh AND restarts timer at base (1500ms)
     setVisibility("visible");
     for (let i = 0; i < 10; i += 1) {
       await Promise.resolve();
@@ -1055,7 +1033,6 @@ describe("AePanelRuntime", () => {
     await vi.advanceTimersByTimeAsync(1_500);
     expect(pollCalls).toBe(11);
 
-    // stop() unsubscribes visibility listener and clears timer
     await runtime.stop();
     expect(unsubscribeSpy).toHaveBeenCalledTimes(1);
     expect(visibilityListeners.size).toBe(0);
@@ -1127,13 +1104,11 @@ describe("AePanelRuntime", () => {
     const { port } = await runtime.start();
     await runtime.startPairing("claude-code");
 
-    // Drive backoff up to max (5000ms): poll 1 (1500) -> poll 2 (1500, unchanged #1) -> poll 3 (3000, unchanged #2)
     await vi.advanceTimersByTimeAsync(1_500);
     await vi.advanceTimersByTimeAsync(1_500);
     await vi.advanceTimersByTimeAsync(3_000);
     expect(pollCalls).toBe(3);
 
-    // Connect client & execute a mutating RPC while timer is waiting on 5000ms
     const client = new PulseAgentClient({
       app: "after-effects",
       clientId: "claude-code",
@@ -1145,13 +1120,11 @@ describe("AePanelRuntime", () => {
 
     await client.request(AE_METHODS.CREATE_COMP, { name: "ResetBackoffComp" }, { tier: "mutate" });
 
-    // Allow post-mutation wake refresh to complete
     for (let i = 0; i < 15; i += 1) {
       await Promise.resolve();
     }
     expect(pollCalls).toBe(4);
 
-    // Next scheduled poll must fire at base (1500ms), NOT 5000ms
     await vi.advanceTimersByTimeAsync(1_500);
     expect(pollCalls).toBe(5);
   });
@@ -1240,7 +1213,6 @@ describe("AePanelRuntime", () => {
     await runtime.stop();
     const restartPromise = runtime.start();
 
-    // Resolving stale poll (which holds FIFO queue until done) must NOT overwrite snapshot
     releaseStalePoll!();
     await stalePollPromise;
     const { port } = await restartPromise;
@@ -1357,7 +1329,6 @@ describe("AePanelRuntime", () => {
     clients.push(client);
     await client.connect();
 
-    // Launch an in-flight mutating RPC, trigger manual refresh + background ticks while it is active
     const rpc1 = client.request(AE_METHODS.CREATE_COMP, { name: "FirstRpc" }, { tier: "mutate" });
     try {
       await firstRpcStarted;
@@ -1365,10 +1336,9 @@ describe("AePanelRuntime", () => {
 
       const manualRefresh = runtime.refreshLiveContext();
       await new Promise((resolve) => setTimeout(resolve, 50));
-      // Poll must wait in FIFO queue while FirstRpc holds the host
+
       expect(liveContextCalls).toBe(callsBeforeFirstRpc);
 
-      // Queue a second back-to-back mutating RPC before releasing FirstRpc
       const rpc2 = client.request(
         AE_METHODS.CREATE_COMP,
         { name: "SecondRpc" },
@@ -1466,7 +1436,6 @@ describe("AePanelRuntime", () => {
       received.push(notif);
     });
 
-    // 1. First refresh -> transitions from null to active summary -> broadcasts once
     await runtime.refreshLiveContext();
     await waitFor(() => received.length === 1);
     expect(received[0]?.method).toBe(PULSE_EVENTS.LIVE_CONTEXT_UPDATED);
@@ -1481,12 +1450,10 @@ describe("AePanelRuntime", () => {
       },
     });
 
-    // 2. Second refresh with identical target/timecode/selection (only updatedAt changes) -> NO duplicate broadcast
     await runtime.refreshLiveContext();
     await new Promise((resolve) => setTimeout(resolve, 40));
     expect(received).toHaveLength(1);
 
-    // 3. Playhead moves -> material change -> broadcasts 2nd notification
     timecode = "00:00:05:15";
     playheadSec = 5.5;
     await runtime.refreshLiveContext();
@@ -1499,7 +1466,6 @@ describe("AePanelRuntime", () => {
       },
     });
 
-    // 4. Selection changes -> material change -> broadcasts 3rd notification
     selectedNames = ["Headline", "Subhead"];
     await runtime.refreshLiveContext();
     await waitFor(() => received.length === 3);
@@ -1603,7 +1569,6 @@ describe("CEP 12 After Effects 3-extension build bundle (Review Focus #4)", () =
     const cepDir = path.join(pluginRoot, "dist", "cep");
     const assetFiles = await fs.readdir(path.join(cepDir, "assets"));
 
-    // 1. All 3 HTML entrypoints must load classic deferred scripts without type="module" or crossorigin
     for (const htmlFile of ["index.html", "keepalive.html", "approval.html"]) {
       const html = await fs.readFile(path.join(cepDir, htmlFile), "utf8");
       expect(html).toMatch(/<script\b[^>]*\bdefer\b[^>]*\bsrc="\.\/assets\/[^"]+\.js"[^>]*>/i);
@@ -1622,7 +1587,6 @@ describe("CEP 12 After Effects 3-extension build bundle (Review Focus #4)", () =
       }
     }
 
-    // 2. dist/cep/CSXS/manifest.xml: version 1.5.0, 3 extensions (keepalive Custom 1x1, panel Panel, approval Modeless)
     const manifest = await fs.readFile(path.join(cepDir, "CSXS", "manifest.xml"), "utf8");
     expect(manifest).toContain('ExtensionBundleId="com.pulse.ae"');
     expect(manifest).toContain('ExtensionBundleVersion="1.5.0"');
@@ -1664,7 +1628,6 @@ describe("CEP 12 After Effects 3-extension build bundle (Review Focus #4)", () =
     expect(approvalBlock).toContain("<Type>Modeless</Type>");
     expect(approvalBlock).not.toContain("<Menu>");
 
-    // 3. dist/cep/panel-runtime.cjs exports KeepAliveIpcHost alongside AE runtime & adapter
     const runtimeBundlePath = path.join(cepDir, "panel-runtime.cjs");
     const resolvedBundle = requireFromTest.resolve(runtimeBundlePath);
     delete requireFromTest.cache[resolvedBundle];

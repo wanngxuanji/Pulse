@@ -656,7 +656,6 @@ describe("@pulse/security end-to-end transport contracts", () => {
     expect(await serverStore.getAgentSecret(APP_ID, "codex")).toBeNull();
     expect(await serverStore.getAgentSecret(APP_ID, "claude-code")).not.toBeNull();
 
-    // Fresh reconnect using codex's retained pre-revocation secret fails handshake immediately with ERR_AUTH_REVOKED.
     const codexReconnect = trackClient(
       new PulseAgentClient({
         app: APP_ID,

@@ -333,7 +333,6 @@ export function planMusicDucking(options: PlanMusicDuckingOptions): DuckingPlanR
     speechEndSec: region.endSec,
   }));
 
-  // Merge overlapping/touching trapezoids so timestamps are strictly non-decreasing (no zig-zags)
   const mergedTrapezoids: DuckingTrapezoid[] = [];
   for (const trap of rawTrapezoids) {
     const prev = mergedTrapezoids[mergedTrapezoids.length - 1];

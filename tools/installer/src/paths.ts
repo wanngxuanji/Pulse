@@ -215,9 +215,7 @@ async function discoverWindowsRegistryAdobePaths(
           found.push(path.win32.join(regValue, "AfterFX.exe"));
         }
       }
-    } catch {
-      // Missing key or unavailable reg.exe is non-fatal.
-    }
+    } catch {}
   }
   return found;
 }
@@ -296,11 +294,6 @@ async function scanMacOsAdobeApplications(
   return matched.map((item) => item.candidate);
 }
 
-/**
- * Discovers Adobe Premiere Pro and After Effects candidate install paths across:
- * - Windows (4 layers): Program Files, Windows Registry, common secondary drives, PATH/env hints
- * - macOS (multi-year 2024-2026+): `/Applications` scan plus canonical fallback bundles
- */
 export async function discoverAdobeInstallPaths(
   options: DiscoverAdobeInstallPathsOptions = {},
 ): Promise<DiscoveredAdobeInstallPaths> {
@@ -313,7 +306,6 @@ export async function discoverAdobeInstallPaths(
     const seenPremiere = new Set<string>();
     const seenAe = new Set<string>();
 
-    // Layer 1: Standard Program Files roots
     const programFiles = env.ProgramFiles?.trim() || "C:\\Program Files";
     const programFilesX86 = env["ProgramFiles(x86)"]?.trim() || "C:\\Program Files (x86)";
     const layer1Roots = [path.join(programFiles, "Adobe"), path.join(programFilesX86, "Adobe")];
@@ -364,7 +356,6 @@ export async function discoverAdobeInstallPaths(
       );
     }
 
-    // Layer 2: Windows Registry (App Paths + HKLM\SOFTWARE\Adobe\...)
     const execImpl = options.execFileImpl ?? defaultAdobeDiscoveryExec;
     for (const candidate of await discoverWindowsRegistryAdobePaths(execImpl, "premiere")) {
       addUniqueCandidate(premiere, seenPremiere, candidate, platform);
@@ -373,7 +364,6 @@ export async function discoverAdobeInstallPaths(
       addUniqueCandidate(afterEffects, seenAe, candidate, platform);
     }
 
-    // Layer 3: Common secondary drives and custom roots
     const layer3Roots = options.secondaryAdobeRoots ?? WINDOWS_SECONDARY_ADOBE_ROOTS;
     for (const root of layer3Roots) {
       for (const candidate of await scanWindowsAdobeRoot(root, "premiere")) {
@@ -384,7 +374,6 @@ export async function discoverAdobeInstallPaths(
       }
     }
 
-    // Layer 4: PATH and user-configured environment variable hints
     for (const candidate of collectWindowsEnvHintPaths(env, "premiere")) {
       addUniqueCandidate(premiere, seenPremiere, candidate, platform);
     }
@@ -477,13 +466,11 @@ function assertNonEmptyPath(value: string, label: string): string {
   return path.resolve(value);
 }
 
-/** Resolves the Pulse monorepo root relative to `@pulse/cli`. */
 export function resolveDefaultRepoRoot(): string {
   const currentDir = path.dirname(fileURLToPath(import.meta.url));
   return path.resolve(currentDir, "..", "..", "..");
 }
 
-/** Resolves the per-user Pulse runtime data directory (endpoints + DPAPI secrets). */
 export function resolvePulseDataDir(
   platform: NodeJS.Platform = process.platform,
   env: NodeJS.ProcessEnv = process.env,
@@ -509,7 +496,6 @@ export function resolvePulseDataDir(
   return path.join(base, "pulse");
 }
 
-/** Resolves the Adobe CEP extensions directory for the target platform. */
 export function resolveCepExtensionsDir(
   platform: NodeJS.Platform = process.platform,
   env: NodeJS.ProcessEnv = process.env,
@@ -530,10 +516,6 @@ export function resolveCepExtensionsDir(
   return path.join(resolvedHome, ".adobe", "CEP", "extensions");
 }
 
-/**
- * Resolves the MCP config file path for a target agent and install scope.
- * Project scope writes strictly inside `projectDir`; user scope writes inside `homeDir`.
- */
 export function resolveMcpConfigPath(
   agent: SkillTargetAgent,
   scope: SkillInstallScope,
@@ -572,7 +554,6 @@ export function resolveMcpConfigPath(
   }
 }
 
-/** Resolves all canonical Pulse repository, project, CEP, and runtime data paths. */
 export function resolvePulsePaths(options: ResolvePulsePathsOptions = {}): PulsePaths {
   const platform = options.platform ?? process.platform;
   const env = options.env ?? process.env;

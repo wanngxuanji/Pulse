@@ -1,28 +1,4 @@
 #!/usr/bin/env node
-/**
- * Isolated Consumer Smoke Test for Pulse MCP Packages & Live Stdio Servers.
- *
- * Pure Node.js ESM (`>= 20`) using only Node built-ins + the workspace's
- * already-installed `@modelcontextprotocol/sdk` (`Client` + `StdioClientTransport`).
- *
- * Verifies:
- *   1. `pnpm pack` / `npm pack` tarball generation and pure-Node 512-byte POSIX
- *      tarball hygiene inspection for `@pulse/ae-mcp`, `@pulse/premiere-mcp`,
- *      and `@pulse/cli` (non-empty, required `package/dist/cli.js` and
- *      `package/package.json`, zero forbidden internal/secret files).
- *   2. Live `StdioClientTransport` MCP `initialize` + `tools/list` handshakes
- *      against built `@pulse/ae-mcp` (exact 28 tools) and `@pulse/premiere-mcp`
- *      (exact 33 tools) using an isolated nonexistent discovery file so live
- *      ports `19421`/`19422` and real user endpoints are never touched.
- *
- * Usage:
- *   node scripts/smoke-consumer.mjs [--skip-pack] [--timeout-ms <ms>] [--json]
- *
- * Exit codes:
- *   0 - all consumer smoke checks passed
- *   1 - smoke test failure
- *   2 - invalid CLI arguments
- */
 
 import { Buffer } from "node:buffer";
 import { execFile } from "node:child_process";
@@ -89,33 +65,16 @@ const USAGE_TEXT = [
 ].join("\n");
 
 class CliUsageError extends Error {
-  /**
-   * @param {string} message
-   */
   constructor(message) {
     super(message);
     this.name = "CliUsageError";
   }
 }
 
-/**
- * Normalizes a tar entry name to POSIX slashes without leading `./`.
- *
- * @param {string} raw
- * @returns {string}
- */
 function normalizeTarName(raw) {
   return raw.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
 }
 
-/**
- * Reads a NUL-terminated UTF-8 string slice from a 512-byte tar header block.
- *
- * @param {Buffer} block
- * @param {number} start
- * @param {number} length
- * @returns {string}
- */
 function readTarString(block, start, length) {
   const slice = block.subarray(start, start + length);
   const nulIndex = slice.indexOf(0);
@@ -123,18 +82,9 @@ function readTarString(block, start, length) {
   return slice.subarray(0, end).toString("utf8");
 }
 
-/**
- * Parses a POSIX tar octal (or base-256) numeric field.
- *
- * @param {Buffer} block
- * @param {number} start
- * @param {number} length
- * @returns {number}
- */
 function readTarOctal(block, start, length) {
   const first = block[start] ?? 0;
   if ((first & 0x80) !== 0) {
-    // GNU/POSIX base-256 big-endian integer
     let value = 0;
     for (let i = 1; i < length; i += 1) {
       value = value * 256 + (block[start + i] ?? 0);
@@ -153,12 +103,6 @@ function readTarOctal(block, start, length) {
   return parsed;
 }
 
-/**
- * Checks whether a 512-byte tar block is all zeroes (end-of-archive marker).
- *
- * @param {Buffer} block
- * @returns {boolean}
- */
 function isZeroBlock(block) {
   for (let i = 0; i < block.length; i += 1) {
     if (block[i] !== 0) {
@@ -168,13 +112,6 @@ function isZeroBlock(block) {
   return true;
 }
 
-/**
- * Parses a PAX extended header (`<len> <key>=<value>\n`) for `path` overrides
- * using byte offsets per POSIX.1-2001 (where `<len>` is measured in octets).
- *
- * @param {Buffer} payload
- * @returns {string | null}
- */
 function parsePaxPath(payload) {
   let offset = 0;
   while (offset < payload.length) {
@@ -203,22 +140,15 @@ function parsePaxPath(payload) {
   return null;
 }
 
-/**
- * Pure-Node 512-byte POSIX/USTAR/PAX/GNU-LongName tar header scanner.
- *
- * @param {Buffer | Uint8Array} tarBuffer
- * @returns {string[]}
- */
 export function parseTarEntryNames(tarBuffer) {
   const buf = Buffer.isBuffer(tarBuffer)
     ? tarBuffer
     : Buffer.from(tarBuffer.buffer, tarBuffer.byteOffset, tarBuffer.byteLength);
 
-  /** @type {string[]} */
   const entries = [];
-  /** @type {string | null} */
+
   let nextLongName = null;
-  /** @type {string | null} */
+
   let nextPaxPath = null;
   let offset = 0;
 
@@ -272,23 +202,10 @@ export function parseTarEntryNames(tarBuffer) {
   return entries;
 }
 
-/**
- * Returns every entry name matching a forbidden internal/secret file pattern.
- *
- * @param {readonly string[]} entryNames
- * @returns {string[]}
- */
 export function findForbiddenTarEntries(entryNames) {
   return entryNames.filter((name) => FORBIDDEN_TAR_PATTERNS.some((pattern) => pattern.test(name)));
 }
 
-/**
- * Inspects a `.tgz` tarball using `zlib.gunzipSync` + pure-Node 512-byte POSIX
- * tar parsing. Asserts non-empty size, required entries, and zero forbidden leaks.
- *
- * @param {string} tgzPath
- * @param {{ requiredEntries?: readonly string[] }} [options]
- */
 export async function inspectPackedTarball(tgzPath, options = {}) {
   const requiredEntries = options.requiredEntries ?? DEFAULT_REQUIRED_TAR_ENTRIES;
   const resolvedPath = path.resolve(tgzPath);
@@ -317,12 +234,6 @@ export async function inspectPackedTarball(tgzPath, options = {}) {
   };
 }
 
-/**
- * Resolves an executable command & prefix args to invoke `pnpm pack` or `npm pack`
- * strictly with `shell: false` (never spawning `.cmd` batch wrappers directly on Windows).
- *
- * @returns {{ command: string; prefixArgs: string[]; label: string }}
- */
 function resolvePackInvocation() {
   const npmExecPath = process.env.npm_execpath?.trim();
   if (npmExecPath && /\.(?:cjs|mjs|js)$/i.test(npmExecPath) && fsSync.existsSync(npmExecPath)) {
@@ -375,7 +286,6 @@ function resolvePackInvocation() {
     );
   }
 
-  // POSIX: prefer `pnpm`, fall back to `npm` if not on PATH
   const pathEntries = (process.env.PATH ?? "")
     .split(path.delimiter)
     .map((entry) => entry.trim())
@@ -392,14 +302,6 @@ function resolvePackInvocation() {
   return { command: "pnpm", prefixArgs: [], label: "pnpm" };
 }
 
-/**
- * Runs `<pnpm|npm> pack --pack-destination <destDir>` in `packageDir` with `shell: false`.
- *
- * @param {string} packageDir
- * @param {string} destDir
- * @param {number} timeoutMs
- * @returns {Promise<string>}
- */
 async function packWorkspacePackage(packageDir, destDir, timeoutMs) {
   const invocation = resolvePackInvocation();
   const beforeFiles = new Set(await fs.readdir(destDir));
@@ -439,30 +341,6 @@ async function packWorkspacePackage(packageDir, destDir, timeoutMs) {
   return path.join(destDir, created[0]);
 }
 
-/**
- * Dynamically imports `Client` and `StdioClientTransport` from the workspace's
- * already-installed `@modelcontextprotocol/sdk` package.
- *
- * @param {string} repoRoot
- * @returns {Promise<{
- *   Client: new (info: { name: string; version: string }) => {
- *     connect: (transport: unknown) => Promise<void>;
- *     listTools: () => Promise<{ tools: Array<{ name: string }> }>;
- *     close: () => Promise<void>;
- *   };
- *   StdioClientTransport: new (params: {
- *     command: string;
- *     args?: string[];
- *     cwd?: string;
- *     env?: Record<string, string>;
- *     stderr?: "pipe" | "inherit" | "ignore";
- *   }) => {
- *     pid: number | null;
- *     stderr: NodeJS.ReadableStream | null;
- *     close: () => Promise<void>;
- *   };
- * }>}
- */
 async function loadMcpSdkClient(repoRoot) {
   const anchorCandidates = [
     path.join(repoRoot, "apps", "pulse-ae", "mcp-server", "package.json"),
@@ -506,9 +384,7 @@ async function loadMcpSdkClient(repoRoot) {
       clientEntryPath = fsSync.existsSync(esmClient) ? esmClient : resolvedClient;
       stdioEntryPath = fsSync.existsSync(esmStdio) ? esmStdio : resolvedStdio;
       break;
-    } catch {
-      // Try next anchor
-    }
+    } catch {}
   }
 
   if (clientEntryPath === null || stdioEntryPath === null) {
@@ -533,15 +409,7 @@ async function loadMcpSdkClient(repoRoot) {
   };
 }
 
-/**
- * Builds a clean string-only environment map for child MCP processes with isolated
- * discovery file and client ID so live hosts/ports `19421`/`19422` are never touched.
- *
- * @param {string} isolatedDiscoveryFile
- * @returns {Record<string, string>}
- */
 function buildIsolatedServerEnv(isolatedDiscoveryFile) {
-  /** @type {Record<string, string>} */
   const env = {};
   for (const [key, value] of Object.entries(process.env)) {
     if (typeof value === "string") {
@@ -553,13 +421,6 @@ function buildIsolatedServerEnv(isolatedDiscoveryFile) {
   return env;
 }
 
-/**
- * @template T
- * @param {Promise<T>} promise
- * @param {number} timeoutMs
- * @param {string} label
- * @returns {Promise<T>}
- */
 function withTimeout(promise, timeoutMs, label) {
   let timer;
   const timeoutPromise = new Promise((_, reject) => {
@@ -574,21 +435,12 @@ function withTimeout(promise, timeoutMs, label) {
   });
 }
 
-/**
- * Pure-Node ZIP extraction helper for verified `.mcpb` archives.
- * Validates archive integrity via `verifyZipArchive` before writing files.
- *
- * @param {Buffer} zipBuffer
- * @param {string} destDir
- * @returns {Promise<string[]>}
- */
 async function extractVerifiedZip(zipBuffer, destDir) {
   verifyZipArchive(zipBuffer);
 
   const resolvedDest = path.resolve(destDir);
   const normDest = process.platform === "win32" ? resolvedDest.toLowerCase() : resolvedDest;
 
-  // Locate End of Central Directory record
   const minEocdOffset = Math.max(0, zipBuffer.length - 22 - 0xffff);
   let eocdOffset = -1;
   for (let offset = zipBuffer.length - 22; offset >= minEocdOffset; offset -= 1) {
@@ -607,7 +459,7 @@ async function extractVerifiedZip(zipBuffer, destDir) {
   const totalEntries = zipBuffer.readUInt16LE(eocdOffset + 10);
   const cdOffset = zipBuffer.readUInt32LE(eocdOffset + 16);
   let cursor = cdOffset;
-  /** @type {string[]} */
+
   const extracted = [];
 
   for (let i = 0; i < totalEntries; i += 1) {
@@ -642,22 +494,6 @@ async function extractVerifiedZip(zipBuffer, destDir) {
   return extracted;
 }
 
-/**
- * Spawns one built MCP server via `StdioClientTransport`, performs `initialize` +
- * `tools/list`, asserts expected tool count and required tools, and guarantees clean
- * child teardown in `finally`.
- *
- * @param {{
- *   server: "ae" | "premiere";
- *   cliPath: string;
- *   cwd?: string;
- *   expectedToolCount: number;
- *   requiredTools: readonly string[];
- *   isolatedDiscoveryFile: string;
- *   timeoutMs: number;
- *   sdk: Awaited<ReturnType<typeof loadMcpSdkClient>>;
- * }} options
- */
 async function smokeMcpServer(options) {
   const {
     server,
@@ -741,32 +577,13 @@ async function smokeMcpServer(options) {
     if (typeof childPid === "number" && childPid > 0) {
       try {
         process.kill(childPid, 0);
-        // Still alive after graceful close; force terminate to avoid stray processes
+
         process.kill(childPid, "SIGKILL");
-      } catch {
-        // Already exited cleanly (ESRCH / EPERM)
-      }
+      } catch {}
     }
   }
 }
 
-/**
- * Extracts a standalone `.mcpb` bundle into an isolated temp directory outside
- * the workspace (`os.tmpdir()/pulse-mcpb-smoke-...`, with zero parent `node_modules/`),
- * validates `manifest.json`, and runs a live `StdioClientTransport` `initialize` +
- * `tools/list` handshake against the extracted `server/cli.cjs`.
- *
- * @param {{
- *   server: "ae" | "premiere";
- *   mcpbPath: string;
- *   expectedToolCount: number;
- *   requiredTools: readonly string[];
- *   isolatedDiscoveryFile?: string;
- *   timeoutMs?: number;
- *   repoRoot?: string;
- *   sdk?: Awaited<ReturnType<typeof loadMcpSdkClient>>;
- * }} options
- */
 export async function smokeStandaloneMcpbBundle(options) {
   const {
     server,
@@ -828,13 +645,6 @@ export async function smokeStandaloneMcpbBundle(options) {
   };
 }
 
-/**
- * Resolves a single matching `.mcpb` filename inside `dirPath`.
- *
- * @param {string} dirPath
- * @param {string} prefix
- * @returns {Promise<string>}
- */
 async function findMcpbInDir(dirPath, prefix) {
   const entries = await fs.readdir(dirPath);
   const matches = entries
@@ -848,18 +658,6 @@ async function findMcpbInDir(dirPath, prefix) {
   return path.join(dirPath, matches[0]);
 }
 
-/**
- * Runs the full isolated consumer smoke test (tarball pack + hygiene check + live
- * `StdioClientTransport` MCP handshakes against both workspace dist servers and
- * extracted standalone `.mcpb` bundles in an isolated `os.tmpdir()` directory).
- *
- * @param {{
- *   repoRoot?: string;
- *   skipPack?: boolean;
- *   mcpbDir?: string;
- *   timeoutMs?: number;
- * }} [options]
- */
 export async function runConsumerSmokeTest(options = {}) {
   const repoRoot = path.resolve(options.repoRoot ?? DEFAULT_REPO_ROOT);
   const skipPack = Boolean(options.skipPack);
@@ -871,7 +669,6 @@ export async function runConsumerSmokeTest(options = {}) {
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "pulse-smoke-consumer-"));
   const isolatedDiscoveryFile = path.join(tempDir, "isolated-endpoints.json");
 
-  /** @type {Array<Awaited<ReturnType<typeof inspectPackedTarball>>>} */
   const packedTarballs = [];
   let aeResult;
   let premiereResult;
@@ -925,7 +722,6 @@ export async function runConsumerSmokeTest(options = {}) {
       sdk,
     });
 
-    // Verify standalone .mcpb bundles extracted outside the repo (zero parent node_modules)
     let aeMcpbPath;
     let premiereMcpbPath;
     if (options.mcpbDir !== undefined) {
@@ -1005,18 +801,15 @@ export async function runConsumerSmokeTest(options = {}) {
   };
 }
 
-/**
- * @param {string[]} argv
- */
 function parseCliArgs(argv) {
   let skipPack = false;
   let json = false;
   let help = false;
-  /** @type {number | undefined} */
+
   let timeoutMs;
-  /** @type {string | undefined} */
+
   let repoRoot;
-  /** @type {string | undefined} */
+
   let mcpbDir;
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -1068,10 +861,6 @@ function parseCliArgs(argv) {
   return { skipPack, json, help, timeoutMs, repoRoot, mcpbDir };
 }
 
-/**
- * @param {string[]} [argv]
- * @returns {Promise<number>}
- */
 export async function main(argv = process.argv.slice(2)) {
   const wantsJson = argv.includes("--json");
 

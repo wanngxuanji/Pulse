@@ -1,27 +1,4 @@
 #!/usr/bin/env node
-/**
- * Deterministic Release Artifact Packer for Pulse.
- *
- * Pure Node.js ESM (`>= 20`) with zero external dependencies. Reuses
- * `createDeterministicZip`, `verifyZipArchive`, and `buildUxpCcx` from
- * `scripts/build-uxp-ccx.mjs` (zero ZIP duplication).
- *
- * Produces deterministic, verified release artifacts in `--out-dir`:
- *   - `pulse-premiere-cep-v<version>.zip` (preserves `META-INF/signatures.xml` when signed)
- *   - `pulse-ae-cep-v<version>.zip` (preserves `META-INF/signatures.xml` when signed)
- *   - `pulse-premiere-uxp-v<version>.ccx` (via `buildUxpCcx`)
- *   - `pulse-premiere-mcp-v<version>.mcpb` & `pulse-ae-mcp-v<version>.mcpb`
- *   - Optional `pulse-premiere-cep-v<version>.zxp` & `pulse-ae-cep-v<version>.zxp`
- *   - `SHA256SUMS.txt` (lexicographically sorted `<64-hex>  <filename>\n`)
- *
- * Usage:
- *   node scripts/package-release-artifacts.mjs --out-dir <dir> [--version <v>] [--json]
- *
- * Exit codes:
- *   0 - release artifacts built and verified
- *   1 - validation, build, or verification error
- *   2 - invalid CLI arguments
- */
 
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
@@ -46,15 +23,8 @@ const FORBIDDEN_ARTIFACT_FILE_PATTERNS = [
   /(?:^|\/)docs\/superpowers(?:\/|$)/i,
 ];
 
-/** @type {import("esbuild") | null} */
 let cachedEsbuild = null;
 
-/**
- * Resolves `esbuild` from already-installed workspace devDependencies (zero native
- * runtime addons in produced bundles; used strictly at packaging time).
- *
- * @param {string} [repoRoot]
- */
 function loadEsbuild(repoRoot = DEFAULT_REPO_ROOT) {
   if (cachedEsbuild !== null) {
     return cachedEsbuild;
@@ -86,9 +56,7 @@ function loadEsbuild(repoRoot = DEFAULT_REPO_ROOT) {
         cachedEsbuild = mod;
         return cachedEsbuild;
       }
-    } catch {
-      // Try next anchor
-    }
+    } catch {}
   }
 
   try {
@@ -98,9 +66,7 @@ function loadEsbuild(repoRoot = DEFAULT_REPO_ROOT) {
       cachedEsbuild = mod;
       return cachedEsbuild;
     }
-  } catch {
-    // Fall through to explicit error
-  }
+  } catch {}
 
   throw new Error(
     "Unable to resolve 'esbuild' from workspace devDependencies. Run 'pnpm install' first.",
@@ -126,49 +92,28 @@ const USAGE_TEXT = [
 ].join("\n");
 
 class CliUsageError extends Error {
-  /**
-   * @param {string} message
-   */
   constructor(message) {
     super(message);
     this.name = "CliUsageError";
   }
 }
 
-/**
- * @param {string} a
- * @param {string} b
- * @returns {number}
- */
 function compareCodeUnits(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-/**
- * @param {unknown} err
- * @returns {string | undefined}
- */
 function getErrorCode(err) {
   if (typeof err === "object" && err !== null && "code" in err) {
-    const code = /** @type {{ code?: unknown }} */ (err).code;
+    const code = err.code;
     return typeof code === "string" ? code : undefined;
   }
   return undefined;
 }
 
-/**
- * @param {Buffer | Uint8Array} data
- * @returns {string}
- */
 function sha256Hex(data) {
   return createHash("sha256").update(data).digest("hex");
 }
 
-/**
- * @param {unknown} value
- * @param {string} label
- * @returns {string}
- */
 function assertSafePathString(value, label) {
   if (typeof value !== "string" || value.trim().length === 0 || value.includes("\0")) {
     throw new Error(`Invalid ${label}: must be a non-empty path without NUL bytes`);
@@ -176,11 +121,6 @@ function assertSafePathString(value, label) {
   return path.resolve(value.trim());
 }
 
-/**
- * @param {string} candidatePath
- * @param {string} rootDir
- * @returns {boolean}
- */
 function isSameOrInsideDir(candidatePath, rootDir) {
   const normCandidate =
     process.platform === "win32"
@@ -195,10 +135,6 @@ function isSameOrInsideDir(candidatePath, rootDir) {
   return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
 }
 
-/**
- * @param {string} targetPath
- * @returns {Promise<string | null>}
- */
 async function resolveNearestRealpath(targetPath) {
   let cursor = path.resolve(targetPath);
   while (true) {
@@ -217,10 +153,6 @@ async function resolveNearestRealpath(targetPath) {
   }
 }
 
-/**
- * @param {string} version
- * @returns {string}
- */
 function validateSemver(version) {
   if (typeof version !== "string") {
     throw new Error("Invalid semver version: must be a string");
@@ -234,29 +166,16 @@ function validateSemver(version) {
   return trimmed;
 }
 
-/**
- * Reads default version from `<repoRoot>/tools/installer/package.json`.
- *
- * @param {string} repoRoot
- * @returns {Promise<string>}
- */
 async function readDefaultVersion(repoRoot) {
   const pkgPath = path.join(repoRoot, "tools", "installer", "package.json");
   const raw = await fs.readFile(pkgPath, "utf8");
-  const parsed = /** @type {{ version?: unknown }} */ (JSON.parse(raw));
+  const parsed = JSON.parse(raw);
   if (typeof parsed.version !== "string") {
     throw new Error(`Missing version string in ${pkgPath}`);
   }
   return validateSemver(parsed.version);
 }
 
-/**
- * Verifies that `dirPath` is a real directory (not a symlink).
- *
- * @param {string} dirPath
- * @param {string} label
- * @returns {Promise<string>}
- */
 async function assertRealDirectory(dirPath, label) {
   const resolved = assertSafePathString(dirPath, label);
   const info = await fs.lstat(resolved);
@@ -269,11 +188,6 @@ async function assertRealDirectory(dirPath, label) {
   return resolved;
 }
 
-/**
- * Verifies that an output file path is not an existing symlink or directory.
- *
- * @param {string} filePath
- */
 async function assertSafeOutputFile(filePath) {
   try {
     const info = await fs.lstat(filePath);
@@ -290,23 +204,11 @@ async function assertSafeOutputFile(filePath) {
   }
 }
 
-/**
- * Recursively collects regular files from `rootDir` in deterministic lexicographical
- * order, failing closed on symlinks, special nodes, and forbidden secret files.
- *
- * @param {string} rootDir
- * @param {{ archivePrefix?: string; label: string }} options
- * @returns {Promise<Array<{ name: string; data: Buffer; mode: number }>>}
- */
 async function collectDirectoryEntries(rootDir, options) {
   const { archivePrefix = "", label } = options;
-  /** @type {Array<{ name: string; data: Buffer; mode: number }>} */
+
   const collected = [];
 
-  /**
-   * @param {string} currentDir
-   * @param {string} relPrefix
-   */
   async function walk(currentDir, relPrefix) {
     const names = await fs.readdir(currentDir);
     names.sort(compareCodeUnits);
@@ -352,13 +254,6 @@ async function collectDirectoryEntries(rootDir, options) {
   return collected;
 }
 
-/**
- * Writes a deterministic ZIP archive and verifies written bytes + CRC-32/decompression.
- *
- * @param {string} outputPath
- * @param {Array<{ name: string; data: Buffer; mode?: number }>} entries
- * @returns {Promise<{ sha256: string; byteLength: number; entryCount: number }>}
- */
 async function writeVerifiedDeterministicZip(outputPath, entries) {
   await assertSafeOutputFile(outputPath);
   const zipBuffer = createDeterministicZip(entries);
@@ -376,16 +271,6 @@ async function writeVerifiedDeterministicZip(outputPath, entries) {
   };
 }
 
-/**
- * Packages a CEP bundle directory into a deterministic `.zip` archive while
- * validating `CSXS/manifest.xml` and preserving `META-INF/signatures.xml` if signed.
- *
- * @param {{
- *   cepDir: string;
- *   outputPath: string;
- *   label: string;
- * }} options
- */
 async function packageCepZip(options) {
   const { cepDir, outputPath, label } = options;
   const entries = await collectDirectoryEntries(cepDir, { label });
@@ -401,7 +286,7 @@ async function packageCepZip(options) {
   return {
     filename: path.basename(outputPath),
     path: outputPath,
-    kind: /** @type {const} */ ("cep-zip"),
+    kind: "cep-zip",
     sha256: result.sha256,
     byteLength: result.byteLength,
     entryCount: result.entryCount,
@@ -409,23 +294,6 @@ async function packageCepZip(options) {
   };
 }
 
-/**
- * Packages a compiled MCP server `dist/` directory into a deterministic, 100%
- * standalone `.mcpb` archive containing a single-file CJS Node bundle
- * (`server/cli.cjs` via esbuild, with `node:*` built-ins external and zero native
- * addons), a clean `manifest.json`, and root `LICENSE` (if present).
- *
- * @param {{
- *   name: string;
- *   displayName: string;
- *   description: string;
- *   version: string;
- *   distDir: string;
- *   licenseBytes: Buffer | null;
- *   outputPath: string;
- *   repoRoot?: string;
- * }} options
- */
 export async function packageMcpBundle(options) {
   const { name, displayName, description, version, distDir, licenseBytes, outputPath, repoRoot } =
     options;
@@ -483,7 +351,6 @@ export async function packageMcpBundle(options) {
     },
   };
 
-  /** @type {Array<{ name: string; data: Buffer; mode: number }>} */
   const bundleEntries = [
     {
       name: "manifest.json",
@@ -509,21 +376,13 @@ export async function packageMcpBundle(options) {
   return {
     filename: path.basename(outputPath),
     path: outputPath,
-    kind: /** @type {const} */ ("mcpb"),
+    kind: "mcpb",
     sha256: result.sha256,
     byteLength: result.byteLength,
     entryCount: result.entryCount,
   };
 }
 
-/**
- * Copies a pre-signed `.zxp` archive verbatim into `outputDir` without re-zipping
- * (preserving its embedded XMLDSig signature).
- *
- * @param {string} sourceZxpPath
- * @param {string} outputPath
- * @param {string} label
- */
 async function copySignedZxpArtifact(sourceZxpPath, outputPath, label) {
   const resolvedSource = assertSafePathString(sourceZxpPath, label);
   const info = await fs.lstat(resolvedSource);
@@ -549,28 +408,13 @@ async function copySignedZxpArtifact(sourceZxpPath, outputPath, label) {
   return {
     filename: path.basename(outputPath),
     path: outputPath,
-    kind: /** @type {const} */ ("cep-zxp"),
+    kind: "cep-zxp",
     sha256: sha256Hex(writtenBytes),
     byteLength: writtenBytes.length,
     signed: true,
   };
 }
 
-/**
- * Packages all prebuilt Pulse release artifacts and writes `SHA256SUMS.txt`.
- *
- * @param {{
- *   repoRoot?: string;
- *   outputDir: string;
- *   version?: string;
- *   cepPremiereDir?: string;
- *   cepAeDir?: string;
- *   uxpPremiereDir?: string;
- *   aeMcpDistDir?: string;
- *   premiereMcpDistDir?: string;
- *   signedZxpPaths?: { premiere?: string; ae?: string };
- * }} options
- */
 export async function packageReleaseArtifacts(options) {
   if (typeof options !== "object" || options === null) {
     throw new TypeError("packageReleaseArtifacts expects an options object");
@@ -621,7 +465,6 @@ export async function packageReleaseArtifacts(options) {
     "premiereMcpDistDir",
   );
 
-  // Guard against writing outputDir inside any source input directory
   const inputDirs = [cepPremiereDir, cepAeDir, uxpPremiereDir, aeMcpDistDir, premiereMcpDistDir];
   const realOutAncestor = await resolveNearestRealpath(outputDir);
   for (const inputDir of inputDirs) {
@@ -638,7 +481,6 @@ export async function packageReleaseArtifacts(options) {
 
   await fs.mkdir(outputDir, { recursive: true });
 
-  // Read root LICENSE if present as a regular non-symlink file
   let licenseBytes = null;
   const licensePath = path.join(repoRoot, "LICENSE");
   try {
@@ -654,7 +496,6 @@ export async function packageReleaseArtifacts(options) {
 
   const artifacts = [];
 
-  // 1. Premiere Pro CEP .zip
   artifacts.push(
     await packageCepZip({
       cepDir: cepPremiereDir,
@@ -663,7 +504,6 @@ export async function packageReleaseArtifacts(options) {
     }),
   );
 
-  // 2. After Effects CEP .zip
   artifacts.push(
     await packageCepZip({
       cepDir: cepAeDir,
@@ -672,7 +512,6 @@ export async function packageReleaseArtifacts(options) {
     }),
   );
 
-  // 3. Premiere Pro UXP .ccx (reuses buildUxpCcx from scripts/build-uxp-ccx.mjs)
   const uxpCcxPath = path.join(outputDir, `pulse-premiere-uxp-v${version}.ccx`);
   const uxpResult = await buildUxpCcx({
     sourceDir: uxpPremiereDir,
@@ -681,13 +520,12 @@ export async function packageReleaseArtifacts(options) {
   artifacts.push({
     filename: path.basename(uxpResult.outputCcxPath),
     path: uxpResult.outputCcxPath,
-    kind: /** @type {const} */ ("uxp-ccx"),
+    kind: "uxp-ccx",
     sha256: uxpResult.sha256,
     byteLength: uxpResult.byteLength,
     entryCount: uxpResult.entryCount,
   });
 
-  // 4. Premiere Pro & After Effects MCP .mcpb bundles
   artifacts.push(
     await packageMcpBundle({
       name: "pulse-premiere-mcp",
@@ -715,7 +553,6 @@ export async function packageReleaseArtifacts(options) {
     }),
   );
 
-  // 5. Optional pre-signed .zxp archives
   if (options.signedZxpPaths?.premiere) {
     artifacts.push(
       await copySignedZxpArtifact(
@@ -735,7 +572,6 @@ export async function packageReleaseArtifacts(options) {
     );
   }
 
-  // 6. Deterministic sorted SHA256SUMS.txt
   artifacts.sort((a, b) => compareCodeUnits(a.filename, b.filename));
   const sha256SumsText = `${artifacts.map((a) => `${a.sha256}  ${a.filename}`).join("\n")}\n`;
   const sha256SumsPath = path.join(outputDir, "SHA256SUMS.txt");
@@ -751,37 +587,29 @@ export async function packageReleaseArtifacts(options) {
   };
 }
 
-/**
- * @param {string[]} argv
- */
 function parseCliArgs(argv) {
   let outputDir = "";
-  /** @type {string | undefined} */
+
   let version;
-  /** @type {string | undefined} */
+
   let repoRoot;
-  /** @type {string | undefined} */
+
   let cepPremiereDir;
-  /** @type {string | undefined} */
+
   let cepAeDir;
-  /** @type {string | undefined} */
+
   let uxpPremiereDir;
-  /** @type {string | undefined} */
+
   let aeMcpDistDir;
-  /** @type {string | undefined} */
+
   let premiereMcpDistDir;
-  /** @type {string | undefined} */
+
   let signedPremiereZxp;
-  /** @type {string | undefined} */
+
   let signedAeZxp;
   let json = false;
   let help = false;
 
-  /**
-   * @param {string} flag
-   * @param {number} index
-   * @returns {[string, number]}
-   */
   function readValue(flag, index) {
     const token = argv[index] ?? "";
     if (token === flag) {
@@ -876,10 +704,6 @@ function parseCliArgs(argv) {
   };
 }
 
-/**
- * @param {string[]} [argv]
- * @returns {Promise<number>}
- */
 export async function main(argv = process.argv.slice(2)) {
   const wantsJson = argv.includes("--json");
 

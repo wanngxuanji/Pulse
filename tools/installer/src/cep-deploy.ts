@@ -32,7 +32,6 @@ export type ExecFileFn = (
   options?: ExecFileOptions,
 ) => Promise<{ stdout: string; stderr: string }>;
 
-/** Spawns a subprocess with `execFile` and `shell: false` (never shell string interpolation). */
 export const defaultExecFile: ExecFileFn = (file, args, options = {}) =>
   new Promise((resolve, reject) => {
     execFile(
@@ -144,7 +143,6 @@ function tryCompareSemver(a: string, b: string): number | null {
   return 0;
 }
 
-/** Validates that a CEP extension directory contains manifest.xml, panel-runtime.cjs, and host .jsx. */
 export async function inspectCepBundle(
   app: PulseAppId,
   bundleDir: string,
@@ -278,10 +276,6 @@ async function copyAndPruneInPlace(srcDir: string, destDir: string): Promise<voi
   }
 }
 
-/**
- * Stops `CEPHtmlEngine` using an exact process-name match with `shell: false`.
- * Non-fatal when the process is not currently running.
- */
 export async function stopCepHtmlEngine(
   options: StopCepHtmlEngineOptions = {},
 ): Promise<StopCepHtmlEngineResult> {
@@ -328,11 +322,6 @@ export async function stopCepHtmlEngine(
   };
 }
 
-/**
- * Validates and deploys a built Pulse CEP extension bundle into the Adobe CEP extensions folder.
- * Refreshes copy deploys cleanly in place without creating `.bak`, `.tmp`, or marker files inside
- * `CEP/extensions/`, and preserves existing symlinks pointing to the same `sourceDir`.
- */
 export async function deployCepExtension(
   options: DeployCepExtensionOptions,
 ): Promise<DeployCepExtensionResult> {
@@ -491,10 +480,6 @@ export async function deployCepExtension(
   };
 }
 
-/**
- * Enables Adobe CEP `PlayerDebugMode = "1"` (`REG_SZ`) under
- * `HKCU\Software\Adobe\CSXS.9` through `CSXS.15` using `reg.exe` with `shell: false`.
- */
 export async function enableWindowsCsxsDebugMode(
   options: EnableCsxsDebugModeOptions = {},
 ): Promise<EnableCsxsDebugModeResult> {
@@ -534,10 +519,6 @@ export async function enableWindowsCsxsDebugMode(
   };
 }
 
-/**
- * Enables Adobe CEP `PlayerDebugMode = "1"` (`-string "1"`) on macOS for
- * `com.adobe.CSXS.9` through `com.adobe.CSXS.15` using `defaults write` with `shell: false`.
- */
 export async function enableMacOsCsxsDebugMode(
   options: EnableCsxsDebugModeOptions = {},
 ): Promise<EnableCsxsDebugModeResult> {
@@ -575,9 +556,6 @@ export async function enableMacOsCsxsDebugMode(
   };
 }
 
-/**
- * Enables Adobe CEP `PlayerDebugMode = "1"` on the target platform across `CSXS.9-15`.
- */
 export async function enableCsxsDebugMode(
   options: EnableCsxsDebugModeOptions = {},
 ): Promise<EnableCsxsDebugModeResult> {

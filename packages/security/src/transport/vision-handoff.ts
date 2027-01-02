@@ -91,10 +91,6 @@ function isStrictlyInsideDir(parentDir: string, candidatePath: string): boolean 
   return true;
 }
 
-/**
- * Verifies that `handoffDir` is a real non-symlink directory, and on POSIX enforces/checks
- * current-user ownership and owner-only (`0o700`, no group/world bits) permissions.
- */
 async function assertSafeHandoffDir(
   handoffDir: string,
   opts?: { enforceMode?: boolean; allowMissing?: boolean },
@@ -180,15 +176,10 @@ async function assertSafeHandoffDir(
   }
 }
 
-/** Returns the default loopback vision handoff directory under the system temp dir. */
 export function getDefaultVisionHandoffDir(baseTempDir?: string): string {
   return path.join(baseTempDir ?? os.tmpdir(), VISION_HANDOFF_DIR_NAME);
 }
 
-/**
- * Atomically writes a captured vision frame into the dedicated handoff directory
- * with owner-only permissions and returns its canonical path and SHA-256 digest.
- */
 export async function writeVisionHandoffFile(
   bytes: Buffer,
   opts?: WriteVisionHandoffOptions,
@@ -273,11 +264,6 @@ export async function writeVisionHandoffFile(
   }
 }
 
-/**
- * Verifies strict handoff-directory safety and containment, non-symlink regular file status,
- * `O_NOFOLLOW` descriptor-bound size bounds, and constant-time SHA-256 integrity, then unlinks
- * the handoff file. Paths failing containment/symlink/filename checks are rejected without unlinking.
- */
 export async function readAndConsumeVisionHandoffFile(
   framePath: string,
   expectedSha256: string,
@@ -315,8 +301,6 @@ export async function readAndConsumeVisionHandoffFile(
     throw new PulseError("ERR_HOST_EXECUTION", "Vision handoff directory not found");
   }
 
-  // Enforce lexical containment BEFORE issuing any lstat/realpath syscall on framePath
-  // (prevents Windows UNC/SMB probes and external path existence/error-code leaks).
   if (!isStrictlyInsideDir(dirReal, framePath) && !isStrictlyInsideDir(handoffDir, framePath)) {
     throw new PulseError("ERR_PERMISSION_DENIED", "Vision handoff path escapes handoff directory");
   }
@@ -418,10 +402,6 @@ export async function readAndConsumeVisionHandoffFile(
   }
 }
 
-/**
- * Deletes stale `pulse-frame-*.{png,jpg,jpeg,tmp}` regular files in `handoffDir`
- * older than `maxAgeMs`. Never throws when the directory does not exist.
- */
 export async function sweepStaleVisionHandoffFiles(
   opts?: SweepVisionHandoffOptions,
 ): Promise<number> {
@@ -473,9 +453,7 @@ export async function sweepStaleVisionHandoffFiles(
       try {
         await unlink(fullPath);
         deleted += 1;
-      } catch {
-        // Ignore concurrent deletion or transient errors during best-effort sweep
-      }
+      } catch {}
     }
   }
 

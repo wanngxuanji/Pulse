@@ -751,7 +751,6 @@ function handleSetAnchor(
     }
   }
 
-  // Review Focus #3: Pre-validate ALL target layers before opening undo group or mutating
   var anchorProps: AeProperty[] = [];
   var transforms: AePropertyGroup[] = [];
   for (var v = 0; v < targetLayers.length; v += 1) {
@@ -926,7 +925,6 @@ function handleAlignLayers(
 
   var refBox = resolveReferenceBox(comp, reference, boundsList);
 
-  // Pre-compute and pre-validate parent matrix invertibility for ALL target layers before mutating
   var localDeltas: Array<[number, number]> = [];
   for (var j = 0; j < targetLayers.length; j += 1) {
     var b = boundsList[j]!;
@@ -1113,7 +1111,6 @@ function handleDistributeLayers(
     }
   }
 
-  // Pre-validate parent matrix invertibility for all entries before mutating
   var localDeltas: Array<[number, number]> = [];
   for (var p = 0; p < n; p += 1) {
     var cd = compDeltas[p]!;
@@ -1321,11 +1318,6 @@ function handleResizeComp(
   };
 }
 
-/**
- * Handles `ae.layout` actions (`get_bounds`, `set_anchor`, `align_layers`,
- * `distribute_layers`, `resize_comp`) with exact 2D affine math, separated
- * Position dimension support, and ES3-safe undo scoping.
- */
 export function handleLayout(
   params: Record<string, unknown>,
   options?: UndoGroupOptions,

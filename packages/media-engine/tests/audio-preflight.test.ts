@@ -157,7 +157,6 @@ describe("validateAudioMixInputs & assertValidAudioMixInputs", () => {
     expect(result.warnings[1]).toMatch(/startSec/i);
     expect(result.warnings[1]).toMatch(/targetDurationSec/i);
 
-    // Custom maxSafeVolume
     const customCap = validateAudioMixInputs([{ id: "pad", path: "D:/pad.wav", volume: 0.9 }], {
       maxSafeVolume: 0.8,
     });
@@ -165,7 +164,6 @@ describe("validateAudioMixInputs & assertValidAudioMixInputs", () => {
     expect(customCap.warnings).toHaveLength(1);
     expect(customCap.warnings[0]).toMatch(/pad/);
 
-    // assertValidAudioMixInputs returns result including warnings when valid
     expect(assertValidAudioMixInputs(tracks, { targetDurationSec: 10 })).toEqual(result);
   });
 

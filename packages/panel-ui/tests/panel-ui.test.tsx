@@ -224,7 +224,6 @@ describe("PulsePanelApp", () => {
     expect(securityTab).toHaveAttribute("aria-selected", "true");
     expect(screen.getByRole("tabpanel")).toHaveTextContent("Confirm before edit");
 
-    // Keyboard navigation wraps cleanly within tablist
     securityTab.focus();
     await user.keyboard("{ArrowRight}");
     expect(activityTab).toHaveAttribute("aria-selected", "true");
@@ -617,7 +616,6 @@ describe("SecuritySettingsView", () => {
     expect(screen.getByRole("button", { name: "Copied" })).toBeInTheDocument();
     expect(document.querySelectorAll("textarea")).toHaveLength(0);
 
-    // Changing pairing key resets copy feedback immediately
     rerender(
       <SecuritySettingsView
         connectedClients={[]}
@@ -634,7 +632,6 @@ describe("SecuritySettingsView", () => {
     );
     expect(screen.getByRole("button", { name: "Copy key" })).toBeInTheDocument();
 
-    // When writeText rejects, fallback still runs
     const writeText = vi.fn().mockRejectedValue(new Error("Denied on file://"));
     Object.defineProperty(navigator, "clipboard", {
       value: { writeText },
@@ -987,7 +984,6 @@ describe("PanelShell UX polish (v2 calm Ice Cyan layout)", () => {
       },
     ];
 
-    // Unlocked: hidden even with lock-blocked logs and explicit lockedRefusedCount
     const { rerender } = render(
       <PulsePanelApp
         {...createBaseProps({
@@ -999,7 +995,6 @@ describe("PanelShell UX polish (v2 calm Ice Cyan layout)", () => {
     );
     expect(screen.queryByTestId("lock-refused-count")).not.toBeInTheDocument();
 
-    // Locked with count 0: hidden
     rerender(
       <PulsePanelApp
         {...createBaseProps({
@@ -1010,7 +1005,6 @@ describe("PanelShell UX polish (v2 calm Ice Cyan layout)", () => {
     );
     expect(screen.queryByTestId("lock-refused-count")).not.toBeInTheDocument();
 
-    // Locked with 2 lock-blocked entries (ignoring non-lock destructive block): shows "2 refused"
     rerender(
       <PulsePanelApp
         {...createBaseProps({
@@ -1021,7 +1015,6 @@ describe("PanelShell UX polish (v2 calm Ice Cyan layout)", () => {
     );
     expect(screen.getByTestId("lock-refused-count")).toHaveTextContent("2 refused");
 
-    // Explicit lockedRefusedCount overrides derived count
     rerender(
       <PulsePanelApp
         {...createBaseProps({
@@ -1042,7 +1035,6 @@ describe("PanelShell UX polish (v2 calm Ice Cyan layout)", () => {
       configurable: true,
     });
 
-    // Verify default snippets for both apps contain valid JSON and ZERO secrets
     const aeSnippet = buildDefaultMcpConfigSnippet("after-effects");
     const prSnippet = buildDefaultMcpConfigSnippet("premiere");
     const aeParsed = JSON.parse(aeSnippet) as {
@@ -1076,16 +1068,13 @@ describe("PanelShell UX polish (v2 calm Ice Cyan layout)", () => {
     expect(dialog).toHaveTextContent("pulse-ae");
     expect(dialog).toHaveTextContent("<path-to-pulse>/apps/pulse-ae/mcp-server/dist/cli.js");
 
-    // Copy JSON via navigator.clipboard.writeText
     await user.click(within(dialog).getByRole("button", { name: "Copy JSON" }));
     expect(writeText).toHaveBeenCalledWith(aeSnippet);
     expect(within(dialog).getByRole("button", { name: "Copied" })).toBeInTheDocument();
 
-    // Dismiss via Close button
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 
-    // Reopen for Premiere with execCommand fallback and dismiss via Escape
     const execCommand = vi.fn().mockReturnValue(true);
     Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
     Object.defineProperty(document, "execCommand", { value: execCommand, configurable: true });

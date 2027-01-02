@@ -958,7 +958,6 @@ function handleCameraMove(
         }
       }
 
-      // Final pass ensures AE never re-enables spatial auto-bezier on adjacent keys during insertion
       for (var pt = 0; pt < posTimes.length; pt += 1) {
         disableSpatialBezierAtTime(posProp, posTimes[pt]!);
       }

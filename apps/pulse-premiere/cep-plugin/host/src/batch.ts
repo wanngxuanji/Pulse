@@ -453,7 +453,6 @@ export function handleBatchExecute(params: Record<string, unknown>): Record<stri
   }> = [];
   var definedIds: Record<string, boolean> = {};
 
-  // Validate all steps and step references upfront before mutating or creating a checkpoint
   for (var v = 0; v < steps.length; v += 1) {
     var rawStep = steps[v];
     if (!rawStep || typeof rawStep !== "object") {

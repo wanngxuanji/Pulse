@@ -272,9 +272,7 @@ export function handleRenderOverlay(params: Record<string, unknown>): Record<str
       if (rqItem && typeof rqItem.remove === "function") {
         try {
           rqItem.remove();
-        } catch {
-          // Ignore renderQueue cleanup failure so primary error is preserved
-        }
+        } catch {}
       }
     }
 
@@ -299,7 +297,6 @@ export function handleRenderOverlay(params: Record<string, unknown>): Record<str
       );
     }
 
-    // Fail fast before touching AE modal export traps
     if (!mogrtProject.file) {
       throw makeHostError(
         "ERR_HOST_EXECUTION",
@@ -365,7 +362,6 @@ export function handleRenderOverlay(params: Record<string, unknown>): Record<str
 
     mogrtComp.motionGraphicsTemplateName = desiredTemplateName;
 
-    // Save AFTER mutating motionGraphicsTemplateName because AE marks project dirty on change
     if (mogrtProject.dirty === true && typeof mogrtProject.save === "function") {
       mogrtProject.save();
     }
@@ -378,7 +374,6 @@ export function handleRenderOverlay(params: Record<string, unknown>): Record<str
       destDirFsName + (dirEndsWithSep ? "" : "/") + desiredTemplateName + ".mogrt";
     var expectedOutFile = new File(expectedOutPath);
 
-    // Capture ALL comp metadata BEFORE export because AE can invalidate the CompItem handle
     var savedCompId = mogrtComp.id;
     void savedCompId;
     var savedCompName = mogrtComp.name;
@@ -397,7 +392,6 @@ export function handleRenderOverlay(params: Record<string, unknown>): Record<str
       exitSuppressDialogs(suppressedHere);
     }
 
-    // Re-stat the expected output path without touching mogrtComp
     expectedOutFile = new File(expectedOutPath);
     var isFresh = true;
     if (expectedOutFile.modified && typeof expectedOutFile.modified.getTime === "function") {

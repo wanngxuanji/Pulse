@@ -61,15 +61,14 @@ function makePngChunk(type: string, data: Buffer): Buffer {
 
 function createValid1x1Png(): Buffer {
   const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(1, 0); // width = 1
-  ihdr.writeUInt32BE(1, 4); // height = 1
-  ihdr[8] = 8; // bit depth = 8
-  ihdr[9] = 6; // color type = RGBA
-  ihdr[10] = 0; // compression = deflate
-  ihdr[11] = 0; // filter = adaptive
-  ihdr[12] = 0; // interlace = none
+  ihdr.writeUInt32BE(1, 0);
+  ihdr.writeUInt32BE(1, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
 
-  // Filter byte 0 followed by a single RGBA pixel.
   const idat = deflateSync(Buffer.from([0x00, 0x7c, 0x3a, 0xed, 0xff]));
   return Buffer.concat([
     PNG_MAGIC,
@@ -644,7 +643,6 @@ describe("M1 end-to-end contract suite", () => {
     );
     expect(decoded.equals(VALID_1X1_PNG)).toBe(true);
 
-    // Temp PNG file created by AeCepHostAdapter must be unlinked in finally.
     expect(await fs.readdir(harness.frameTempDir)).toEqual([]);
 
     const expectedMethods = [
@@ -674,7 +672,6 @@ describe("M1 end-to-end contract suite", () => {
     const applyEffectCount = () =>
       harness.host.executedCalls.filter((c) => c.method === AE_METHODS.APPLY_EFFECT).length;
 
-    // 1. Reject flow: host never executes, MCP returns ERR_PERMISSION_DENIED, action log is blocked.
     const rejectedApprovalPromise = waitForPendingApproval(harness.runtime);
     const rejectedToolPromise = harness.mcpClient.callTool({
       name: "ae_apply_effect",
@@ -703,7 +700,6 @@ describe("M1 end-to-end contract suite", () => {
     expect(blockedLogs[0]?.method).toBe(AE_METHODS.APPLY_EFFECT);
     expect(blockedLogs[0]?.errorCode).toBe("ERR_PERMISSION_DENIED");
 
-    // 2. Approve 5m flow: first call prompts & succeeds, second call bypasses approval prompt.
     const approve5mPromise = waitForPendingApproval(harness.runtime);
     const approvedToolPromise = harness.mcpClient.callTool({
       name: "ae_apply_effect",
@@ -744,7 +740,6 @@ describe("M1 end-to-end contract suite", () => {
     const harness = await createE2eHarness();
     await harness.pairClient(CLIENT_ID);
 
-    // Prepare composition and text layer
     const createRes = await harness.mcpClient.callTool({
       name: "ae_create_comp",
       arguments: { name: "Pulse M3", width: 1920, height: 1080, frameRate: 30, duration: 5 },
@@ -757,7 +752,6 @@ describe("M1 end-to-end contract suite", () => {
     });
     expect(addTextRes.isError).toBeFalsy();
 
-    // 1. ae_style_text over encrypted WS
     const styleRes = await harness.mcpClient.callTool({
       name: "ae_style_text",
       arguments: {
@@ -786,7 +780,6 @@ describe("M1 end-to-end contract suite", () => {
       expect.arrayContaining(["font", "fontSize", "fillColor", "tracking", "justification"]),
     );
 
-    // 2. Benign ae_batch_execute executes in mutate tier
     const benignBatchRes = await harness.mcpClient.callTool({
       name: "ae_batch_execute",
       arguments: {
@@ -818,7 +811,6 @@ describe("M1 end-to-end contract suite", () => {
     ).length;
     expect(batchHostCallsBeforeBlocked).toBe(1);
 
-    // 3. Destructive ae_batch_execute blocked by default security policy (allowDestructive = false)
     const policyBlockedRes = await harness.mcpClient.callTool({
       name: "ae_batch_execute",
       arguments: {
@@ -839,7 +831,6 @@ describe("M1 end-to-end contract suite", () => {
       harness.host.executedCalls.filter((c) => c.method === AE_METHODS.BATCH_EXECUTE),
     ).toHaveLength(1);
 
-    // 4. Confirm Mode + allowDestructive: $stepId indirection fails closed to destructive approval
     harness.runtime.setConfirmMutations(true);
     harness.runtime.setAllowDestructive(true);
     const indirectApprovalPromise = waitForPendingApproval(harness.runtime);
@@ -870,7 +861,6 @@ describe("M1 end-to-end contract suite", () => {
       harness.host.executedCalls.filter((c) => c.method === AE_METHODS.BATCH_EXECUTE),
     ).toHaveLength(1);
 
-    // 5. Multi-timestamp contact-sheet capture returns native MCP PNG image + contact-sheet metadata
     const sheetRes = await harness.mcpClient.callTool({
       name: "ae_capture_frame",
       arguments: { compName: "Pulse M3", times: [0, 1, 2], columns: 3, scale: 0.5 },
@@ -909,10 +899,8 @@ describe("M1 end-to-end contract suite", () => {
     expect(sheetMeta.height).toBeGreaterThan(1);
     expect(sheetMeta.byteLength).toBe(decodedSheet.byteLength);
 
-    // All temporary PNG files created for the 3 frames must be unlinked
     expect(await fs.readdir(harness.frameTempDir)).toEqual([]);
 
-    // Verify action logs captured every encrypted RPC accurately
     const logs = harness.runtime.getSnapshot().actionLogs;
     expect(logs.map((l) => `${l.method}:${l.status}`)).toEqual([
       `${AE_METHODS.CREATE_COMP}:success`,

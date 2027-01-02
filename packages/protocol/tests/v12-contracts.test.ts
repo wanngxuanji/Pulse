@@ -66,7 +66,6 @@ describe("@pulse/protocol v1.2 ae.render_overlay contracts", () => {
       SAMPLE_PROBES.unprobed,
     );
 
-    // Reject empty strings, non-positive dims/fps, negative duration, non-finite numbers, extra keys
     expect(() =>
       AeOverlayProbeResultSchema.parse({ ...SAMPLE_PROBES.proresAlpha, pixFmt: "" }),
     ).toThrow();
@@ -131,7 +130,6 @@ describe("@pulse/protocol v1.2 ae.render_overlay contracts", () => {
     expect(full.preferSoftwareFallback).toBe(false);
     expect(full.verifyAlpha).toBe(false);
 
-    // Reject endSec <= startSec with path ["endSec"]
     for (const range of [
       { startSec: 4, endSec: 4 },
       { startSec: 6, endSec: 2 },
@@ -143,7 +141,6 @@ describe("@pulse/protocol v1.2 ae.render_overlay contracts", () => {
       }
     }
 
-    // Reject invalid bounds on numeric and trimmed string fields
     expect(() => AeRenderOverlayParamsSchema.parse({ compId: 0 })).toThrow();
     expect(() => AeRenderOverlayParamsSchema.parse({ compName: "" })).toThrow();
     expect(() => AeRenderOverlayParamsSchema.parse({ startSec: -0.5 })).toThrow();
@@ -152,7 +149,6 @@ describe("@pulse/protocol v1.2 ae.render_overlay contracts", () => {
     expect(() => AeRenderOverlayParamsSchema.parse({ outputDir: "   " })).toThrow();
     expect(() => AeRenderOverlayParamsSchema.parse({ outputModuleTemplate: "   " })).toThrow();
 
-    // Reject NUL bytes in outputPath, outputDir, outputModuleTemplate, compName
     const nulFields = ["outputPath", "outputDir", "outputModuleTemplate", "compName"] as const;
     for (const field of nulFields) {
       const parsed = AeRenderOverlayParamsSchema.safeParse({
@@ -164,7 +160,6 @@ describe("@pulse/protocol v1.2 ae.render_overlay contracts", () => {
       }
     }
 
-    // Reject extra keys (.strict())
     expect(() => AeRenderOverlayParamsSchema.parse({ unknownFlag: true })).toThrow();
   });
 
@@ -234,7 +229,6 @@ describe("@pulse/protocol v1.2 ae.render_overlay contracts", () => {
     expect(mogrtRes.alphaVerified).toBeNull();
     expect(mogrtRes.probe).toBeUndefined();
 
-    // Reject invalid mimeType, non-positive byteLength/dimensions/fps, empty strings, extra keys
     expect(() =>
       AeRenderOverlayResultSchema.parse({
         ...proresRes,

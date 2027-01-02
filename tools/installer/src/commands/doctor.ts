@@ -183,10 +183,6 @@ async function readLogTailUtf8(filePath: string, maxBytes: number): Promise<stri
   }
 }
 
-/**
- * Scans Adobe CEP log directories on Windows (`%TEMP%`, `%TMP%`, `%APPDATA%\Adobe\CEP\logs`)
- * and macOS (`~/Library/Logs/CSXS/`) for Pulse extension signature verification failures.
- */
 export async function scanCepSignatureFailureLogs(
   options: ScanCepSignatureFailureLogsOptions = {},
 ): Promise<ScanCepSignatureFailureLogsResult> {
@@ -223,9 +219,7 @@ export async function scanCepSignatureFailureLogs(
             isHostLog: CEP_HOST_LOG_PATTERN.test(entry),
           });
         }
-      } catch {
-        // Ignore unreadable or vanishing log files.
-      }
+      } catch {}
     }
   }
 
@@ -434,9 +428,7 @@ async function checkCsxsDebugMode(
               wrongTypeDomains.push({ domain, type: rawType });
             }
           }
-        } catch {
-          // Older mocks or environments may not expose `read-type`; do not treat as fatal.
-        }
+        } catch {}
 
         const isWrongType = wrongTypeDomains.some((item) => item.domain === domain);
         const enabled = !isWrongType && value === "1";
@@ -698,9 +690,7 @@ async function checkFasterWhisper(
         status: "pass",
         message: `Available via ${bin} (${version})`,
       };
-    } catch {
-      // Try next Python binary candidate.
-    }
+    } catch {}
   }
 
   return {
@@ -758,7 +748,6 @@ async function checkPairedClients(
     };
   }
 
-  // Security invariant: ONLY call listAgentIds (slot names), NEVER getAgentSecret.
   let premiereIds: string[] = [];
   let aeIds: string[] = [];
   try {
@@ -974,7 +963,6 @@ async function checkPremiereUxpBundle(
     session = null;
   }
 
-  // Security invariant: NEVER include session.secret anywhere in doctor output.
   const bridgeSession =
     session !== null
       ? {
@@ -1031,11 +1019,6 @@ async function checkPremiereUxpBundle(
   };
 }
 
-/**
- * Runs a strictly non-mutating diagnostic suite covering Node.js, Adobe 2025 apps,
- * deployed CEP bundles, Windows CSXS debug flags, FFmpeg/ffprobe, optional faster-whisper,
- * live `endpoints.json`, paired client slot names, and MCP config presence.
- */
 export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorReport> {
   const parsedScope = SkillInstallScopeSchema.safeParse(options.scope ?? "project");
   if (!parsedScope.success) {
@@ -1176,7 +1159,6 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
   return { ok, checks };
 }
 
-/** Formats a human-readable diagnostic report for `pulse doctor`. */
 export function formatDoctorReport(report: DoctorReport): string {
   const statusTag: Record<DoctorCheckStatus, string> = {
     pass: "PASS",

@@ -60,7 +60,6 @@ describe("stageAndPublishFile", () => {
     const immutableFile = path.join(dir, "Source_Clip.wav");
     await writeFile(immutableFile, "ORIGINAL-RAW-FOOTAGE");
 
-    // Relative equivalent via `..`
     const relativeTarget = path.join(dir, "sub", "..", "Source_Clip.wav");
     await expect(
       stageAndPublishFile({
@@ -131,7 +130,6 @@ describe("stageAndPublishFile", () => {
     const immutableTarget = path.join(realDir, "master.wav");
     await writeFile(immutableTarget, "IMMUTABLE");
 
-    // Directory junction works unprivileged on Windows; symlink("dir") on POSIX
     const linkedDir = path.join(dir, "linked-dir");
     await symlink(realDir, linkedDir, process.platform === "win32" ? "junction" : "dir");
 
@@ -149,7 +147,6 @@ describe("stageAndPublishFile", () => {
       message: expect.stringContaining("immutable"),
     });
 
-    // Also test direct file symlink when OS permissions allow creating one
     const fileLink = path.join(dir, "target-link.wav");
     let fileSymlinkCreated = false;
     try {
@@ -244,7 +241,7 @@ describe("SfxCatalog.search", () => {
     const duplicateHash = sha256Hex(duplicateAudio);
     const localWhooshPath = path.join(nestedDir, "fast_whoosh.wav");
     await writeFile(localWhooshPath, duplicateAudio);
-    // Non-audio file should be ignored
+
     await writeFile(path.join(nestedDir, "whoosh_notes.txt"), "not audio");
 
     const manifestPath = path.join(dir, "manifest.json");
@@ -308,7 +305,7 @@ describe("SfxCatalog.search", () => {
     const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
       const url = typeof input === "string" ? input : input.toString();
       expect(url).toContain("https://freesound.org/apiv2/search/text/");
-      // API key must NOT be in the URL query string
+
       expect(url).not.toContain("SECRET_FS_KEY_123");
       const headers = new Headers(init?.headers);
       expect(headers.get("authorization")).toBe("Token SECRET_FS_KEY_123");
@@ -380,13 +377,11 @@ describe("SfxCatalog.search", () => {
       limit: 20,
     });
 
-    // Local file wins dedup over `man-dup` with same SHA-256
     const localItems = allRes.items.filter((i) => i.source === "local");
     expect(localItems).toHaveLength(1);
     expect(localItems[0]!.sha256).toBe(duplicateHash);
     expect(allRes.items.some((i) => i.id === "man-dup")).toBe(false);
 
-    // Strictly dropped NC, SA, Sampling+, ALL-RIGHTS-RESERVED
     const ids = allRes.items.map((i) => i.id);
     expect(ids).not.toContain("man-nc");
     expect(ids).not.toContain("man-arr");
@@ -394,20 +389,17 @@ describe("SfxCatalog.search", () => {
     expect(ids).not.toContain("freesound:104");
     expect(ids).not.toContain("freesound:105");
 
-    // Accepted valid CC0 and CC-BY
     expect(ids).toContain("man-cc0");
     expect(ids).toContain("man-ccby");
     expect(ids).toContain("freesound:101");
     expect(ids).toContain("freesound:102");
 
-    // Attribution preserved in expected format for Freesound CC-BY
     const fsCcBy = allRes.items.find((i) => i.id === "freesound:102")!;
     expect(fsCcBy.license).toBe("CC-BY");
     expect(fsCcBy.attribution).toBe(
       '"Epic Whoosh CC-BY" by ccby_artist (https://creativecommons.org/licenses/by/4.0/)',
     );
 
-    // Filter to CC0 only + duration bounds [1.0, 3.0]
     const cc0Bounded = await catalog.search({
       query: "whoosh",
       allowedLicenses: ["CC0"],
@@ -563,13 +555,11 @@ describe("SfxCatalog.download", () => {
     }
     expect(fetchMock).not.toHaveBeenCalled();
 
-    // Exceeds maxDownloadBytes -> rejected and zero leftover files
     await expect(catalog.download(baseItem, dir)).rejects.toMatchObject({
       code: "ERR_PERMISSION_DENIED",
     });
     expect(await readdir(dir)).toEqual([]);
 
-    // Re-check allowedLicenses
     await expect(
       catalog.download({ ...baseItem, license: "CC-BY" }, dir, {
         allowedLicenses: ["CC0"],
@@ -633,7 +623,6 @@ describe("SfxCatalog.download", () => {
     expect(redirectFetch).toHaveBeenCalledTimes(1);
     expect(await readdir(dir)).toEqual([]);
 
-    // Valid CC0 download should NOT create an .attribution.json sidecar
     const payload = Buffer.from("CC0-POP-BYTES");
     const okCatalog = new SfxCatalog({
       fetchImpl: vi.fn<typeof fetch>(async () => new Response(payload, { status: 200 })),
@@ -664,7 +653,6 @@ describe("SfxCatalog.download", () => {
     expect(await readFile(res.localPath)).toEqual(payload);
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
-    // Non-loopback http is STILL rejected even with allowLoopbackHttp: true
     await expect(
       catalog.download(
         {

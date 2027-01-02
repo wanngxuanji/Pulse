@@ -127,10 +127,6 @@ function validateStore(raw: unknown): InstalledCepHashStore {
   };
 }
 
-/**
- * Reads the external CEP hash marker store (`installed-cep-hash.json` outside `CEP/extensions/`).
- * Returns an empty v1 store when the file does not yet exist.
- */
 export async function readInstalledCepHashStore(
   hashFilePath: string,
 ): Promise<InstalledCepHashStore> {
@@ -159,10 +155,6 @@ export async function readInstalledCepHashStore(
   return validateStore(parsed);
 }
 
-/**
- * Atomically writes the external CEP hash marker store (`installed-cep-hash.json` outside
- * `CEP/extensions/`) via temp-file + rename so partial writes never corrupt version tracking.
- */
 export async function writeInstalledCepHashStore(
   hashFilePath: string,
   store: InstalledCepHashStore,

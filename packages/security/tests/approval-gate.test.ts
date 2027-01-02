@@ -589,7 +589,7 @@ describe("PulsePanelServer Confirm Mode and destructive gate", () => {
     const origHas = h.secretStore.hasAgentSecret.bind(h.secretStore);
     h.secretStore.hasAgentSecret = async (app, clientId) => {
       const exists = await origHas(app, clientId);
-      // Toggle allowDestructive off during the post-approval credential verification step.
+
       if (gateOpened && !toggled) {
         toggled = true;
         h.server.setAllowDestructive(false);
@@ -669,14 +669,12 @@ describe("PulsePanelServer Confirm Mode and destructive gate", () => {
     clients.push(client);
     await client.connect();
 
-    // Spoofed tier: "read" must still be escalated to "mutate" by resolveMethodTier.
     await client.request("ae.create_comp", { name: "Escalated" }, { tier: "read" });
     expect(seenApprovals).toHaveLength(1);
     expect(seenApprovals[0]?.tier).toBe("mutate");
     expect(seenCtxTiers).toEqual(["mutate"]);
     expect(logs.every((entry) => entry.tier === "mutate")).toBe(true);
 
-    // Higher client-declared tier ("destructive") must never be downgraded by resolveMethodTier ("read").
     await expectPulseError(
       () => client.request("ae.get_project_state", {}, { tier: "destructive" }),
       "ERR_PERMISSION_DENIED",
@@ -709,7 +707,6 @@ describe("PulsePanelServer Confirm Mode and destructive gate", () => {
       },
     });
 
-    // Parameterized read action bypasses Confirm Mode without triggering approvalGate.
     const listRes = await h.client.request(
       "premiere.manage_items",
       { action: "list" },
@@ -721,7 +718,6 @@ describe("PulsePanelServer Confirm Mode and destructive gate", () => {
     expect(h.logs[h.logs.length - 1]?.tier).toBe("read");
     expect(h.logs[h.logs.length - 1]?.status).toBe("success");
 
-    // Parameterized destructive action with spoofed tier: "read" is escalated and blocked at server gate.
     await expectPulseError(
       () => h.client.request("premiere.manage_items", { action: "delete" }, { tier: "read" }),
       "ERR_PERMISSION_DENIED",
@@ -761,7 +757,6 @@ describe("PulsePanelServer Confirm Mode and destructive gate", () => {
     await gateEntered.promise;
     await mutateAssertion;
 
-    // Wait briefly for socket close cancellation to run on server.
     await new Promise((resolve) => setTimeout(resolve, 40));
     gateDecision.resolve("approve");
     await new Promise((resolve) => setTimeout(resolve, 25));
@@ -771,7 +766,6 @@ describe("PulsePanelServer Confirm Mode and destructive gate", () => {
       h.logs.some((l) => l.status === "blocked" && l.errorCode === "ERR_PERMISSION_DENIED"),
     ).toBe(true);
 
-    // Reconnect and verify a read request timeout leaves the socket open for subsequent requests.
     await h.client.connect();
     const slowReadGate = createDeferred<void>();
     const origExec = h.adapter.execute.bind(h.adapter);
@@ -874,7 +868,6 @@ describe("PulsePanelServer Confirm Mode and destructive gate", () => {
     expect(h.server.getConnectedClientIds()).toEqual(["claude-code", "codex"]);
     expect(snapshots).toEqual([["claude-code", "codex"]]);
 
-    // Verify runSerialized shares FIFO queue with RPC calls and recovers after rejection.
     const order: string[] = [];
     const blockRpc = createDeferred<void>();
     const origExec = h.adapter.execute.bind(h.adapter);

@@ -87,7 +87,7 @@ function scrubSecretText(message: string, sensitiveTokens: readonly string[] = [
       scrubbed = scrubbed.split(upper).join("[REDACTED]");
     }
   }
-  // Defense in depth: redact any long hex sequences (e.g. 32-byte keys = 64 hex chars).
+
   return scrubbed.replace(/\b[0-9a-fA-F]{32,}\b/g, "[REDACTED]");
 }
 
@@ -121,9 +121,7 @@ function spawnSecurity(
       if (!settled) {
         try {
           child.kill();
-        } catch {
-          // Ignore kill errors on already-exited subprocesses.
-        }
+        } catch {}
         fail("ERR_TIMEOUT", "macOS Keychain security subprocess timed out");
       }
     }, timeoutMs);
@@ -182,18 +180,6 @@ function normalizeSlotList(raw: unknown): string[] {
   return [...unique].sort();
 }
 
-/**
- * SecretStore backed by the macOS login Keychain via `/usr/bin/security`.
- *
- * Security invariants:
- * - Invokes `/usr/bin/security` strictly with `shell: false`.
- * - Secret writes are piped via `/usr/bin/security -i` stdin batch (NEVER on process `argv`).
- * - Maintains a non-secret client-ID index file (`index.json`, mode `0o600` in a `0o700` dir)
- *   storing ONLY `{ version: 1, slots: { [app]: string[] } }` with zero secret bytes.
- * - Maps Keychain exit code `44` (`errSecItemNotFound`) to `null` / `false` and reconciles
- *   stale index entries.
- * - Scrubs any raw hex secret bytes from thrown error messages.
- */
 export class MacOsKeychainSecretStore implements SecretStore {
   private readonly indexDir: string;
   private readonly indexPath: string;
@@ -363,7 +349,7 @@ export class MacOsKeychainSecretStore implements SecretStore {
     const service = getServiceName(app);
     const hex = secret.toString("hex");
     const sensitive = [hex, secret.toString("base64"), secret.toString("base64url")];
-    // Pipe via `security -i` stdin batch so raw secret bytes NEVER appear in process argv.
+
     const batchCommand = `add-generic-password -U -s "${service}" -a "${clientId}" -w "${hex}"\n`;
 
     const result = await this.execSecurity(["-i"], batchCommand, sensitive);

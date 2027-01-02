@@ -1,25 +1,4 @@
 #!/usr/bin/env node
-/**
- * Clean-room, zero-dependency self-signed CEP signing pipeline for Pulse
- * (`com.pulse.premiere` and `com.pulse.ae`).
- *
- * Usage:
- *   node scripts/sign-cep.mjs --source <cep-dir> --out <bundle.zxp> \
- *     [--cert <file.p12>] [--zxp-cmd <path>] [--zxp-sha256 <hex>] \
- *     [--tsa <url>] [--allow-unsigned-fallback] [--allow-unpinned-binary] [--json]
- *
- * Environment defaults:
- *   PULSE_CEP_CERT_P12_BASE64  Base64-encoded PKCS#12 (.p12) certificate
- *   PULSE_CEP_CERT_PASSWORD    PKCS#12 certificate password
- *   PULSE_ZXPSIGNCMD_PATH      Path to ZXPSignCmd binary
- *   PULSE_ZXPSIGNCMD_SHA256    Expected 64-char hex SHA-256 of ZXPSignCmd binary
- *   PULSE_CEP_TSA_URL          RFC-3161 TSA URL (default: http://timestamp.digicert.com)
- *
- * Exit codes:
- *   0 - signing succeeded (or intentional --allow-unsigned-fallback)
- *   1 - signing, verification, or configuration failure
- *   2 - invalid CLI arguments
- */
 
 import { Buffer } from "node:buffer";
 import { execFile } from "node:child_process";
@@ -42,14 +21,6 @@ import { fileURLToPath } from "node:url";
 
 export const DEFAULT_TSA_URL = "http://timestamp.digicert.com";
 
-/**
- * Platform map of pinned ZXPSignCmd binary SHA-256 hex digests.
- * Defaults to `null` (fail-closed) because Adobe distributes ZXPSignCmd across
- * multiple versioned/arch artifacts; CI pins the exact downloaded artifact hash
- * via `--zxp-sha256` or `PULSE_ZXPSIGNCMD_SHA256`.
- *
- * @type {Readonly<Record<"win32" | "darwin" | "linux", string | null>>}
- */
 export const ZXPSIGNCMD_PINNED_SHA256 = Object.freeze({
   win32: null,
   darwin: null,
@@ -67,20 +38,12 @@ const STRICT_BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9
 const REDACTED_TOKEN = "[REDACTED]";
 
 class CliUsageError extends Error {
-  /**
-   * @param {string} message
-   */
   constructor(message) {
     super(message);
     this.name = "CliUsageError";
   }
 }
 
-/**
- * @param {unknown} value
- * @param {string} label
- * @returns {string}
- */
 function assertSafePathString(value, label) {
   if (typeof value !== "string" || value.trim().length === 0) {
     throw new Error(`${label} must be a non-empty path string`);
@@ -91,10 +54,6 @@ function assertSafePathString(value, label) {
   return value;
 }
 
-/**
- * @param {string} filePath
- * @returns {Promise<string>}
- */
 async function computeFileSha256(filePath) {
   const info = await stat(filePath);
   if (!info.isFile()) {
@@ -104,21 +63,11 @@ async function computeFileSha256(filePath) {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-/**
- * Replaces every non-empty secret value (plus URL-encoded, base64, and whitespace-stripped
- * variants for non-trivial length >= 3, and any `-p12` / password CLI or env values)
- * with `"[REDACTED]"`.
- *
- * @param {string} text
- * @param {readonly (string | undefined)[]} [secrets]
- * @returns {string}
- */
 export function redactSecret(text, secrets = []) {
   if (typeof text !== "string" || text.length === 0) {
     return typeof text === "string" ? text : "";
   }
 
-  /** @type {Set<string>} */
   const candidates = new Set();
 
   if (Array.isArray(secrets)) {
@@ -141,9 +90,7 @@ export function redactSecret(text, secrets = []) {
           if (encoded.length >= 3) {
             candidates.add(encoded);
           }
-        } catch {
-          // Ignore malformed surrogate sequences
-        }
+        } catch {}
         const b64 = Buffer.from(raw, "utf8").toString("base64");
         if (b64.length >= 3) {
           candidates.add(b64);
@@ -161,13 +108,11 @@ export function redactSecret(text, secrets = []) {
     }
   }
 
-  // Defense-in-depth: scrub `-p12`, `--password`, `--cert-password` CLI values
   result = result.replace(
     /(^|[\s"'])(-p12|--(?:cert-)?password)(=|\s+)(?:"[^"]*"|'[^']*'|\S+)/gi,
     `$1$2$3${REDACTED_TOKEN}`,
   );
 
-  // Defense-in-depth: scrub known Pulse CEP secret env assignments
   result = result.replace(
     /\b(PULSE_CEP_CERT_PASSWORD|PULSE_CEP_CERT_P12_BASE64)(=)(?:"[^"]*"|'[^']*'|\S+)/g,
     `$1$2${REDACTED_TOKEN}`,
@@ -176,10 +121,6 @@ export function redactSecret(text, secrets = []) {
   return result;
 }
 
-/**
- * @param {unknown} value
- * @returns {string | undefined}
- */
 function coerceStreamText(value) {
   if (typeof value === "string") {
     return value;
@@ -190,13 +131,6 @@ function coerceStreamText(value) {
   return undefined;
 }
 
-/**
- * @param {unknown} err
- * @param {readonly (string | undefined)[]} secrets
- * @param {WeakSet<object>} seen
- * @param {number} depth
- * @returns {Error & { cmd?: string; stdout?: string; stderr?: string; spawnargs?: string[]; code?: string | number; signal?: string; killed?: boolean; errno?: number; cause?: unknown }}
- */
 function sanitizeErrorInternal(err, secrets, seen, depth) {
   const isObject = typeof err === "object" && err !== null;
   const rawMessage =
@@ -206,7 +140,6 @@ function sanitizeErrorInternal(err, secrets, seen, depth) {
         ? err.message
         : String(err);
 
-  /** @type {Error & { cmd?: string; stdout?: string; stderr?: string; spawnargs?: string[]; code?: string | number; signal?: string; killed?: boolean; errno?: number; cause?: unknown }} */
   const sanitized = new Error(redactSecret(rawMessage, secrets));
 
   if (err instanceof Error && typeof err.name === "string" && err.name.length > 0) {
@@ -226,8 +159,7 @@ function sanitizeErrorInternal(err, secrets, seen, depth) {
   }
   seen.add(err);
 
-  /** @type {Record<string, unknown>} */
-  const record = /** @type {Record<string, unknown>} */ (err);
+  const record = err;
 
   if (typeof record.code === "string" || typeof record.code === "number") {
     sanitized.code = record.code;
@@ -271,27 +203,10 @@ function sanitizeErrorInternal(err, secrets, seen, depth) {
   return sanitized;
 }
 
-/**
- * Scrubs `message`, `cmd`, `stdout`, `stderr`, `spawnargs`, `stack`, and `cause`
- * from a child-process error so `.p12` passwords and temporary cert details never
- * leak into logs.
- *
- * @param {unknown} err
- * @param {readonly (string | undefined)[]} [secrets]
- */
 export function sanitizeProcessError(err, secrets = []) {
   return sanitizeErrorInternal(err, secrets, new WeakSet(), 0);
 }
 
-/**
- * Computes the SHA-256 hex digest of `binaryPath` and verifies it matches
- * `expectedSha256` (64-char hex, case-insensitive). Fails closed on invalid
- * expected hash, unreadable binary, or digest mismatch.
- *
- * @param {string} binaryPath
- * @param {string} expectedSha256
- * @returns {Promise<{ sha256: string; matched: boolean }>}
- */
 export async function verifyBinarySha256(binaryPath, expectedSha256) {
   const safePath = assertSafePathString(binaryPath, "binaryPath");
   if (typeof expectedSha256 !== "string" || !SHA256_HEX_RE.test(expectedSha256.trim())) {
@@ -316,14 +231,6 @@ export async function verifyBinarySha256(binaryPath, expectedSha256) {
   return { sha256: actualSha256, matched: true };
 }
 
-/**
- * Validates and decodes a base64-encoded `.p12` certificate into a `0o600` temp
- * file inside `tempDir`. Always call the returned `cleanup()` inside `finally`.
- *
- * @param {string} base64Content
- * @param {string} tempDir
- * @returns {Promise<{ certPath: string; cleanup: () => Promise<void> }>}
- */
 export async function decodeBase64P12ToTempFile(base64Content, tempDir) {
   if (typeof base64Content !== "string") {
     throw new Error("Certificate base64 payload must be a non-empty string");
@@ -367,14 +274,12 @@ export async function decodeBase64P12ToTempFile(base64Content, tempDir) {
           await handle.close();
         }
       }
-    } catch {
-      // File already removed or inaccessible; proceed to unlink
-    }
+    } catch {}
 
     try {
       await unlink(certPath);
     } catch (err) {
-      if (/** @type {{ code?: string }} */ (err)?.code !== "ENOENT") {
+      if (err?.code !== "ENOENT") {
         throw err;
       }
     }
@@ -383,19 +288,11 @@ export async function decodeBase64P12ToTempFile(base64Content, tempDir) {
   return { certPath, cleanup };
 }
 
-/**
- * Default child-process invoker — strictly uses `execFile` with `shell: false`.
- *
- * @param {string} file
- * @param {string[]} args
- * @param {{ shell: boolean; windowsHide?: boolean }} opts
- * @returns {Promise<{ stdout: string; stderr: string }>}
- */
 function defaultExecFile(file, args, opts) {
   return new Promise((resolve, reject) => {
     execFile(file, args, { ...opts, shell: false, windowsHide: true }, (error, stdout, stderr) => {
       if (error) {
-        const procErr = /** @type {Error & { stdout?: string; stderr?: string }} */ (error);
+        const procErr = error;
         if (procErr.stdout === undefined) {
           procErr.stdout = String(stdout ?? "");
         }
@@ -410,10 +307,6 @@ function defaultExecFile(file, args, opts) {
   });
 }
 
-/**
- * @param {string | null | undefined} tsaUrl
- * @returns {string | null}
- */
 function normalizeTsaUrl(tsaUrl) {
   if (tsaUrl === undefined) {
     return DEFAULT_TSA_URL;
@@ -434,24 +327,6 @@ function normalizeTsaUrl(tsaUrl) {
   return trimmed;
 }
 
-/**
- * Signs a CEP extension bundle directory into a `.zxp` archive using `ZXPSignCmd`.
- *
- * @param {{
- *   sourceDir: string;
- *   outputZxpPath: string;
- *   unpackDir?: string;
- *   certPath?: string;
- *   certBase64?: string;
- *   certPassword?: string;
- *   zxpSignCmdPath?: string;
- *   expectedZxpSha256?: string;
- *   allowUnpinnedBinary?: boolean;
- *   tsaUrl?: string | null;
- *   allowUnsignedFallback?: boolean;
- *   execFileImpl?: (file: string, args: string[], opts: { shell: boolean; windowsHide?: boolean }) => Promise<{ stdout: string; stderr: string }>;
- * }} options
- */
 export async function signCepBundle(options) {
   if (!options || typeof options !== "object") {
     throw new Error("signCepBundle options object is required");
@@ -467,7 +342,6 @@ export async function signCepBundle(options) {
   const resolvedSourceDir = path.resolve(safeSourceDir);
   const resolvedOutputZxp = path.resolve(safeOutputZxpPath);
 
-  // Verify CEP bundle structure (`CSXS/manifest.xml`) before anything else
   const manifestPath = path.join(resolvedSourceDir, "CSXS", "manifest.xml");
   let manifestStat;
   try {
@@ -486,7 +360,6 @@ export async function signCepBundle(options) {
     typeof options.zxpSignCmdPath === "string" && options.zxpSignCmdPath.trim().length > 0;
 
   if ((!hasCertPath && !hasCertBase64) || !hasBinary) {
-    /** @type {string[]} */
     const warnings = [];
     if (!hasCertPath && !hasCertBase64) {
       warnings.push(
@@ -524,8 +397,7 @@ export async function signCepBundle(options) {
   const safeBinaryPath = assertSafePathString(options.zxpSignCmdPath, "zxpSignCmdPath");
   const resolvedBinaryPath = path.resolve(safeBinaryPath);
 
-  // Pin & verify ZXPSignCmd SHA-256 BEFORE staging secrets or spawning the binary
-  const platformKey = /** @type {"win32" | "darwin" | "linux"} */ (process.platform);
+  const platformKey = process.platform;
   const pinnedHash =
     typeof options.expectedZxpSha256 === "string" && options.expectedZxpSha256.trim().length > 0
       ? options.expectedZxpSha256.trim()
@@ -545,11 +417,10 @@ export async function signCepBundle(options) {
 
   const execImpl = options.execFileImpl ?? defaultExecFile;
 
-  /** @type {string | null} */
   let stagedTempDir = null;
-  /** @type {(() => Promise<void>) | null} */
+
   let tempCertCleanup = null;
-  /** @type {string | null} */
+
   let resolvedCertPath = null;
 
   try {
@@ -565,15 +436,11 @@ export async function signCepBundle(options) {
       if (process.platform !== "win32") {
         await chmod(stagedTempDir, 0o700);
       }
-      const staged = await decodeBase64P12ToTempFile(
-        /** @type {string} */ (options.certBase64),
-        stagedTempDir,
-      );
+      const staged = await decodeBase64P12ToTempFile(options.certBase64, stagedTempDir);
       resolvedCertPath = staged.certPath;
       tempCertCleanup = staged.cleanup;
     }
 
-    // Prepare output parent directory and remove any stale .zxp only after cert validation succeeds
     await mkdir(path.dirname(resolvedOutputZxp), { recursive: true });
     await rm(resolvedOutputZxp, { force: true });
 
@@ -629,26 +496,19 @@ export async function signCepBundle(options) {
   }
 }
 
-/**
- * @param {string[]} argv
- */
 function parseCliArgs(argv) {
   let sourceDir = "";
   let outputZxpPath = "";
   let certPath = "";
   let zxpSignCmdPath = "";
   let expectedZxpSha256 = "";
-  /** @type {string | undefined} */
+
   let tsaUrl;
   let allowUnsignedFallback = false;
   let allowUnpinnedBinary = false;
   let json = false;
   let help = false;
 
-  /**
-   * @param {string} flag
-   * @param {number} index
-   */
   function requireValue(flag, index) {
     if (index + 1 >= argv.length) {
       throw new CliUsageError(`Missing value for ${flag}`);
@@ -750,13 +610,6 @@ const USAGE_TEXT = [
   "  -h, --help                 Show this help message",
 ].join("\n");
 
-/**
- * CLI entrypoint.
- * Returns exit code `0` (success), `1` (signing/verification error), or `2` (invalid CLI args).
- *
- * @param {string[]} [argv]
- * @returns {Promise<number>}
- */
 export async function main(argv = process.argv.slice(2)) {
   const envCertBase64 = process.env[ENV_CERT_P12_BASE64];
   const envCertPassword = process.env[ENV_CERT_PASSWORD];

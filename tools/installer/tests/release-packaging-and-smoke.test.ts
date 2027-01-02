@@ -167,7 +167,7 @@ function buildTarHeaderBlock(name: string, size: number, typeFlag: string, prefi
   header.write("0000000\0", 116, 8, "ascii");
   header.write(`${size.toString(8).padStart(11, "0")}\0`, 124, 12, "ascii");
   header.write("00000000000\0", 136, 12, "ascii");
-  header.fill(0x20, 148, 156); // checksum placeholder spaces
+  header.fill(0x20, 148, 156);
   header.write(typeFlag, 156, 1, "ascii");
   header.write("ustar\0", 257, 6, "ascii");
   header.write("00", 263, 2, "ascii");
@@ -183,10 +183,6 @@ function buildTarHeaderBlock(name: string, size: number, typeFlag: string, prefi
   return header;
 }
 
-/**
- * Builds a minimal valid POSIX USTAR `.tar.gz` buffer in pure Node for testing
- * tarball hygiene verification without external tar libraries.
- */
 function buildSyntheticTgz(
   entries: Array<{
     name: string;
@@ -211,7 +207,6 @@ function buildSyntheticTgz(
 
     const data = Buffer.from(entry.content, "utf8");
 
-    // Split name into USTAR prefix (155) + name (100) if needed
     let nameField = entry.name;
     let prefixField = "";
     if (Buffer.byteLength(entry.name, "utf8") > 100) {
@@ -233,14 +228,10 @@ function buildSyntheticTgz(
     }
   }
 
-  // Two 512-byte zero blocks terminate a POSIX tar archive
   blocks.push(Buffer.alloc(1024, 0));
   return gzipSync(Buffer.concat(blocks));
 }
 
-/**
- * Extracts a single named file from a deterministic ZIP buffer (for manifest inspection).
- */
 function readZipEntryBuffer(zipBuffer: Buffer, targetName: string): Buffer {
   const eocdOffset = zipBuffer.length - 22;
   const cdOffset = zipBuffer.readUInt32LE(eocdOffset + 16);
@@ -400,7 +391,6 @@ describe("packageReleaseArtifacts (scripts/package-release-artifacts.mjs)", () =
       },
     });
 
-    // Bit-for-bit identical SHA256SUMS.txt across repeated runs
     expect(resultA.sha256SumsText).toBe(resultB.sha256SumsText);
 
     const expectedFiles = [
@@ -416,7 +406,6 @@ describe("packageReleaseArtifacts (scripts/package-release-artifacts.mjs)", () =
     const filenames = resultA.artifacts.map((a) => a.filename).sort();
     expect(filenames).toEqual(expectedFiles);
 
-    // Verify SHA256SUMS.txt formatting, sorting, and exact SHA-256 match
     const sumsDisk = await fs.readFile(resultA.sha256SumsPath, "utf8");
     expect(sumsDisk).toBe(resultA.sha256SumsText);
     const lines = sumsDisk.trimEnd().split("\n");
@@ -435,7 +424,6 @@ describe("packageReleaseArtifacts (scripts/package-release-artifacts.mjs)", () =
       expect(sha256Hex(fileBytesA)).toBe(match![1]);
     }
 
-    // Verify all generated ZIP-based archives (.zip, .ccx, .mcpb) pass verifyZipArchive
     for (const filename of [
       "pulse-premiere-cep-v1.5.0.zip",
       "pulse-ae-cep-v1.5.0.zip",
@@ -448,13 +436,11 @@ describe("packageReleaseArtifacts (scripts/package-release-artifacts.mjs)", () =
       expect(verified.entryCount).toBeGreaterThan(0);
     }
 
-    // Verify META-INF/signatures.xml is preserved inside signed CEP .zip
     const premiereCepZip = await fs.readFile(path.join(outDirA, "pulse-premiere-cep-v1.5.0.zip"));
     const verifiedPremiereCep = verifyZipArchive(premiereCepZip);
     expect(verifiedPremiereCep.entries.map((e) => e.name)).toContain("META-INF/signatures.xml");
     expect(verifiedPremiereCep.entries.map((e) => e.name)).toContain("CSXS/manifest.xml");
 
-    // Verify .mcpb manifest.json schema, standalone server/cli.cjs bundle, and LICENSE inclusion
     const aeMcpbBytes = await fs.readFile(path.join(outDirA, "pulse-ae-mcp-v1.5.0.mcpb"));
     const verifiedAeMcpb = verifyZipArchive(aeMcpbBytes);
     const aeMcpbNames = verifiedAeMcpb.entries.map((e) => e.name);
@@ -611,7 +597,6 @@ describe("consumer smoke test & tarball hygiene (scripts/smoke-consumer.mjs)", (
         { name: "package/package.json", content: '{"name":"@pulse/ae-mcp"}\n' },
         { name: "package/dist/cli.js", content: "#!/usr/bin/env node\n" },
         {
-          // Placeholder USTAR name overridden by PAX path= following a multi-byte uname= record
           name: "package/placeholder.txt",
           content: "leaked secret\n",
           paxRecords: [
@@ -644,7 +629,6 @@ describe("consumer smoke test & tarball hygiene (scripts/smoke-consumer.mjs)", (
     const { packageReleaseArtifacts } = await loadReleasePacker();
     const { runConsumerSmokeTest } = await loadSmokeConsumer();
 
-    // Package real built MCP servers into standalone .mcpb archives in an isolated output dir
     const releaseOutDir = await makeTempDir("pulse-real-mcpb-release-");
     await packageReleaseArtifacts({
       repoRoot: REPO_ROOT,
@@ -690,7 +674,6 @@ describe("consumer smoke test & tarball hygiene (scripts/smoke-consumer.mjs)", (
       ]),
     );
 
-    // Standalone .mcpb bundles extracted outside the repo (zero parent node_modules)
     expect(result.mcpbBundles.ae.toolCount).toBe(28);
     expect(result.mcpbBundles.ae.entryPoint).toBe("server/cli.cjs");
     expect(result.mcpbBundles.ae.requiredToolsPresent).toBe(true);
@@ -707,12 +690,10 @@ describe("GitHub Release workflow (.github/workflows/release.yml)", () => {
   it("defines tag/manual triggers, least-privilege permissions, full verification, signing, packaging, smoke test, and release publishing", async () => {
     const yaml = await fs.readFile(RELEASE_WORKFLOW_PATH, "utf8");
 
-    // Triggers
     expect(yaml).toMatch(/tags:\s*\n\s*-\s*["']?v\*["']?/);
     expect(yaml).toContain("workflow_dispatch:");
     expect(yaml).toContain("allow_unsigned_dry_run:");
 
-    // Least-privilege top-level permissions (`contents: read`), `contents: write` only in publish job
     const jobsIndex = yaml.indexOf("\njobs:");
     expect(jobsIndex).toBeGreaterThan(0);
     const headerSection = yaml.slice(0, jobsIndex);
@@ -725,7 +706,6 @@ describe("GitHub Release workflow (.github/workflows/release.yml)", () => {
     expect(publishIndex).toBeGreaterThan(jobsIndex);
     expect(yaml.indexOf("contents: write")).toBeGreaterThan(publishIndex);
 
-    // Verification gate, tag-vs-manifest version consistency, signing (PATH + URL + dry-run unset), packaging, smoke test, release publish
     expect(yaml).toContain("pnpm lint");
     expect(yaml).toContain("pnpm format:check");
     expect(yaml).toContain("pnpm typecheck");

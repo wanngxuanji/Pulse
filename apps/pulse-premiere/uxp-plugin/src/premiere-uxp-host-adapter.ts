@@ -256,11 +256,10 @@ class BatchTransactionAbortError extends Error {
 }
 
 interface PreparedBatchOperation {
-  /** Synchronous action enqueue callback invoked inside `project.executeTransaction`. */
   enqueue: (compoundAction: UxpCompoundAction) => void;
-  /** Deterministic result available immediately for downstream `$steps[i].*` chaining. */
+
   plannedResult: unknown;
-  /** Optional post-commit readback to refresh the step receipt with live host state. */
+
   finalizeAfterCommit?: () => Promise<unknown>;
 }
 
@@ -281,9 +280,6 @@ function readActionField(params: unknown): string | undefined {
   return undefined;
 }
 
-/**
- * Authoritative permission tier resolver for Adobe Premiere Pro RPC methods (UXP sandbox safe).
- */
 export function resolvePremiereUxpMethodTier(method: string, params?: unknown): PermissionTier {
   const action = readActionField(params);
 
@@ -611,13 +607,6 @@ function isThenable(value: unknown): value is PromiseLike<unknown> {
   );
 }
 
-/**
- * Native Adobe Premiere Pro 25.6+ UXP `HostAdapter` implementation.
- * Honors Premiere Pro 25.6+'s synchronous, deferred-commit `project.lockedAccess` +
- * `project.executeTransaction` contract: all async lookups occur before entering the lock,
- * transaction callbacks remain strictly synchronous and only enqueue `UxpAction`s, and
- * verification/readbacks execute after commit.
- */
 export class PremiereUxpHostAdapter implements HostAdapter {
   private readonly api: PremiereUxpApi;
   private readonly configuredHostVersion?: string;
@@ -765,10 +754,6 @@ export class PremiereUxpHostAdapter implements HostAdapter {
     }
   }
 
-  /**
-   * Executes a list of pre-built `UxpAction`s inside a strictly synchronous
-   * `project.lockedAccess` + `project.executeTransaction` block.
-   */
   private async commitActions(
     project: UxpProject,
     label: string,
@@ -1229,10 +1214,6 @@ export class PremiereUxpHostAdapter implements HostAdapter {
     return null;
   }
 
-  /**
-   * Resolves or creates a nested bin path, committing each created bin synchronously
-   * so the child bin handle is available under deferred-commit UXP semantics.
-   */
   private async ensureBinPath(
     project: UxpProject,
     root: UxpProjectItem,
@@ -1336,10 +1317,6 @@ export class PremiereUxpHostAdapter implements HostAdapter {
     }
     return await this.api.SequenceEditor.getEditor(seq);
   }
-
-  // ---------------------------------------------------------------------------
-  // 14 Supported Methods
-  // ---------------------------------------------------------------------------
 
   private async handleHealthCheck(): Promise<Record<string, unknown>> {
     const project = await this.api.Project.getActiveProject();
@@ -1667,7 +1644,6 @@ export class PremiereUxpHostAdapter implements HostAdapter {
       };
     }
 
-    // action === "create"
     const origSeq = await this.resolveSequence(project, params.sequenceId);
     if (!origSeq.createCloneAction) {
       throw new PulseError(
@@ -1689,7 +1665,6 @@ export class PremiereUxpHostAdapter implements HostAdapter {
 
     const beforeIds = new Set((await project.getSequences()).map((s) => s.guid));
 
-    // Step 1: Commit sequence clone synchronously so deferred-commit hosts materialize the clone
     await this.commitActions(project, `checkpoint_sequence (${label})`, [
       origSeq.createCloneAction(),
     ]);
@@ -1721,7 +1696,6 @@ export class PremiereUxpHostAdapter implements HostAdapter {
     const rootItem = await project.getRootItem();
     const backupBin = rootItem ? await this.ensureBinPath(project, rootItem, backupBinName) : null;
 
-    // Step 2: Prepare rename, move-to-backup-bin, and item-pruning actions
     const postCloneActions: UxpAction[] = [];
     let checkpointName = cloned.getName ? await cloned.getName() : cloned.name;
     if (cloned.createRenameAction) {
@@ -1769,7 +1743,6 @@ export class PremiereUxpHostAdapter implements HostAdapter {
         });
       }
 
-      // Account for the newly moved checkpoint item that will land in backupBin upon commit
       const alreadyListed = cpEntries.some((e) => e.isCurrent);
       if (clonedItem && !alreadyListed && checkpointName.startsWith(CHECKPOINT_PREFIX)) {
         const match = UTC_STAMP_RE.exec(checkpointName);
@@ -1823,7 +1796,6 @@ export class PremiereUxpHostAdapter implements HostAdapter {
       );
     }
 
-    // Step 3: Deferred imperative sequence cleanup ONLY AFTER transaction commit
     if (project.deleteSequence) {
       for (const oldSeq of sequencesToDeleteAfterCommit) {
         await project.deleteSequence(oldSeq);
@@ -1955,7 +1927,6 @@ export class PremiereUxpHostAdapter implements HostAdapter {
       }
       createdSeq = created;
     } else {
-      // mode === "clone"
       const source = await this.resolveSequence(project, params.sourceSequenceId);
       if (!source.createCloneAction) {
         throw new PulseError(
@@ -2098,7 +2069,6 @@ export class PremiereUxpHostAdapter implements HostAdapter {
       };
     }
 
-    // action === "set_state"
     const trackIndex = params.trackIndex!;
     const targetTrack = await this.getTrackAt(seq, params.mediaType, trackIndex);
     const actions: UxpAction[] = [];
@@ -2306,7 +2276,6 @@ export class PremiereUxpHostAdapter implements HostAdapter {
         const placed: Array<Record<string, unknown>> = [];
         const warnings: string[] = [];
 
-        // Clean up any unwanted linked audio created despite audioTrackIdx = -1
         const linkedAudioToRemove: UxpTrackItem[] = [];
         const removedPlacementIndices = new Set<number>();
 
@@ -2507,7 +2476,6 @@ export class PremiereUxpHostAdapter implements HostAdapter {
       };
     }
 
-    // action === "remove"
     if (!editor?.createRemoveItemsAction) {
       throw new PulseError(
         "ERR_UNSUPPORTED",
@@ -2636,9 +2604,6 @@ export class PremiereUxpHostAdapter implements HostAdapter {
       };
     }
 
-    // Clip wasn't on the track yet before the batch transaction started (e.g., placed by an
-    // earlier step in the same batch). Resolve synchronously inside executeTransaction if
-    // the host applies prior actions eagerly; otherwise fail closed so the transaction rolls back.
     const track = await this.getTrackAt(seq, params.target.mediaType, params.target.trackIndex);
     let resolvedInTxClip: UxpTrackItem | null = null;
     let resolvedInTxIndex = 0;
@@ -2950,7 +2915,6 @@ export class PremiereUxpHostAdapter implements HostAdapter {
       };
     }
 
-    // action === "delete"
     const removeAction = container.createRemoveMarkerAction(target);
     return {
       enqueue: (compoundAction) => {
@@ -3115,14 +3079,12 @@ export class PremiereUxpHostAdapter implements HostAdapter {
       case PREMIERE_METHODS.PLACE_MOGRT:
       case PREMIERE_METHODS.CREATE_CAPTION_TRACK:
       case PREMIERE_METHODS.CAPTURE_CLIP:
-        // Always throws ERR_UNSUPPORTED with --runtime cep guidance
         await this.dispatchMethod(method, parsedParams, ctx);
         throw new PulseError(
           "ERR_UNSUPPORTED",
           `${method} is unsupported on Premiere Pro 25.6 UXP`,
         );
       default: {
-        // Standalone mutating methods that require multi-phase commit (checkpoint/import/create_sequence/export)
         const result = await this.dispatchMethod(method, parsedParams, ctx);
         return {
           enqueue: () => undefined,
@@ -3136,7 +3098,6 @@ export class PremiereUxpHostAdapter implements HostAdapter {
     params: PremiereBatchExecuteParams,
     ctx: ExecutionContext,
   ): Promise<Record<string, unknown>> {
-    // Upfront validation BEFORE any checkpoint or host transaction
     validateBatchStepsUpfront(params.steps);
 
     const project = await this.requireProject();
@@ -3158,7 +3119,6 @@ export class PremiereUxpHostAdapter implements HostAdapter {
       checkpointSequenceId = cp.checkpointSequenceId ?? null;
     }
 
-    // Phase 1 (async, outside lockedAccess): resolve params, validate schemas, and prepare all actions
     const plans: BatchStepPlan[] = [];
     const completedForChaining: CompletedBatchStep[] = [];
     let hasPriorPlacement = false;
@@ -3251,7 +3211,6 @@ export class PremiereUxpHostAdapter implements HostAdapter {
       }
     }
 
-    // Phase 2 (strictly synchronous): enqueue ALL batch step actions inside ONE atomic transaction
     const receipts: Array<Record<string, unknown>> = [];
     const succeededPlans: Array<{ plan: BatchStepPlan; receiptIndex: number }> = [];
     let succeededCount = 0;
@@ -3338,7 +3297,6 @@ export class PremiereUxpHostAdapter implements HostAdapter {
       }
     }
 
-    // Phase 3 (post-commit, outside lock): refresh receipts with live committed state
     if (!rolledBack) {
       for (const { plan, receiptIndex } of succeededPlans) {
         if (plan.operation?.finalizeAfterCommit) {
@@ -3378,10 +3336,6 @@ export class PremiereUxpHostAdapter implements HostAdapter {
     }
     return out;
   }
-
-  // ---------------------------------------------------------------------------
-  // 6 Partial Methods
-  // ---------------------------------------------------------------------------
 
   private async handleListInstalledAssets(
     params: PremiereListInstalledAssetsParams,
@@ -3541,7 +3495,7 @@ export class PremiereUxpHostAdapter implements HostAdapter {
     }
 
     const comps = await this.getComponentList(clip);
-    // Pass 1: locale-independent matchName lookup
+
     for (const comp of comps) {
       const compMatch = ((await this.readComponentMatchName(comp)) ?? "").toLowerCase();
       if (!spec.compMatchNames.includes(compMatch)) {
@@ -3556,7 +3510,6 @@ export class PremiereUxpHostAdapter implements HostAdapter {
       }
     }
 
-    // Pass 2: displayName fallback
     for (const comp of comps) {
       const compName = (await this.readComponentName(comp)).toLowerCase();
       const compMatch = ((await this.readComponentMatchName(comp)) ?? "").toLowerCase();
@@ -3649,7 +3602,6 @@ export class PremiereUxpHostAdapter implements HostAdapter {
       const updatedProperties: string[] = [];
       let keyframesSet = 0;
 
-      // Validate all keyframe value shapes up front before preparing any action
       if (item.keyframes) {
         for (const kf of item.keyframes) {
           this.validateKeyframeValueShape(kf.property, kf.value);
@@ -3847,7 +3799,6 @@ export class PremiereUxpHostAdapter implements HostAdapter {
         };
       }
 
-      // Apply video effect
       if (!this.api.VideoFilterFactory?.createComponent) {
         throw new PulseError(
           "ERR_UNSUPPORTED",
@@ -3873,7 +3824,6 @@ export class PremiereUxpHostAdapter implements HostAdapter {
       const actions: UxpAction[] = [addActionFn.call(chain, component)];
       const appliedUpfrontKeys = new Set<string>();
 
-      // If newly created component already exposes params upfront, prepare them in the same tx
       if (params.params && Object.keys(params.params).length > 0) {
         const compParams = await this.getComponentParams(component);
         if (compParams.length > 0) {
@@ -3912,7 +3862,6 @@ export class PremiereUxpHostAdapter implements HostAdapter {
           const afterComps = await this.getComponentList(resolved.clip);
           const afterCount = afterComps.length;
 
-          // Apply any remaining effect parameters after the filter has hydrated on ComponentChain
           if (params.params && Object.keys(params.params).length > 0 && afterCount > beforeCount) {
             const addedComp = afterComps[afterComps.length - 1];
             if (addedComp) {
@@ -3962,7 +3911,6 @@ export class PremiereUxpHostAdapter implements HostAdapter {
       };
     }
 
-    // kind === "transition"
     const resolved = await this.resolveClipTarget(seq, {
       mediaType: params.mediaType,
       trackIndex: params.trackIndex,

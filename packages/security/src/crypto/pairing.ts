@@ -108,7 +108,6 @@ function parsePairingEnvelope(pairingKey: string): z.infer<typeof PairingEnvelop
   return parsed.success ? parsed.data : null;
 }
 
-/** Creates a PIN-protected, expiry-bound pairing bundle using scrypt + AES-256-GCM. */
 export async function createPairingBundle(input: CreatePairingBundleInput): Promise<PairingBundle> {
   const appResult = PulseAppIdSchema.safeParse(input.app);
   if (!appResult.success) {
@@ -168,7 +167,6 @@ export async function createPairingBundle(input: CreatePairingBundleInput): Prom
   }
 }
 
-/** Verifies expiry and PIN, then decrypts a pairing bundle into app, clientId, and secret. */
 export async function redeemPairingBundle(
   input: RedeemPairingBundleInput,
 ): Promise<RedeemedPairingBundle> {

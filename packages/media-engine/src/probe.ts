@@ -56,10 +56,6 @@ function gcd(a: number, b: number): number {
   return x === 0 ? 1 : x;
 }
 
-/**
- * Parses an FFprobe rational frame rate string (e.g. `"30000/1001"`, `"24/1"`, `"60"`).
- * Guards against `"0/0"`, `"0/1"`, division by zero, negative, and non-finite rates.
- */
 export function parseRationalFrameRate(raw: string | undefined): ParsedRationalFrameRate | null {
   if (typeof raw !== "string") {
     return null;
@@ -119,9 +115,6 @@ export function parseRationalFrameRate(raw: string | undefined): ParsedRationalF
   return { numerator, denominator, fps: numerator / denominator };
 }
 
-/**
- * Computes a SHA-256 hex digest over the first `maxBytes` (default 64 KB) of a file.
- */
 export async function computePartialSha256(
   filePath: string,
   maxBytes: number = DEFAULT_PARTIAL_HASH_BYTES,

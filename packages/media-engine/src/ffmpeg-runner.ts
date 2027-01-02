@@ -42,9 +42,6 @@ const DEFAULT_MAX_STDOUT_BYTES = 64 * 1024 * 1024;
 const DEFAULT_MAX_STDERR_BYTES = 8 * 1024 * 1024;
 
 function escapeWindowsRest(segment: string): string {
-  // Two-level unquoted FFmpeg filtergraph escaping on Windows:
-  // colons and single quotes are double-escaped so they survive both filtergraph
-  // and filter option parsing; filtergraph delimiters are single-escaped.
   let out = "";
   for (let i = 0; i < segment.length; i += 1) {
     const ch = segment[i]!;
@@ -78,14 +75,6 @@ function escapePosixPath(filePath: string): string {
   return `'${out}'`;
 }
 
-/**
- * Escapes a filesystem path for safe inclusion in an FFmpeg filtergraph argument.
- *
- * On Windows (`win32`), produces an unquoted path with forward slashes and
- * double-escaped drive/embedded colons (`C\\:/dir/sub\\:1.ass`), matching
- * FFmpeg 7.x Windows filtergraph parsing rules. On POSIX, escapes special
- * filter characters and single quotes inside single-quoted literal tokens.
- */
 export function escapeFfmpegFilterPath(
   filePath: string,
   platform: NodeJS.Platform = process.platform,
@@ -111,10 +100,6 @@ export function escapeFfmpegFilterPath(
   return escapePosixPath(filePath);
 }
 
-/**
- * Validates that a numeric parameter intended for an FFmpeg filter/flag is finite
- * and formats it cleanly as a string.
- */
 export function sanitizeFfmpegNumber(value: number, label: string): string {
   if (typeof value !== "number" || !Number.isFinite(value)) {
     throw new PulseError("ERR_INVALID_PARAMS", `${label} must be a finite number`, {
@@ -125,13 +110,6 @@ export function sanitizeFfmpegNumber(value: number, label: string): string {
   return Object.is(value, -0) ? "0" : String(value);
 }
 
-/**
- * Default orphan-proof process-tree termination helper.
- * On Windows, waits for `taskkill /PID <pid> /T /F` (`shell: false`) to finish
- * (up to `fallbackMs`, unref'd) before falling back to `child.kill("SIGKILL")`
- * if the root process is still running, avoiding the race that leaves grandchild
- * processes orphaned.
- */
 export function defaultKillProcessTree(
   child: ChildProcess,
   platform: NodeJS.Platform = process.platform,
@@ -144,9 +122,7 @@ export function defaultKillProcessTree(
     }
     try {
       child.kill("SIGKILL");
-    } catch {
-      // Ignore errors when process is already terminated
-    }
+    } catch {}
   };
 
   if (platform === "win32" && typeof child.pid === "number" && child.pid > 0) {
@@ -297,9 +273,7 @@ export class FfmpegRunner {
         if (settled) return;
         settled = true;
         cleanup();
-        void Promise.resolve(this.killTreeImpl(child, this.platform)).catch(() => {
-          // Ignore kill errors during failure handling
-        });
+        void Promise.resolve(this.killTreeImpl(child, this.platform)).catch(() => {});
         reject(err);
       };
 

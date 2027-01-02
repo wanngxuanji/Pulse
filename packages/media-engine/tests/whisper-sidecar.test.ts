@@ -68,7 +68,7 @@ describe("transcribeAudio (Whisper sidecar)", () => {
                 noSpeechProb: 0.02,
                 words: [
                   { word: "Hello", startSec: 0.1, endSec: 0.8, probability: 0.99 },
-                  // Non-monotonic overlap: starts at 0.6 < prev end 0.8, and inverted end 0.5
+
                   { word: "world", startSec: 0.6, endSec: 0.5, probability: 0.95 },
                 ],
               },

@@ -61,16 +61,6 @@ function validateRgb(bgRgb: [number, number, number]): [number, number, number] 
   return [Math.round(r), Math.round(g), Math.round(b)];
 }
 
-/**
- * Pure-JS PNG alpha compositor built solely on Node's built-in `node:zlib`.
- *
- * - For 8-bit non-interlaced RGBA PNGs (`colorType === 6`): unfilters all 5 PNG
- *   scanline filter modes (None, Sub, Up, Average, Paeth), composites straight
- *   alpha onto `bgRgb` (default `[0, 0, 0]`), sets output alpha to `255`, and
- *   re-encodes a spec-compliant PNG (`IHDR` + `IDAT` + `IEND` with exact CRCs).
- * - For already-opaque non-RGBA PNGs (e.g. `colorType === 2` RGB): validates the
- *   container and returns `pngBytes` untouched.
- */
 export function compositePngOverBackground(
   pngBytes: Buffer,
   bgRgb: [number, number, number] = [0, 0, 0],
@@ -182,7 +172,6 @@ export function compositePngOverBackground(
     );
   }
 
-  // Non-RGBA opaque PNGs (colorType 0 Grayscale, 2 RGB, 3 Indexed) are returned untouched
   if (colorType !== 6) {
     return pngBytes;
   }
@@ -261,7 +250,6 @@ export function compositePngOverBackground(
     }
   }
 
-  // Straight alpha composite onto bgRgb and force output alpha to 255
   for (let i = 0; i < pixels.length; i += 4) {
     const r = pixels[i]!;
     const g = pixels[i + 1]!;
@@ -274,7 +262,6 @@ export function compositePngOverBackground(
     pixels[i + 3] = 255;
   }
 
-  // Re-encode with filter type 0 (None) on every scanline
   const outScanlines = Buffer.allocUnsafe(height * (1 + stride));
   for (let y = 0; y < height; y += 1) {
     const outRowOffset = y * (1 + stride);

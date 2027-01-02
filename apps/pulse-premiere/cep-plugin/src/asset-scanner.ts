@@ -348,7 +348,6 @@ function collectMogrtControls(nodes: unknown, out: PremiereMogrtControl[], depth
       extractLocalizedString(rec.uiName) ??
       id;
 
-    // Skip pure container groups that have children and no leaf value/type
     const hasLeafSignal =
       "controlType" in rec || "type" in rec || "defaultValue" in rec || "value" in rec;
     if (!name || (Array.isArray(nestedChildren) && !hasLeafSignal)) {
@@ -692,9 +691,7 @@ async function expandPresetFileGlobs(globs: string[]): Promise<string[]> {
         if (st.isFile()) {
           resolved.push(candidate);
         }
-      } catch {
-        // Ignore missing profile preset files
-      }
+      } catch {}
     }
   }
   return resolved;

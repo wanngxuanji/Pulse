@@ -182,10 +182,6 @@ function hasLiveContextChanged(prev: LiveContextSummary | null, next: LiveContex
   return false;
 }
 
-/**
- * Coordinates the After Effects `PulsePanelServer`, DPAPI/injected secret store,
- * pairing lifecycle, approval queue, and immutable UI snapshots for React.
- */
 export class AePanelRuntime {
   private readonly adapter: HostAdapter;
   private readonly secretStore: SecretStore;
@@ -277,9 +273,7 @@ export class AePanelRuntime {
     for (const listener of this.listeners) {
       try {
         listener();
-      } catch {
-        // Isolate subscriber errors from runtime state updates.
-      }
+      } catch {}
     }
   }
 

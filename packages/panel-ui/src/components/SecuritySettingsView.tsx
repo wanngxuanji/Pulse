@@ -85,9 +85,7 @@ async function copyTextWithFallback(text: string): Promise<boolean> {
     try {
       await navigator.clipboard.writeText(text);
       return true;
-    } catch {
-      // Fall through to execCommand for CEP file:// webviews.
-    }
+    } catch {}
   }
   return copyWithExecCommand(text);
 }

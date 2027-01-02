@@ -175,7 +175,6 @@ describe("@pulse/protocol Premiere Pro domain schemas", () => {
         expectedUndoStackIndex: 7,
       });
 
-      // Missing expectedUndoStackIndex on undo must fail
       expect(() =>
         PremiereCheckpointSequenceParamsSchema.parse({
           action: "undo",
@@ -359,10 +358,8 @@ describe("@pulse/protocol Premiere Pro domain schemas", () => {
       expect(parsed.mode).toBe("overwrite");
       expect(parsed.items[0]?.linkAudio).toBe(true);
 
-      // Empty batch rejected
       expect(() => PremierePlaceClipsParamsSchema.parse({ items: [] })).toThrow();
 
-      // Oversized batch (>100) rejected
       const tooMany = Array.from({ length: 101 }, (_, i) => ({
         projectItemNodeId: `node-${i}`,
         trackIndex: 0,
@@ -371,7 +368,6 @@ describe("@pulse/protocol Premiere Pro domain schemas", () => {
       }));
       expect(() => PremierePlaceClipsParamsSchema.parse({ items: tooMany })).toThrow();
 
-      // sourceOutSec <= sourceInSec rejected
       expect(() =>
         PremierePlaceClipsParamsSchema.parse({
           items: [
@@ -624,7 +620,6 @@ describe("@pulse/protocol Premiere Pro domain schemas", () => {
       });
       expect(posixExport.range).toBe("in_to_out");
 
-      // Non-.epr rejected
       expect(() =>
         PremiereExportSequenceParamsSchema.parse({
           outputPath: "D:/Exports/final.mp4",
@@ -632,7 +627,6 @@ describe("@pulse/protocol Premiere Pro domain schemas", () => {
         }),
       ).toThrow();
 
-      // Relative .epr rejected
       expect(() =>
         PremiereExportSequenceParamsSchema.parse({
           outputPath: "D:/Exports/final.mp4",
@@ -640,7 +634,6 @@ describe("@pulse/protocol Premiere Pro domain schemas", () => {
         }),
       ).toThrow();
 
-      // Preset display name rejected
       expect(() =>
         PremiereExportSequenceParamsSchema.parse({
           outputPath: "D:/Exports/final.mp4",
@@ -711,7 +704,6 @@ describe("@pulse/protocol Premiere Pro domain schemas", () => {
         ).toBe(section);
       }
 
-      // Reject invalid edge, non-positive/non-finite durationSec, invalid lumetriSection, and extra keys
       expect(() =>
         PremiereApplyEffectOrTransitionParamsSchema.parse({
           kind: "transition",
@@ -784,7 +776,6 @@ describe("@pulse/protocol Premiere Pro domain schemas", () => {
         expect(param.valueScale).toBe(scale);
       }
 
-      // Backward compatibility when valueScale omitted
       const legacy = PremiereClipEffectParamSchema.parse({
         displayName: "Opacity",
         value: 100,
@@ -848,7 +839,6 @@ describe("@pulse/protocol Premiere Pro domain schemas", () => {
       });
       expect(placeRes.commitState).toBe("committed_unverified");
 
-      // Reject negative / non-integer undo stack counters and invalid commitState
       expect(() =>
         PremiereEditClipsResultSchema.parse({
           sequenceId: "seq-001",
@@ -933,7 +923,6 @@ describe("@pulse/protocol Premiere Pro domain schemas", () => {
         dryRun: false,
       });
 
-      // Rejects video target
       const videoRes = PremiereDuckMusicParamsSchema.safeParse({
         musicTarget: { mediaType: "video", trackIndex: 0, clipIndex: 0 },
         speechRegions: [{ startSec: 1, endSec: 3 }],
@@ -945,7 +934,6 @@ describe("@pulse/protocol Premiere Pro domain schemas", () => {
         );
       }
 
-      // Rejects duckDb > normalDb
       expect(() =>
         PremiereDuckMusicParamsSchema.parse({
           musicTarget: { mediaType: "audio", trackIndex: 1, clipIndex: 0 },
@@ -955,14 +943,12 @@ describe("@pulse/protocol Premiere Pro domain schemas", () => {
         }),
       ).toThrow();
 
-      // Rejects when neither dialogueMediaPath nor speechRegions provided
       expect(() =>
         PremiereDuckMusicParamsSchema.parse({
           musicTarget: { mediaType: "audio", trackIndex: 1, clipIndex: 0 },
         }),
       ).toThrow();
 
-      // Rejects NUL bytes in dialogueMediaPath and sequenceId
       expect(() =>
         PremiereDuckMusicParamsSchema.parse({
           musicTarget: { mediaType: "audio", trackIndex: 1, clipIndex: 0 },

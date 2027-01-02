@@ -1,18 +1,4 @@
 #!/usr/bin/env node
-/**
- * Pure-Node zero-dependency CEP signature & SHA-256 manifest CI verification gate.
- *
- * Thin CLI wrapper over `@pulse/cli`'s single-source-of-truth verifier
- * (`tools/installer/dist/cep-signature.js`).
- *
- * Usage:
- *   node scripts/verify-cep-signature.mjs <cep-dir-or-zxp> [--json]
- *
- * Exit codes:
- *   0 - signature & SHA-256 manifest verified (result.valid === true)
- *   1 - invalid / unsigned / tampered bundle (result.valid === false)
- *   2 - invalid CLI arguments, unreadable target path, or unbuilt @pulse/cli dist
- */
 
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -33,18 +19,12 @@ const USAGE_TEXT = [
 ].join("\n");
 
 class CliUsageError extends Error {
-  /**
-   * @param {string} message
-   */
   constructor(message) {
     super(message);
     this.name = "CliUsageError";
   }
 }
 
-/**
- * @param {string[]} argv
- */
 function parseArgs(argv) {
   let targetPath = "";
   let json = false;
@@ -71,10 +51,6 @@ function parseArgs(argv) {
   return { targetPath, json, help };
 }
 
-/**
- * @param {string[]} [argv]
- * @returns {Promise<number>}
- */
 export async function main(argv = process.argv.slice(2)) {
   const wantsJson = argv.includes("--json");
 

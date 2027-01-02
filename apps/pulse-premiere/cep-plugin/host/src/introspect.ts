@@ -87,11 +87,6 @@ function isSingleIntrinsicLabel(rawLabel: string): boolean {
   return false;
 }
 
-/**
- * Returns true only for true Premiere Pro intrinsic video/audio components.
- * Deliberately allows real removable "Internal " audio effects such as
- * "Internal Highpass", "Internal Parametric EQ", and "Internal Parameteric EQ".
- */
 export function isIntrinsicComponentName(displayName: string, matchName?: string): boolean {
   if (isSingleIntrinsicLabel(displayName)) {
     return true;
@@ -115,12 +110,6 @@ function isVolumeComponentLabel(rawLabel: string): boolean {
   return false;
 }
 
-/**
- * Tags inspected Premiere clip effect parameters with their value scale.
- * - Volume > Level -> "linear_db_unity_0_1778"
- * - Non-intrinsic audio effect params -> "normalized_0_1"
- * - Other intrinsic audio params -> "native"
- */
 export function classifyClipEffectParamValueScale(
   mediaType: string,
   compDisplayName: string,

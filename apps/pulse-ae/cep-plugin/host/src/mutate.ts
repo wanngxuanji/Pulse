@@ -510,7 +510,6 @@ export function handleAddLayer(
         if (camOpts) {
           var zoomProp = camOpts.property("ADBE Camera Zoom") as AeProperty | null;
           if (zoomProp) {
-            // Convert focal length (mm) against 36mm film gate to AE pixel zoom
             zoomProp.setValue((params.focalLength / 36) * comp.width);
           }
         }
@@ -1192,11 +1191,6 @@ export function handleSetProperty(
   }
 }
 
-/**
- * Invokes After Effects native Undo command (16).
- * Intentionally NOT wrapped in beginUndoGroup/endUndoGroup because nesting
- * Undo inside an open undo group interferes with AE's undo stack.
- */
 export function handleUndoLast(): Record<string, unknown> {
   app.executeCommand(16);
   return {

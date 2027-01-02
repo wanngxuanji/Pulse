@@ -65,22 +65,16 @@ function makePngChunk(type: string, data: Buffer): Buffer {
   return Buffer.concat([lengthBytes, typeBytes, data, crcBytes]);
 }
 
-/**
- * Builds a valid 2x2 8-bit straight-alpha RGBA PNG containing transparent and semi-transparent pixels
- * so PremiereCepHostAdapter's black-background compositing can be verified pixel-by-pixel.
- */
 function create2x2StraightAlphaPng(): Buffer {
   const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(2, 0); // width = 2
-  ihdr.writeUInt32BE(2, 4); // height = 2
-  ihdr[8] = 8; // bit depth = 8
-  ihdr[9] = 6; // color type = RGBA
-  ihdr[10] = 0; // compression = deflate
-  ihdr[11] = 0; // filter = adaptive
-  ihdr[12] = 0; // interlace = none
+  ihdr.writeUInt32BE(2, 0);
+  ihdr.writeUInt32BE(2, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
 
-  // Row 0: filter=0, px(0,0)=(200,100,50,128), px(1,0)=(255,0,0,0)
-  // Row 1: filter=0, px(0,1)=(0,255,0,255),    px(1,1)=(100,200,250,64)
   const scanlines = Buffer.from([
     0x00, 200, 100, 50, 128, 255, 0, 0, 0, 0x00, 0, 255, 0, 255, 100, 200, 250, 64,
   ]);
@@ -94,7 +88,6 @@ function create2x2StraightAlphaPng(): Buffer {
   ]);
 }
 
-/** Extracts raw RGBA pixels from a filter-0 8-bit RGBA PNG. */
 function decodeFilter0RgbaPixels(pngBytes: Buffer): {
   width: number;
   height: number;
@@ -201,7 +194,6 @@ function waitForPendingApproval(
 }
 
 function synthesizeSpeechWithSilencePcm(sampleRate: number): Float32Array {
-  // 4 seconds total: [0..1.2s] tone, [1.2..2.6s] silence, [2.6..4.0s] tone
   const totalSamples = Math.round(sampleRate * 4.0);
   const samples = new Float32Array(totalSamples);
   for (let i = 0; i < totalSamples; i += 1) {
@@ -638,7 +630,6 @@ describe("M2 full encrypted end-to-end contract suite", () => {
     const harness = await createE2eHarness();
     await harness.pairClient(CLIENT_ID);
 
-    // 1. premiere_health_check succeeds
     const healthRes = await harness.mcpClient.callTool({
       name: "premiere_health_check",
       arguments: {},
@@ -653,7 +644,6 @@ describe("M2 full encrypted end-to-end contract suite", () => {
     expect(healthPayload.qeEnabled).toBe(true);
     expect(healthPayload.activeSequenceId).toBe("seq-main-001");
 
-    // 2. media_detect_silences runs via injected mediaServices returning real keepSegments
     const silenceRes = await harness.mcpClient.callTool({
       name: "media_detect_silences",
       arguments: {
@@ -672,7 +662,6 @@ describe("M2 full encrypted end-to-end contract suite", () => {
     expect(silencePayload.keepSegments[0]!.startSec).toBe(0);
     expect(silencePayload.keepSegments[1]!.endSec).toBeCloseTo(4.0, 2);
 
-    // 3. premiere_checkpoint_sequence (action: "create") succeeds
     const checkpointRes = await harness.mcpClient.callTool({
       name: "premiere_checkpoint_sequence",
       arguments: { action: "create", label: "BeforeSilenceCut" },
@@ -684,7 +673,6 @@ describe("M2 full encrypted end-to-end contract suite", () => {
     expect(checkpointPayload.action).toBe("create");
     expect(checkpointPayload.checkpointSequenceId).toBe("seq-backup-001");
 
-    // 4. premiere_place_clips batch succeeds using the real keepSegments
     const placeRes = await harness.mcpClient.callTool({
       name: "premiere_place_clips",
       arguments: {
@@ -706,8 +694,6 @@ describe("M2 full encrypted end-to-end contract suite", () => {
     };
     expect(placePayload.placed).toHaveLength(2);
 
-    // 5. Enable Confirm Mode: premiere_edit_clips (action: "remove") rejected by panel
-    //    -> returns ERR_PERMISSION_DENIED, logs blocked, never invokes evalScript
     harness.runtime.setConfirmMutations(true);
     harness.runtime.setAllowDestructive(true);
 
@@ -747,7 +733,6 @@ describe("M2 full encrypted end-to-end contract suite", () => {
     expect(blockedLogs[0]?.method).toBe(PREMIERE_METHODS.EDIT_CLIPS);
     expect(blockedLogs[0]?.errorCode).toBe("ERR_PERMISSION_DENIED");
 
-    // 6. Approve next premiere_manage_markers (action: "add") -> succeeds and logs success
     const approvePendingPromise = waitForPendingApproval(harness.runtime);
     const addMarkerPromise = harness.mcpClient.callTool({
       name: "premiere_manage_markers",
@@ -771,9 +756,6 @@ describe("M2 full encrypted end-to-end contract suite", () => {
     };
     expect(markerPayload.marker.name).toBe("Cut 1");
 
-    // 7. premiere_capture_frame writes 2x2 straight-alpha RGBA PNG ->
-    //    returns native MCP image block whose decoded PNG has opaque alpha = 255 over black,
-    //    and confirms temp file was unlinked
     const captureRes = await harness.mcpClient.callTool({
       name: "premiere_capture_frame",
       arguments: { timeSec: 1.0, format: "png" },
@@ -792,19 +774,12 @@ describe("M2 full encrypted end-to-end contract suite", () => {
     expect(width).toBe(2);
     expect(height).toBe(2);
 
-    // Every pixel must have alpha = 255 and be composited over black [0, 0, 0]:
-    // px(0,0): (200,100,50,128) -> (round(200*128/255)=100, round(100*128/255)=50, round(50*128/255)=25, 255)
-    // px(1,0): (255,0,0,0)      -> (0, 0, 0, 255)
-    // px(0,1): (0,255,0,255)    -> (0, 255, 0, 255)
-    // px(1,1): (100,200,250,64) -> (round(100*64/255)=25, round(200*64/255)=50, round(250*64/255)=63, 255)
     expect(Array.from(pixels)).toEqual([
       100, 50, 25, 255, 0, 0, 0, 255, 0, 255, 0, 255, 25, 50, 63, 255,
     ]);
 
-    // Temp PNG file must be unlinked in finally
     expect(await fs.readdir(harness.frameTempDir)).toEqual([]);
 
-    // Verify full Action Log integrity
     const logs = harness.runtime.getSnapshot().actionLogs;
     expect(logs.map((l) => `${l.method}:${l.status}`)).toEqual([
       `${PREMIERE_METHODS.HEALTH_CHECK}:success`,
@@ -871,7 +846,6 @@ describe("M2 full encrypted end-to-end contract suite", () => {
     };
     expect(mogrtPayload.updatedParams).toEqual(["Title"]);
 
-    // Benign batch runs in mutate tier
     const benignBatchRes = await harness.mcpClient.callTool({
       name: "premiere_batch_execute",
       arguments: {
@@ -892,7 +866,6 @@ describe("M2 full encrypted end-to-end contract suite", () => {
     expect(benignBatchPayload.ok).toBe(true);
     expect(benignBatchPayload.checkpointSequenceId).toBe("seq-backup-batch");
 
-    // Confirm Mode: batch containing destructive step MUST trigger destructive approval
     harness.runtime.setConfirmMutations(true);
     harness.runtime.setAllowDestructive(true);
     const pendingPromise = waitForPendingApproval(harness.runtime);

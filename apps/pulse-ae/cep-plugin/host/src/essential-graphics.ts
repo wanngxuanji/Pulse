@@ -83,10 +83,6 @@ function diffAddedControllerNames(
   return added;
 }
 
-/**
- * Validates and trims a Motion Graphics Template name for ES3 host handlers.
- * Rejects empty strings, NUL bytes, path separators (`/` or `\`), and `..`.
- */
 export function sanitizeTemplateName(raw: string): string {
   if (typeof raw !== "string") {
     throw makeHostError("ERR_INVALID_PARAMS", "templateName must be a string");
@@ -206,10 +202,6 @@ function buildResultPayload(
   };
 }
 
-/**
- * Handles `ae.essential_graphics` actions (`list`, `set_template_name`,
- * `rename_controller`, and `add_properties`) with ES3-safe undo scoping.
- */
 export function handleEssentialGraphics(
   params: Record<string, unknown>,
   options?: UndoGroupOptions,
@@ -309,7 +301,6 @@ export function handleEssentialGraphics(
 
       var beforeControllers = readControllers(comp);
 
-      // Iterate in reverse order because AE prepends newly added controllers at index 1
       for (var i = props.length - 1; i >= 0; i -= 1) {
         var rawItem = props[i];
         if (!rawItem || typeof rawItem !== "object") {

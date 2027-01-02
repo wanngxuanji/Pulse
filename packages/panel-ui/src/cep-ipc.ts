@@ -91,16 +91,10 @@ function resolveHostAppId(cepBridge: AdobeCepEventBridge): string {
         return parsed.appId;
       }
     }
-  } catch {
-    // Fallback to empty appId when host environment JSON is unavailable.
-  }
+  } catch {}
   return "";
 }
 
-/**
- * Wraps `window.__adobe_cep__` as a typed `CepEventBus` that serializes event payloads
- * to JSON strings with `APPLICATION` scope for Adobe CEP 12 (Chrome 99) cross-extension IPC.
- */
 export function createAdobeCepEventBus(
   cepBridge: AdobeCepEventBridge,
   extensionId: string,
@@ -267,16 +261,9 @@ function safeDispatch(bus: CepEventBus, type: string, payload: unknown): void {
       scope: "APPLICATION",
       data: JSON.stringify(payload),
     });
-  } catch {
-    // Isolate CEP dispatch errors so host/client state transitions remain stable.
-  }
+  } catch {}
 }
 
-/**
- * Runs inside the hidden `1x1` `<Type>Custom</Type>` keep-alive extension (`com.pulse.<app>.keepalive`).
- * Sole owner of the host runtime & `PulsePanelServer`; relays snapshots and commands over `CSEvent` IPC,
- * tracks visible Panel presence, and conditionally pops the `Modeless` approval window when hidden.
- */
 export class KeepAliveIpcHost<TSnapshot extends KeepAliveBaseSnapshot = KeepAliveBaseSnapshot> {
   private readonly app: PulseAppId;
   private readonly runtime: KeepAliveRuntimeLike<TSnapshot>;
@@ -348,9 +335,7 @@ export class KeepAliveIpcHost<TSnapshot extends KeepAliveBaseSnapshot = KeepAliv
       this.lastPoppedApprovalId = pending.requestId;
       try {
         this.bus.requestOpenExtension?.(this.approvalExtensionId, "");
-      } catch {
-        // Isolate CEP extension-open failures so runtime processing never crashes.
-      }
+      } catch {}
     }
   };
 
@@ -526,11 +511,6 @@ export class KeepAliveIpcHost<TSnapshot extends KeepAliveBaseSnapshot = KeepAliv
   }
 }
 
-/**
- * UI-side controller used by both `<Type>Panel</Type>` (`index.html`) and `<Type>Modeless</Type>`
- * (`approval.html`). Never binds TCP ports, reads secrets, or executes `evalScript`; communicates
- * strictly with `KeepAliveIpcHost` over `CSEvent` IPC.
- */
 export class CepIpcPanelController<
   TSnapshot extends KeepAliveBaseSnapshot = KeepAliveBaseSnapshot,
 > {
@@ -588,9 +568,7 @@ export class CepIpcPanelController<
 
     try {
       this.bus.requestOpenExtension?.(CEP_EXTENSION_IDS[this.app].keepalive, "");
-    } catch {
-      // Non-fatal if keepalive is already open or host refuses duplicate open.
-    }
+    } catch {}
 
     if (this.role === "panel") {
       this.announcePresence(this.visible);
@@ -708,9 +686,7 @@ export class CepIpcPanelController<
     for (const listener of [...this.listeners]) {
       try {
         listener();
-      } catch {
-        // Isolate React/subscriber errors from IPC state updates.
-      }
+      } catch {}
     }
   }
 

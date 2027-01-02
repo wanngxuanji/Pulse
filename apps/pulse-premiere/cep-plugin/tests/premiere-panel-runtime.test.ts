@@ -296,7 +296,7 @@ describe("PremierePanelRuntime", () => {
       "Lumetri LUTs",
       "Presets (.prfpset · read-only)",
     ]);
-    // Every matchName must be unique so React list keys in PluginCatalogView never collide
+
     expect(new Set(rescanned.map((e) => e.matchName)).size).toBe(rescanned.length);
 
     const discovery = await readEndpointDiscovery(discoveryFilePath, "premiere");
@@ -375,7 +375,6 @@ describe("PremierePanelRuntime", () => {
     clients.push(client);
     await client.connect();
 
-    // 1. Approve flow
     const approvePromise = client.request<
       { name: string; mode: string },
       { sequence: { name: string } }
@@ -398,7 +397,6 @@ describe("PremierePanelRuntime", () => {
     const idsAfterApprove = runtime.getSnapshot().actionLogs.map((e) => e.id);
     expect(new Set(idsAfterApprove).size).toBe(idsAfterApprove.length);
 
-    // 2. Reject flow
     const rejectPromise = client.request(
       PREMIERE_METHODS.CREATE_SEQUENCE,
       { name: "RejectedSeq", mode: "clone" },
@@ -420,7 +418,6 @@ describe("PremierePanelRuntime", () => {
         ),
     );
 
-    // 3. Approve All (5m) flow
     const approve5mPromise = client.request<
       { name: string; mode: string },
       { sequence: { name: string } }
@@ -462,7 +459,6 @@ describe("PremierePanelRuntime", () => {
     clients.push(client);
     await client.connect();
 
-    // Spoofed tier: "read" on premiere.create_sequence must still trigger Confirm Mode as "mutate"
     const spoofedTimedOut = client
       .request(
         PREMIERE_METHODS.CREATE_SEQUENCE,
@@ -610,7 +606,6 @@ describe("PremierePanelRuntime", () => {
       );
     }
 
-    // Blocked at PulsePanelServer before ever reaching adapter.execute.
     expect(adapter.execute).not.toHaveBeenCalled();
 
     const blockedLogs = runtime.getSnapshot().actionLogs;
@@ -663,7 +658,6 @@ describe("PremierePanelRuntime", () => {
     await waitFor(() => runtime.getSnapshot().pendingApproval === null);
     expect(runtime.getSnapshot().pendingApproval).toBeNull();
 
-    // Also verify stop() settles pending approvals cleanly without hanging
     const client2 = new PulseAgentClient({
       app: "premiere",
       clientId: "claude-code",
@@ -782,7 +776,6 @@ describe("PremierePanelRuntime", () => {
     const discoveryFilePath = await makeDiscoveryPath();
     const secretStore = new MemorySecretStore();
 
-    // Case 1: health_check RPC seeds lastKnownUndoStackIndex, then get_timeline_state fails
     let failTimeline = false;
     const adapter = createMockAdapter({
       onExecute: async (method, params) => {
@@ -826,7 +819,6 @@ describe("PremierePanelRuntime", () => {
     const { port } = await runtime.start();
     await runtime.startPairing("claude-code");
 
-    // Before any undoStackIndex is known, undoLast() must throw a clear error
     await expect(runtime.undoLast()).rejects.toThrow(/undoStackIndex/i);
 
     const client = new PulseAgentClient({
@@ -1039,7 +1031,6 @@ describe("PremierePanelRuntime", () => {
     runtimes.push(runtime);
     await runtime.start();
 
-    // Tick 1: populates snapshot.liveContext with zero Action Log entries
     await vi.advanceTimersByTimeAsync(1_500);
     expect(pollCalls).toBe(1);
     expect(runtime.getSnapshot().actionLogs).toHaveLength(0);
@@ -1053,7 +1044,6 @@ describe("PremierePanelRuntime", () => {
     });
     expect(runtime.getSnapshot().lastKnownUndoStackIndex).toBe(12);
 
-    // Tick 2 starts a slow poll; ticks 3 & 4 must be skipped while in-flight
     currentTimecode = "00:00:08:00";
     await vi.advanceTimersByTimeAsync(1_500);
     expect(pollCalls).toBe(2);
@@ -1066,27 +1056,23 @@ describe("PremierePanelRuntime", () => {
     }
     expect(runtime.getSnapshot().liveContext?.timecode).toBe("00:00:08:00");
 
-    // Transient background error must be swallowed without overwriting lastError
     throwNext = true;
     await vi.advanceTimersByTimeAsync(1_500);
     expect(pollCalls).toBe(3);
     expect(runtime.getSnapshot().lastError).toBeNull();
     expect(runtime.getSnapshot().liveContext?.timecode).toBe("00:00:08:00");
 
-    // Locking pauses polling completely
     await runtime.toggleLock();
     expect(runtime.getSnapshot().connectionState).toBe("locked");
     await vi.advanceTimersByTimeAsync(6_000);
     expect(pollCalls).toBe(3);
 
-    // Unlocking resumes polling
     await runtime.toggleLock();
     currentTimecode = "00:00:12:00";
     await vi.advanceTimersByTimeAsync(1_500);
     expect(pollCalls).toBe(4);
     expect(runtime.getSnapshot().liveContext?.timecode).toBe("00:00:12:00");
 
-    // stop() clears timer deterministically — zero host calls after stop()
     await runtime.stop();
     await vi.advanceTimersByTimeAsync(10_000);
     expect(pollCalls).toBe(4);
@@ -1179,48 +1165,39 @@ describe("PremierePanelRuntime", () => {
     await runtime.start();
     expect(visibilityListeners.size).toBe(1);
 
-    // Poll 1 at base (1500ms): null -> active (material change) -> next poll stays at base (1500ms)
     await vi.advanceTimersByTimeAsync(1_500);
     expect(pollCalls).toBe(1);
 
-    // Poll 2 at +1500ms: unchanged #1 -> backs off to 2*base (3000ms)
     await vi.advanceTimersByTimeAsync(1_500);
     expect(pollCalls).toBe(2);
 
-    // Advancing 1500ms does NOT fire; advancing remaining 1500ms (total 3000ms) fires Poll 3
     await vi.advanceTimersByTimeAsync(1_500);
     expect(pollCalls).toBe(2);
     await vi.advanceTimersByTimeAsync(1_500);
     expect(pollCalls).toBe(3);
 
-    // Poll 3 was unchanged #2 -> backs off to max (5000ms)
     await vi.advanceTimersByTimeAsync(3_000);
     expect(pollCalls).toBe(3);
     await vi.advanceTimersByTimeAsync(1_999);
     expect(pollCalls).toBe(3);
 
-    // On Poll 4 at +5000ms, timecode changes -> resets immediately back to base (1500ms)
     currentTimecode = "00:00:02:00";
     await vi.advanceTimersByTimeAsync(1);
     expect(pollCalls).toBe(4);
     expect(runtime.getSnapshot().liveContext?.timecode).toBe("00:00:02:00");
 
-    // Next poll fires at base (1500ms)
     await vi.advanceTimersByTimeAsync(1_500);
     expect(pollCalls).toBe(5);
 
-    // Poll 5 was unchanged -> backed off to 3000ms; manual refreshLiveContext() resets to base (1500ms)
     await runtime.refreshLiveContext();
     expect(pollCalls).toBe(6);
     await vi.advanceTimersByTimeAsync(1_500);
     expect(pollCalls).toBe(7);
 
-    // Poll 7 was unchanged -> backed off to 3000ms; hiding panel pauses polling completely
     setVisibility("hidden");
     await vi.advanceTimersByTimeAsync(30_000);
     expect(pollCalls).toBe(7);
 
-    // Returning to visible triggers an immediate refresh AND restarts timer at base (1500ms)
     setVisibility("visible");
     for (let i = 0; i < 10; i += 1) {
       await Promise.resolve();
@@ -1230,7 +1207,6 @@ describe("PremierePanelRuntime", () => {
     await vi.advanceTimersByTimeAsync(1_500);
     expect(pollCalls).toBe(9);
 
-    // stop() unsubscribes visibility listener and clears timer
     await runtime.stop();
     expect(unsubscribeSpy).toHaveBeenCalledTimes(1);
     expect(visibilityListeners.size).toBe(0);
@@ -1304,13 +1280,11 @@ describe("PremierePanelRuntime", () => {
     const { port } = await runtime.start();
     await runtime.startPairing("claude-code");
 
-    // Drive backoff up to max (5000ms): poll 1 (1500) -> poll 2 (1500, unchanged #1) -> poll 3 (3000, unchanged #2)
     await vi.advanceTimersByTimeAsync(1_500);
     await vi.advanceTimersByTimeAsync(1_500);
     await vi.advanceTimersByTimeAsync(3_000);
     expect(pollCalls).toBe(3);
 
-    // Connect client & execute a mutating RPC while timer is waiting on 5000ms
     const client = new PulseAgentClient({
       app: "premiere",
       clientId: "claude-code",
@@ -1326,13 +1300,11 @@ describe("PremierePanelRuntime", () => {
       { tier: "mutate" },
     );
 
-    // Allow post-mutation wake refresh to complete
     for (let i = 0; i < 15; i += 1) {
       await Promise.resolve();
     }
     expect(pollCalls).toBe(4);
 
-    // Next scheduled poll must fire at base (1500ms), NOT 5000ms
     await vi.advanceTimersByTimeAsync(1_500);
     expect(pollCalls).toBe(5);
   });
@@ -1420,18 +1392,15 @@ describe("PremierePanelRuntime", () => {
     runtimes.push(runtime);
     await runtime.start();
 
-    // Start manual poll, then stop() + start() before stale poll resolves
     const stalePollPromise = runtime.refreshLiveContext();
     await waitFor(() => releaseStalePoll !== null);
     await runtime.stop();
     const { port } = await runtime.start();
 
-    // Resolving stale poll must NOT overwrite snapshot from new lifecycleEpoch
     releaseStalePoll!();
     await stalePollPromise;
     expect(runtime.getSnapshot().liveContext).toBeNull();
 
-    // Mutating RPC must trigger immediate non-blocking refresh
     pollPhase = "post-mutation";
     await runtime.startPairing("claude-code");
     const client = new PulseAgentClient({
@@ -1451,7 +1420,7 @@ describe("PremierePanelRuntime", () => {
 
     await waitFor(() => runtime.getSnapshot().liveContext?.targetName === "Edited Seq");
     expect(runtime.getSnapshot().liveContext?.timecode).toBe("00:00:03:00");
-    // Only CREATE_SEQUENCE should be in actionLogs — never GET_LIVE_CONTEXT
+
     expect(runtime.getSnapshot().actionLogs.map((e) => e.method)).toEqual([
       PREMIERE_METHODS.CREATE_SEQUENCE,
     ]);
@@ -1627,7 +1596,6 @@ describe("PremierePanelRuntime", () => {
     clients.push(client);
     await client.connect();
 
-    // Launch an in-flight mutating RPC, trigger manual refresh + background ticks while it is active
     const rpc1 = client.request(
       PREMIERE_METHODS.CREATE_SEQUENCE,
       { name: "FirstRpc", mode: "clone" },
@@ -1639,10 +1607,9 @@ describe("PremierePanelRuntime", () => {
 
       const manualRefresh = runtime.refreshLiveContext();
       await new Promise((resolve) => setTimeout(resolve, 50));
-      // Poll must wait in FIFO queue while FirstRpc holds the host
+
       expect(liveContextCalls).toBe(callsBeforeFirstRpc);
 
-      // Queue a second back-to-back mutating RPC before releasing FirstRpc
       const rpc2 = client.request(
         PREMIERE_METHODS.CREATE_SEQUENCE,
         { name: "SecondRpc", mode: "clone" },
@@ -1746,7 +1713,6 @@ describe("PremierePanelRuntime", () => {
       received.push(notif);
     });
 
-    // 1. First refresh -> transitions from null to active summary -> broadcasts once
     await runtime.refreshLiveContext();
     await waitFor(() => received.length === 1);
     expect(received[0]?.method).toBe(PULSE_EVENTS.LIVE_CONTEXT_UPDATED);
@@ -1761,12 +1727,10 @@ describe("PremierePanelRuntime", () => {
       },
     });
 
-    // 2. Second refresh with identical target/timecode/selection (only updatedAt changes) -> NO duplicate broadcast
     await runtime.refreshLiveContext();
     await new Promise((resolve) => setTimeout(resolve, 40));
     expect(received).toHaveLength(1);
 
-    // 3. Playhead moves -> material change -> broadcasts 2nd notification
     timecode = "00:00:05:15";
     playheadSec = 5.5;
     await runtime.refreshLiveContext();
@@ -1779,7 +1743,6 @@ describe("PremierePanelRuntime", () => {
       },
     });
 
-    // 4. Selection changes -> material change -> broadcasts 3rd notification
     selectedNames = ["ClipA.mp4", "ClipB.mp4"];
     await runtime.refreshLiveContext();
     await waitFor(() => received.length === 3);
@@ -1807,7 +1770,6 @@ describe("CEP 12 Premiere Pro 3-extension build bundle (Review Focus #4)", () =>
     const cepDir = path.join(pluginRoot, "dist", "cep");
     const assetFiles = await fs.readdir(path.join(cepDir, "assets"));
 
-    // 1. All 3 HTML entrypoints: classic deferred scripts without type="module" or crossorigin
     for (const htmlFile of ["index.html", "keepalive.html", "approval.html"]) {
       const html = await fs.readFile(path.join(cepDir, htmlFile), "utf8");
       expect(html).toMatch(/<script\b[^>]*\bdefer\b[^>]*\bsrc="\.\/assets\/[^"]+\.js"[^>]*>/i);
@@ -1826,7 +1788,6 @@ describe("CEP 12 Premiere Pro 3-extension build bundle (Review Focus #4)", () =>
       }
     }
 
-    // 2. dist/cep/CSXS/manifest.xml: PPRO [24.0,99.9], 1.5.0, 3 extensions
     const manifest = await fs.readFile(path.join(cepDir, "CSXS", "manifest.xml"), "utf8");
     expect(manifest).toContain('ExtensionBundleId="com.pulse.premiere"');
     expect(manifest).toContain('ExtensionBundleVersion="1.5.0"');
@@ -1870,7 +1831,6 @@ describe("CEP 12 Premiere Pro 3-extension build bundle (Review Focus #4)", () =>
     expect(approvalBlock).toContain("<Type>Modeless</Type>");
     expect(approvalBlock).not.toContain("<Menu>");
 
-    // 3. dist/cep/panel-runtime.cjs: exports PremiereCepHostAdapter, PremierePanelRuntime, KeepAliveIpcHost, DEFAULT_PORTS, WindowsDpapiSecretStore
     const runtimeBundlePath = path.join(cepDir, "panel-runtime.cjs");
     const resolvedBundle = requireFromTest.resolve(runtimeBundlePath);
     delete requireFromTest.cache[resolvedBundle];
@@ -1885,7 +1845,6 @@ describe("CEP 12 Premiere Pro 3-extension build bundle (Review Focus #4)", () =>
     expect(runtimeBundle.DEFAULT_PORTS).toEqual(DEFAULT_PORTS);
     expect((runtimeBundle.DEFAULT_PORTS as { premiere: number }).premiere).toBe(19421);
 
-    // Confirm bundled adapter instantiates cleanly with an explicit hostJsxPath
     const AdapterCtor = runtimeBundle.PremiereCepHostAdapter as new (opts: {
       evalScript: (script: string) => Promise<string>;
       hostJsxPath: string;

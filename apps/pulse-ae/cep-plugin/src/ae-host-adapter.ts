@@ -108,10 +108,6 @@ export interface DuplicateFrameHashSummary {
 const STALE_FRAMEBUFFER_WARNING =
   "AE returned identical frame bytes across distinct timestamps (possible static comp or stale framebuffer)";
 
-/**
- * Checks whether distinct sample timestamps in a multi-frame capture batch
- * produced identical PNG bytes (SHA-256).
- */
 export function detectDuplicateFrameHashes(
   frames: ReadonlyArray<{ timeSec: number; png: Buffer }>,
 ): DuplicateFrameHashSummary {
@@ -497,13 +493,6 @@ function readOwnField(params: unknown, field: string): unknown {
 const SAFE_MODIFY_LAYER_ACTIONS = new Set<unknown>(["update", "reorder", "duplicate"]);
 const SAFE_APPLY_EFFECT_ACTIONS = new Set<unknown>(["add", "set", "enable", "disable"]);
 
-/**
- * Returns the canonical server-side permission tier for an After Effects RPC method.
- * Fails closed to `"destructive"` for destructive actions, non-allowlisted / dynamic
- * `$stepId`-referenced actions on `modify_layer` or `apply_effect`, and any
- * `batch_execute` containing destructive or nested-batch steps.
- * Unknown methods default conservatively to `"mutate"`.
- */
 export function resolveAeMethodTier(method: string, params?: unknown): PermissionTier {
   if (method === AE_METHODS.ESSENTIAL_GRAPHICS) {
     const rawAction = readOwnField(params, "action");
@@ -562,7 +551,7 @@ export function resolveAeMethodTier(method: string, params?: unknown): Permissio
           if (typeof stepMethod !== "string") {
             continue;
           }
-          // Fail closed on nested batch_execute without recursing
+
           if (stepMethod === AE_METHODS.BATCH_EXECUTE) {
             return "destructive";
           }
@@ -580,10 +569,6 @@ export function resolveAeMethodTier(method: string, params?: unknown): Permissio
     : "mutate";
 }
 
-/**
- * Encodes a string as a safe ES3 JavaScript string literal, including escaping
- * U+2028 and U+2029 line separators that break ExtendScript parsing.
- */
 function encodeExtendScriptStringLiteral(value: string): string {
   return JSON.stringify(value)
     .replace(/\u2028/g, "\\u2028")
@@ -711,9 +696,7 @@ async function prunePreviewDirectory(previewDir: string, keepPath?: string): Pro
       try {
         const stat = await fs.stat(fullPath);
         candidates.push({ fullPath, mtimeMs: stat.mtimeMs });
-      } catch {
-        // Ignore files removed concurrently
-      }
+      } catch {}
     }
 
     if (candidates.length <= MAX_PREVIEW_FILES) {
@@ -728,9 +711,7 @@ async function prunePreviewDirectory(previewDir: string, keepPath?: string): Pro
       }
       await fs.unlink(item.fullPath).catch(() => undefined);
     }
-  } catch {
-    // Non-fatal cleanup
-  }
+  } catch {}
 }
 
 async function runDefaultClipQa(filePath: string): Promise<CaptureClipQaSummary> {
@@ -754,9 +735,6 @@ function computeFilmstripTimes(startSec: number, endSec: number, count: number):
   return times;
 }
 
-/**
- * Returns true if an FFprobe `pix_fmt` identifier carries an alpha channel.
- */
 export function isAlphaPixelFormat(pixFmt: string | null | undefined): boolean {
   if (typeof pixFmt !== "string" || pixFmt.trim().length === 0) {
     return false;
@@ -764,10 +742,6 @@ export function isAlphaPixelFormat(pixFmt: string | null | undefined): boolean {
   return ALPHA_PIX_FMT_RE.test(pixFmt.trim());
 }
 
-/**
- * Selects the best After Effects Output Module template name for the requested
- * alpha overlay video format, preferring locale-probed template names when available.
- */
 export function selectOverlayOutputModuleTemplate(
   format: "prores4444_alpha" | "png_alpha",
   availableTemplates: readonly string[],
@@ -807,10 +781,6 @@ interface OverlayFfprobeJson {
   };
 }
 
-/**
- * Probes a rendered overlay video file with `ffprobe` (`shell: false`, `file,pipe` whitelist)
- * to verify alpha pixel format, codec, dimensions, frame rate, and duration.
- */
 export async function runDefaultOverlayProbe(
   filePath: string,
   runner: FfmpegRunner = new FfmpegRunner(),
@@ -1036,15 +1006,9 @@ async function cleanupPartialOutput(
     if (current.size !== preExisting.size || current.mtimeMs !== preExisting.mtimeMs) {
       await fs.unlink(targetPath).catch(() => undefined);
     }
-  } catch {
-    // Already removed or inaccessible
-  }
+  } catch {}
 }
 
-/**
- * CEP ExtendScript host adapter for Adobe After Effects 2025 (v25.x).
- * Validates all parameters and responses against `@pulse/protocol` schemas.
- */
 export class AeCepHostAdapter implements HostAdapter {
   private readonly evalScript: EvalScriptFn;
   private readonly tempDir: string;
@@ -1714,9 +1678,7 @@ export class AeCepHostAdapter implements HostAdapter {
             if (renderedStat.size > 0) {
               effectiveOutputPath = renderedPath;
             }
-          } catch {
-            // Fall back to targetOutputPath check in finalizeCapturedMp4
-          }
+          } catch {}
         }
 
         warnings.push(`Used in-host Render Queue preview because After Effects ${previewReason}`);
@@ -1791,9 +1753,6 @@ export class AeCepHostAdapter implements HostAdapter {
             ctx,
           });
         } catch (err) {
-          // Review Focus #2: Always delete any partial/newly written temp file on failure,
-          // while preserving an unmodified pre-existing caller-supplied outputPath
-          // (including pre-spawn failures such as temp .aep copy errors or ENOENT).
           await cleanupPartialOutput(targetOutputPath, preExisting, err);
           if (ctx.signal?.aborted) {
             throw err;
@@ -2221,7 +2180,6 @@ export class AeCepHostAdapter implements HostAdapter {
       }
     }
 
-    // Video overlay path: prores4444_alpha | png_alpha
     if (!projectPath) {
       throw new PulseError(
         "ERR_HOST_EXECUTION",

@@ -345,11 +345,9 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
       });
       expect(result.applied.keyframesSet).toBe(1);
 
-      // Keyframe input must explicitly include 'value'
       expect(() => AeKeyframeInputSchema.parse({ time: 0 })).toThrow();
       expect(AeKeyframeInputSchema.parse({ time: 0, value: null }).value).toBeNull();
 
-      // KeyframeEase influence must be in [0.1, 100]
       expect(
         AeKeyframeInputSchema.parse({
           time: 0,
@@ -373,7 +371,6 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
         }),
       ).toThrow();
 
-      // AeSetPropertyParamsSchema must include at least one of value, keyframes, or expression
       expect(() =>
         AeSetPropertyParamsSchema.parse({
           propertyPath: ["Transform", "Opacity"],
@@ -558,14 +555,12 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
       expect(byName.mediaReplacement).toBe(true);
       expect(byName.propertyPath).toBeUndefined();
 
-      // Missing both layerIndex and layerName -> rejected
       expect(
         AeEssentialGraphicsPropertyInputSchema.safeParse({
           propertyPath: ["Transform", "Opacity"],
         }).success,
       ).toBe(false);
 
-      // Missing propertyPath when mediaReplacement !== true -> rejected on propertyPath
       const missingPath = AeEssentialGraphicsPropertyInputSchema.safeParse({
         layerIndex: 1,
       });
@@ -574,7 +569,6 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
         expect(missingPath.error.issues[0]?.path).toEqual(["propertyPath"]);
       }
 
-      // Empty propertyPath -> rejected
       expect(() =>
         AeEssentialGraphicsPropertyInputSchema.parse({
           layerIndex: 1,
@@ -582,7 +576,6 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
         }),
       ).toThrow();
 
-      // NUL byte rejection on layerName, controllerName, and propertyPath string segments
       const nulLayer = AeEssentialGraphicsPropertyInputSchema.safeParse({
         layerName: "Hero\0Layer",
         mediaReplacement: true,
@@ -611,7 +604,6 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
         expect(nulPathSeg.error.issues[0]?.path).toEqual(["propertyPath", 1]);
       }
 
-      // Extra keys rejected (.strict())
       expect(() =>
         AeEssentialGraphicsPropertyInputSchema.parse({
           layerIndex: 1,
@@ -647,7 +639,6 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
       });
       expect(setName.templateName).toBe("Pulse Lower Third");
 
-      // Action-specific required fields
       const missingProps = AeEssentialGraphicsParamsSchema.safeParse({
         action: "add_properties",
       });
@@ -682,7 +673,6 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
         expect(missingTemplate.error.issues[0]?.path).toEqual(["templateName"]);
       }
 
-      // Reject NUL bytes and path traversal / separators in templateName
       for (const badTemplate of ["bad\0name", "dir/name", "dir\\name", "..", "../escape", "a..b"]) {
         const res = AeEssentialGraphicsParamsSchema.safeParse({
           action: "set_template_name",
@@ -694,7 +684,6 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
         }
       }
 
-      // Reject NUL in compName and newName
       const nulComp = AeEssentialGraphicsParamsSchema.safeParse({
         compName: "Comp\0A",
       });
@@ -713,7 +702,6 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
         expect(nulNewName.error.issues[0]?.path).toEqual(["newName"]);
       }
 
-      // Extra keys rejected (.strict())
       expect(() => AeEssentialGraphicsParamsSchema.parse({ action: "list", extra: 1 })).toThrow();
     });
 
@@ -758,7 +746,6 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
       expect(validMogrt.essentialProperties).toHaveLength(1);
       expect(validMogrt.posterTimeSec).toBe(1.25);
 
-      // Reject MOGRT-only fields when format !== "mogrt" (explicit issue on offending field)
       for (const fmt of [undefined, "prores4444_alpha", "png_alpha"] as const) {
         const badTemplate = AeRenderOverlayParamsSchema.safeParse({
           ...(fmt ? { format: fmt } : {}),
@@ -788,7 +775,6 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
         }
       }
 
-      // Reject negative/non-finite posterTimeSec and bad templateName (NUL, /, \, ..)
       expect(() =>
         AeRenderOverlayParamsSchema.parse({ format: "mogrt", posterTimeSec: -0.1 }),
       ).toThrow();
@@ -806,7 +792,6 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
         }
       }
 
-      // AeRenderOverlayResultSchema accepts optional templateName and posterPatched while staying strict
       const mogrtResult = AeRenderOverlayResultSchema.parse({
         compName: "Lower Third",
         format: "mogrt",
@@ -1238,7 +1223,6 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
         expect(missingResizeDims.error.issues.map((i) => i.path)).toEqual([["width"], ["height"]]);
       }
 
-      // NUL byte rejection on compName and layerName
       const nulComp = AeLayoutParamsSchema.safeParse({
         action: "get_bounds",
         compName: "Main\0Comp",
@@ -1257,7 +1241,6 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
         expect(nulLayer.error.issues[0]?.path).toEqual(["layerName"]);
       }
 
-      // Reject non-2D anchorPoint, negative marginPx, and extra keys (.strict())
       expect(() =>
         AeLayoutParamsSchema.parse({ action: "set_anchor", anchorPoint: [10, 20, 30] }),
       ).toThrow();
@@ -1480,13 +1463,11 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
       expect(createFromText.createLayer).toBe(false);
       expect(createFromText.originCompTopLeft).toBe(false);
 
-      // Action-specific required fields
       expect(AeShapeOpsParamsSchema.safeParse({ action: "add_group" }).success).toBe(false);
       expect(AeShapeOpsParamsSchema.safeParse({ action: "add_operator" }).success).toBe(false);
       expect(AeShapeOpsParamsSchema.safeParse({ action: "set_stroke_style" }).success).toBe(false);
       expect(AeShapeOpsParamsSchema.safeParse({ action: "apply_layer_style" }).success).toBe(false);
 
-      // Review Focus #1: reject unscriptable gradient vector fills/strokes and matchNames
       const gradFill = AeShapeOpsParamsSchema.safeParse({
         action: "add_group",
         groups: [
@@ -1550,7 +1531,6 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
         }
       }
 
-      // NUL byte rejection
       for (const field of [
         "compName",
         "layerName",
@@ -1568,7 +1548,6 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
         }
       }
 
-      // Strictness check
       expect(() =>
         AeShapeOpsParamsSchema.parse({
           action: "create_from_text",
@@ -1714,7 +1693,6 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
         lockPointOfInterest: false,
       });
 
-      // set_comp_renderer requires renderer
       expect(
         AeScene3dParamsSchema.parse({
           action: "set_comp_renderer",
@@ -1729,7 +1707,6 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
         expect(missingRenderer.error.issues[0]?.path).toEqual(["renderer"]);
       }
 
-      // setup_camera rejects >1 of zoom, focalLength, fovDegrees
       expect(
         AeScene3dParamsSchema.parse({
           action: "setup_camera",
@@ -1774,10 +1751,8 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
         AeScene3dParamsSchema.parse({ action: "setup_camera", blurLevel: 1001 }),
       ).toThrow();
 
-      // camera_move requires moveType
       expect(AeScene3dParamsSchema.safeParse({ action: "camera_move" }).success).toBe(false);
 
-      // waypoints requires >= 2 waypoints
       expect(
         AeScene3dParamsSchema.safeParse({
           action: "camera_move",
@@ -1803,7 +1778,6 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
         }).handheld,
       ).toEqual({ frequency: 1.2, amplitude: 8, rotationAmplitude: 0.4 });
 
-      // rack_focus requires both from* and to*
       expect(
         AeScene3dParamsSchema.safeParse({
           action: "camera_move",
@@ -1827,7 +1801,6 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
         }).toFocusDistance,
       ).toBe(2400);
 
-      // setup_light ranges
       const light = AeScene3dParamsSchema.parse({
         action: "setup_light",
         createLayer: true,
@@ -1855,7 +1828,6 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
         AeScene3dParamsSchema.parse({ action: "setup_light", coneFeather: -1 }),
       ).toThrow();
 
-      // NUL byte guards on all 7 string fields
       for (const field of [
         "compName",
         "layerName",
@@ -1875,7 +1847,6 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
         }
       }
 
-      // Strictness check
       expect(() =>
         AeScene3dParamsSchema.parse({ action: "inspect_scene", unknownProp: 1 }),
       ).toThrow();
@@ -1958,7 +1929,6 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
       expect(bySubstring.substring).toBe("Studio");
       expect(bySubstring.occurrence).toBe(2);
 
-      // Cannot provide both substring and startIndex/endIndex
       expect(
         AeTextCharacterRangeStyleSchema.safeParse({
           startIndex: 0,
@@ -1968,7 +1938,6 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
         }).success,
       ).toBe(false);
 
-      // Cannot provide only startIndex or only endIndex
       expect(
         AeTextCharacterRangeStyleSchema.safeParse({
           startIndex: 0,
@@ -1982,7 +1951,6 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
         }).success,
       ).toBe(false);
 
-      // endIndex must be > startIndex
       expect(
         AeTextCharacterRangeStyleSchema.safeParse({
           startIndex: 5,
@@ -1998,14 +1966,12 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
         }).success,
       ).toBe(false);
 
-      // Must provide either range or substring
       expect(
         AeTextCharacterRangeStyleSchema.safeParse({
           fontSize: 48,
         }).success,
       ).toBe(false);
 
-      // Must provide at least one character style property
       expect(
         AeTextCharacterRangeStyleSchema.safeParse({
           startIndex: 0,
@@ -2018,7 +1984,6 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
         }).success,
       ).toBe(false);
 
-      // Strictness check
       expect(() =>
         AeTextCharacterRangeStyleSchema.parse({
           substring: "Hero",
@@ -2029,7 +1994,6 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
     });
 
     it("extends AeStyleTextParamsSchema and AeStyleTextResultSchema for characterRanges and NUL guards", () => {
-      // characterRanges alone is valid without top-level text/style props
       const rangesOnly = AeStyleTextParamsSchema.parse({
         layerIndex: 1,
         characterRanges: [
@@ -2041,7 +2005,6 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
       });
       expect(rangesOnly.characterRanges).toHaveLength(1);
 
-      // Empty characterRanges array is rejected
       expect(
         AeStyleTextParamsSchema.safeParse({
           layerIndex: 1,
@@ -2049,7 +2012,6 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
         }).success,
       ).toBe(false);
 
-      // Exceeding 50 characterRanges is rejected
       expect(
         AeStyleTextParamsSchema.safeParse({
           layerIndex: 1,
@@ -2061,7 +2023,6 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
         }).success,
       ).toBe(false);
 
-      // NUL byte rejection on compName and layerName
       expect(
         AeStyleTextParamsSchema.safeParse({
           compName: "Bad\0Comp",
@@ -2075,7 +2036,6 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
         }).success,
       ).toBe(false);
 
-      // Result schema accepts characterRangesApplied
       const res = AeStyleTextResultSchema.parse({
         compName: "Main",
         layerIndex: 1,
@@ -2105,12 +2065,10 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
       });
       expect(filtered.limit).toBe(500);
 
-      // Out-of-range pagination
       expect(() => AeListFontsParamsSchema.parse({ limit: 0 })).toThrow();
       expect(() => AeListFontsParamsSchema.parse({ limit: 501 })).toThrow();
       expect(() => AeListFontsParamsSchema.parse({ offset: -1 })).toThrow();
 
-      // NUL byte guards on search and family
       const nulSearch = AeListFontsParamsSchema.safeParse({ search: "Inter\0Bold" });
       expect(nulSearch.success).toBe(false);
       if (!nulSearch.success) {
@@ -2123,7 +2081,6 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
         expect(nulFamily.error.issues[0]?.path).toEqual(["family"]);
       }
 
-      // Strictness check
       expect(() => AeListFontsParamsSchema.parse({ extra: true })).toThrow();
 
       const fontInfo: AeFontInfo = AeFontInfoSchema.parse({
@@ -2159,7 +2116,6 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
         ["ADBE Transform Group", "ADBE Opacity"],
       ]);
 
-      // Bounds validation
       expect(() => AeSampleCompParamsSchema.parse({ times: [] })).toThrow();
       expect(() =>
         AeSampleCompParamsSchema.parse({ times: Array.from({ length: 31 }, (_, i) => i * 0.1) }),
@@ -2178,7 +2134,6 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
         }),
       ).toThrow();
 
-      // NUL byte guards on compName and propertyPaths string segments
       const nulComp = AeSampleCompParamsSchema.safeParse({
         compName: "Main\0Comp",
         times: [0],
@@ -2197,7 +2152,6 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
         expect(nulPath.error.issues[0]?.path).toEqual(["propertyPaths", 0, 1]);
       }
 
-      // Strictness check
       expect(() => AeSampleCompParamsSchema.parse({ times: [0], extra: 1 })).toThrow();
 
       const propSample: AeSampledProperty = AeSampledPropertySchema.parse({

@@ -1,23 +1,4 @@
 #!/usr/bin/env node
-/**
- * Deterministic Zero-UDT Adobe UXP `.ccx` (ZIP) Packer & Verifier.
- *
- * Pure Node.js ESM (`>= 20`) with zero external dependencies. Produces bit-for-bit
- * reproducible `.ccx` archives (lexicographical UTF-8 ordering, fixed 1980-01-01
- * 00:00:00 DOS timestamps, normalized 0o644/0o755 UNIX modes, strict symlink
- * rejection, and post-write CRC-32 + decompression self-verification).
- *
- * Also exports reusable `computeCrc32`, `createDeterministicZip`, and
- * `verifyZipArchive` helpers for `.zip` and `.mcpb` release archives.
- *
- * Usage:
- *   node scripts/build-uxp-ccx.mjs --source <uxp-bundle-dir> --out <output.ccx> [--json]
- *
- * Exit codes:
- *   0 - .ccx built and self-verified
- *   1 - validation or build error
- *   2 - invalid CLI arguments
- */
 
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
@@ -58,18 +39,11 @@ const USAGE_TEXT = [
 ].join("\n");
 
 class CliUsageError extends Error {
-  /**
-   * @param {string} message
-   */
   constructor(message) {
     super(message);
     this.name = "CliUsageError";
   }
 }
-
-// ---------------------------------------------------------------------------
-// IEEE 802.3 CRC-32 (unsigned 32-bit, zero external dependencies)
-// ---------------------------------------------------------------------------
 
 const CRC32_TABLE = (() => {
   const table = new Uint32Array(256);
@@ -83,12 +57,6 @@ const CRC32_TABLE = (() => {
   return table;
 })();
 
-/**
- * Computes standard IEEE 802.3 CRC-32 (unsigned 32-bit integer).
- *
- * @param {Uint8Array} buffer
- * @returns {number}
- */
 export function computeCrc32(buffer) {
   if (!(buffer instanceof Uint8Array)) {
     throw new TypeError("computeCrc32 expects a Uint8Array or Buffer");
@@ -100,21 +68,10 @@ export function computeCrc32(buffer) {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
-/**
- * @param {string} a
- * @param {string} b
- * @returns {number}
- */
 function compareCodeUnits(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-/**
- * Validates a POSIX archive entry path (non-empty, relative, no traversal, no `\\`, no NUL).
- *
- * @param {unknown} rawName
- * @returns {string}
- */
 function validateArchiveEntryName(rawName) {
   if (typeof rawName !== "string" || rawName.length === 0) {
     throw new Error("Invalid archive entry name: name must be a non-empty string");
@@ -144,12 +101,6 @@ function validateArchiveEntryName(rawName) {
   return rawName;
 }
 
-/**
- * Normalizes POSIX file permissions to either `0o755` (executable) or `0o644`.
- *
- * @param {number | undefined} mode
- * @returns {number}
- */
 function normalizeEntryMode(mode) {
   if (mode === undefined) {
     return 0o644;
@@ -160,12 +111,6 @@ function normalizeEntryMode(mode) {
   return (mode & 0o111) !== 0 ? 0o755 : 0o644;
 }
 
-/**
- * Creates a deterministic, bit-for-bit reproducible ZIP archive in memory.
- *
- * @param {Array<{ name: string; data: Buffer | Uint8Array; mode?: number }>} entries
- * @returns {Buffer}
- */
 export function createDeterministicZip(entries) {
   if (!Array.isArray(entries)) {
     throw new TypeError("createDeterministicZip expects an array of entries");
@@ -201,9 +146,8 @@ export function createDeterministicZip(entries) {
 
   normalizedEntries.sort((a, b) => compareCodeUnits(a.name, b.name));
 
-  /** @type {Buffer[]} */
   const localParts = [];
-  /** @type {Buffer[]} */
+
   const centralParts = [];
   let localOffset = 0;
 
@@ -227,7 +171,6 @@ export function createDeterministicZip(entries) {
       throw new Error("ZIP archive offset exceeds 32-bit limit");
     }
 
-    // Local File Header (30 bytes + filename + payload)
     const lfh = Buffer.alloc(30);
     lfh.writeUInt32LE(ZIP_LFH_SIGNATURE, 0);
     lfh.writeUInt16LE(ZIP_VERSION_NEEDED, 4);
@@ -243,7 +186,6 @@ export function createDeterministicZip(entries) {
 
     localParts.push(lfh, nameBytes, payload);
 
-    // Central Directory Header (46 bytes + filename)
     const externalFileAttributes = ((0o100000 | entry.mode) << 16) >>> 0;
     const cdh = Buffer.alloc(46);
     cdh.writeUInt32LE(ZIP_CDH_SIGNATURE, 0);
@@ -277,7 +219,6 @@ export function createDeterministicZip(entries) {
     throw new Error("ZIP central directory exceeds 32-bit limit");
   }
 
-  // End of Central Directory (22 bytes)
   const eocd = Buffer.alloc(22);
   eocd.writeUInt32LE(ZIP_EOCD_SIGNATURE, 0);
   eocd.writeUInt16LE(0, 4);
@@ -291,22 +232,6 @@ export function createDeterministicZip(entries) {
   return Buffer.concat([...localParts, ...centralParts, eocd]);
 }
 
-/**
- * Verifies ZIP structure (EOCD, Central Directory, Local File Headers),
- * decompresses every entry, and checks exact byte length and CRC-32 match.
- *
- * @param {Buffer | Uint8Array} zipBuffer
- * @returns {{
- *   entryCount: number;
- *   entries: Array<{
- *     name: string;
- *     uncompressedSize: number;
- *     crc32: number;
- *     mode: number;
- *     compressionMethod: number;
- *   }>;
- * }}
- */
 export function verifyZipArchive(zipBuffer) {
   if (!(zipBuffer instanceof Uint8Array)) {
     throw new TypeError("verifyZipArchive expects a Buffer or Uint8Array");
@@ -350,7 +275,6 @@ export function verifyZipArchive(zipBuffer) {
     );
   }
 
-  /** @type {Array<{ name: string; uncompressedSize: number; crc32: number; mode: number; compressionMethod: number }>} */
   const verifiedEntries = [];
   const seenNames = new Set();
   let cdCursor = cdOffset;
@@ -396,7 +320,6 @@ export function verifyZipArchive(zipBuffer) {
       throw new Error(`Invalid ZIP archive: data descriptor flag on '${name}' is not supported`);
     }
 
-    // Verify Local File Header consistency
     if (lfhOffset + 30 > cdOffset) {
       throw new Error(`Invalid ZIP archive: Local File Header for '${name}' is out of bounds`);
     }
@@ -498,11 +421,6 @@ export function verifyZipArchive(zipBuffer) {
   };
 }
 
-/**
- * @param {string} candidatePath
- * @param {string} rootDir
- * @returns {boolean}
- */
 function isSameOrInsideDir(candidatePath, rootDir) {
   const normCandidate =
     process.platform === "win32"
@@ -517,24 +435,14 @@ function isSameOrInsideDir(candidatePath, rootDir) {
   return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
 }
 
-/**
- * @param {unknown} err
- * @returns {string | undefined}
- */
 function getErrorCode(err) {
   if (typeof err === "object" && err !== null && "code" in err) {
-    const code = /** @type {{ code?: unknown }} */ (err).code;
+    const code = err.code;
     return typeof code === "string" ? code : undefined;
   }
   return undefined;
 }
 
-/**
- * Validates and parses a UXP `manifest.json` buffer.
- *
- * @param {Buffer} manifestBytes
- * @returns {{ id: string; version: string; name: string }}
- */
 function parseAndValidateUxpManifest(manifestBytes) {
   let parsed;
   try {
@@ -548,7 +456,7 @@ function parseAndValidateUxpManifest(manifestBytes) {
     throw new Error("Invalid UXP manifest.json: root value must be a JSON object");
   }
 
-  const record = /** @type {Record<string, unknown>} */ (parsed);
+  const record = parsed;
   if (record.manifestVersion !== 5) {
     throw new Error(
       `Invalid UXP manifest.json: manifestVersion must be 5 (found: ${String(record.manifestVersion)})`,
@@ -571,21 +479,9 @@ function parseAndValidateUxpManifest(manifestBytes) {
   return { id, version, name };
 }
 
-/**
- * Recursively collects regular files from a UXP bundle directory, failing closed
- * on any symbolic link, junction, or special filesystem node.
- *
- * @param {string} rootDir
- * @returns {Promise<Array<{ name: string; data: Buffer; mode: number }>>}
- */
 async function collectBundleEntries(rootDir) {
-  /** @type {Array<{ name: string; data: Buffer; mode: number }>} */
   const collected = [];
 
-  /**
-   * @param {string} currentDir
-   * @param {string} prefix
-   */
   async function walk(currentDir, prefix) {
     const names = await fs.readdir(currentDir);
     names.sort(compareCodeUnits);
@@ -624,20 +520,6 @@ async function collectBundleEntries(rootDir) {
   return collected;
 }
 
-/**
- * Builds a deterministic Adobe UXP `.ccx` package from a built UXP bundle directory
- * and performs a post-write CRC-32 + decompression self-check.
- *
- * @param {{ sourceDir: string; outputCcxPath: string }} options
- * @returns {Promise<{
- *   outputCcxPath: string;
- *   sha256: string;
- *   byteLength: number;
- *   entryCount: number;
- *   entries: string[];
- *   manifest: { id: string; version: string; name: string };
- * }>}
- */
 export async function buildUxpCcx(options) {
   if (typeof options !== "object" || options === null) {
     throw new TypeError("buildUxpCcx expects an options object");
@@ -733,7 +615,6 @@ export async function buildUxpCcx(options) {
   await fs.mkdir(path.dirname(resolvedOutputPath), { recursive: true });
   await fs.writeFile(resolvedOutputPath, zipBuffer);
 
-  // Post-write read-back + full CRC-32 & decompression self-check
   const writtenBytes = await fs.readFile(resolvedOutputPath);
   if (!writtenBytes.equals(zipBuffer)) {
     throw new Error(
@@ -753,9 +634,6 @@ export async function buildUxpCcx(options) {
   };
 }
 
-/**
- * @param {string[]} argv
- */
 function parseCliArgs(argv) {
   let sourceDir = "";
   let outputCcxPath = "";
@@ -805,12 +683,6 @@ function parseCliArgs(argv) {
   return { sourceDir, outputCcxPath, json, help };
 }
 
-/**
- * CLI entrypoint.
- *
- * @param {string[]} [argv]
- * @returns {Promise<number>}
- */
 export async function main(argv = process.argv.slice(2)) {
   const wantsJson = argv.includes("--json");
 

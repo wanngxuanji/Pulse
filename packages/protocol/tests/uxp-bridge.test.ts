@@ -295,7 +295,6 @@ describe("@pulse/protocol Premiere UXP runtime & bridge schemas", () => {
         expect(() => UxpPanelCommandSchema.parse({ ...cmd, extra: true })).toThrow();
       }
 
-      // Specific field rejections
       expect(() =>
         UxpPanelCommandSchema.parse({ command: "start_pairing", clientId: "../evil" }),
       ).toThrow();
@@ -431,7 +430,6 @@ describe("@pulse/protocol Premiere UXP runtime & bridge schemas", () => {
         }).success,
       ).toBe(false);
 
-      // Nonce too short, too long, or non-base64url chars
       for (const badNonce of ["short", "a".repeat(129), "invalid+char/nonce=="]) {
         expect(
           UxpBridgeMessageSchema.safeParse({
@@ -453,7 +451,6 @@ describe("@pulse/protocol Premiere UXP runtime & bridge schemas", () => {
         ).toBe(false);
       }
 
-      // MAC wrong length or non-base64url chars
       for (const badMac of ["short", "A".repeat(42), "A".repeat(44), `${"A".repeat(42)}+`]) {
         expect(
           UxpBridgeMessageSchema.safeParse({
@@ -475,7 +472,6 @@ describe("@pulse/protocol Premiere UXP runtime & bridge schemas", () => {
     });
 
     it("enforces uxp_rpc_response ok/error invariant strictly", () => {
-      // ok: true without error (even with null result) is valid
       expect(
         UxpBridgeMessageSchema.parse({
           type: "uxp_rpc_response",
@@ -490,7 +486,6 @@ describe("@pulse/protocol Premiere UXP runtime & bridge schemas", () => {
         result: null,
       });
 
-      // ok: true with error MUST be rejected on both standalone and union schemas
       for (const schema of [UxpRpcResponseMessageSchema, UxpBridgeMessageSchema]) {
         const res = schema.safeParse({
           type: "uxp_rpc_response",
@@ -504,7 +499,6 @@ describe("@pulse/protocol Premiere UXP runtime & bridge schemas", () => {
           expect(res.error.issues[0]?.path).toEqual(["error"]);
         }
 
-        // ok: false without error MUST be rejected
         const missingErr = schema.safeParse({
           type: "uxp_rpc_response",
           id: "rpc-bad-2",
@@ -515,7 +509,6 @@ describe("@pulse/protocol Premiere UXP runtime & bridge schemas", () => {
           expect(missingErr.error.issues[0]?.path).toEqual(["error"]);
         }
 
-        // ok: false with result MUST be rejected
         const errWithResult = schema.safeParse({
           type: "uxp_rpc_response",
           id: "rpc-bad-3",
@@ -528,7 +521,6 @@ describe("@pulse/protocol Premiere UXP runtime & bridge schemas", () => {
           expect(errWithResult.error.issues[0]?.path).toEqual(["result"]);
         }
 
-        // ok: false with invalid error code or empty error message MUST be rejected
         expect(
           schema.safeParse({
             type: "uxp_rpc_response",
@@ -598,7 +590,6 @@ describe("@pulse/protocol Premiere UXP runtime & bridge schemas", () => {
 
   describe("MCP / Gemini prefixItems compatibility (zero ZodTuple)", () => {
     it("contains zero ZodTuple instances anywhere in every exported schema in uxp-bridge.ts", () => {
-      // Self-test that findZodTuplePaths detects nested ZodTuple schemas
       const syntheticTuple = z.object({ bad: z.tuple([z.string(), z.number()]) });
       expect(findZodTuplePaths(syntheticTuple, "synthetic")).toEqual(["synthetic.bad"]);
 

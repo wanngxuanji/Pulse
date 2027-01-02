@@ -12,15 +12,14 @@ export interface StageAndPublishOptions {
 }
 
 const SENSITIVE_PATH_PATTERNS: readonly RegExp[] = [
-  // Credential & secret directories/files across Windows, macOS, Linux
   /(?:^|\/)\.(?:ssh|aws|gnupg|kube|docker|netrc|npmrc|pypirc)(?:\/|$)/i,
-  // Windows system & credential stores
+
   /^[a-z]:\/windows\/(?:system32|syswow64|winsxs|security)(?:\/|$)/i,
   /^[a-z]:\/programdata\/microsoft\/crypto(?:\/|$)/i,
   /\/appdata\/roaming\/microsoft\/(?:credentials|protect)(?:\/|$)/i,
-  // Windows device / extended namespace escapes
+
   /^\/\/[.?]\//i,
-  // POSIX & macOS system directories
+
   /^\/(?:etc|private\/etc|proc|sys|dev|boot|sbin|usr\/sbin|system\/library|library\/keychains)(?:\/|$)/i,
 ];
 
@@ -57,11 +56,6 @@ function normalizeForComparison(filePath: string): string {
   return process.platform === "win32" ? trimmed.toLowerCase() : trimmed;
 }
 
-/**
- * Resolves the realpath of the deepest existing ancestor of `targetPath`
- * and re-attaches any non-existent trailing path segments.
- * This catches symlinked/junctioned parent directories before any file is written.
- */
 async function canonicalizePath(targetPath: string): Promise<string> {
   const resolved = path.resolve(targetPath);
   const trailing: string[] = [];
@@ -100,11 +94,7 @@ async function tryLstat(filePath: string): Promise<Awaited<ReturnType<typeof lst
 async function safeUnlink(filePath: string): Promise<void> {
   try {
     await unlink(filePath);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
-      // Best-effort cleanup; avoid masking the primary error.
-    }
-  }
+  } catch {}
 }
 
 async function allocateTempPath(directory: string): Promise<string> {
@@ -121,15 +111,6 @@ async function allocateTempPath(directory: string): Promise<string> {
   );
 }
 
-/**
- * Stages output into a hidden same-directory temporary file (`.pulse_tmp_<uuid>`),
- * runs optional verification, and atomically publishes it to `destinationPath`.
- *
- * Guarantees:
- * - Refuses NUL bytes, sensitive system/credential paths, symlink targets, and immutable inputs.
- * - Resolves parent directory realpaths to catch symlink/junction escapes.
- * - Cleans up the staged temporary file on any write, verification, or publish failure.
- */
 export async function stageAndPublishFile(
   opts: StageAndPublishOptions,
 ): Promise<{ publishedPath: string }> {
@@ -144,7 +125,6 @@ export async function stageAndPublishFile(
   assertNotSensitivePath(opts.destinationPath);
   assertNotSensitivePath(resolvedDest);
 
-  // Check the un-followed destination first so direct symlinks are rejected immediately.
   const initialStat = await tryLstat(resolvedDest);
   if (initialStat !== null) {
     if (initialStat.isSymbolicLink()) {
@@ -163,13 +143,11 @@ export async function stageAndPublishFile(
     }
   }
 
-  // Canonicalize the parent directory to detect symlink/junction escapes.
   const canonicalParent = await canonicalizePath(path.dirname(resolvedDest));
   const canonicalDest = path.join(canonicalParent, path.basename(resolvedDest));
 
   assertNotSensitivePath(canonicalDest);
 
-  // Re-check canonical destination for symlink/directory if parent was redirected.
   if (normalizeForComparison(canonicalDest) !== normalizeForComparison(resolvedDest)) {
     const canonicalStat = await tryLstat(canonicalDest);
     if (canonicalStat !== null) {
@@ -190,7 +168,6 @@ export async function stageAndPublishFile(
     }
   }
 
-  // Enforce immutable input protection (handles relative, mixed-case Win32, and symlinked parents).
   const immutableKeys = new Set<string>();
   for (const inputPath of opts.immutableInputPaths ?? []) {
     assertValidPathString(inputPath, "immutableInputPaths entry");
@@ -233,7 +210,6 @@ export async function stageAndPublishFile(
       await opts.verifyTemp(tempPath);
     }
 
-    // Re-check target right before publish to narrow TOCTOU races.
     const prePublishStat = await tryLstat(canonicalDest);
     if (prePublishStat !== null) {
       if (prePublishStat.isSymbolicLink()) {

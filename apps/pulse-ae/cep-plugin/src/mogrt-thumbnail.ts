@@ -247,12 +247,6 @@ function unpatchedResult(
   };
 }
 
-/**
- * Pure-Node `.mogrt` ZIP poster patcher. Replaces `thumb.png` (or a single
- * root-level `thumb*.png` fallback) with `posterPngBuffer` resampled to the
- * original thumbnail dimensions while copying all sibling entries verbatim and
- * rewriting Central Directory local-header offsets.
- */
 export function patchMogrtPosterBuffer(
   mogrtZipBuffer: Buffer,
   posterPngBuffer: Buffer,
@@ -431,7 +425,6 @@ export function patchMogrtPosterBuffer(
     );
   }
 
-  // Sort by physical offset to resolve data descriptors and prevent overlapping-entry bombs
   const physicalEntries = [...entries].sort((a, b) => a.localHeaderOffset - b.localHeaderOffset);
   for (let i = 0; i < physicalEntries.length; i += 1) {
     const entry = physicalEntries[i]!;
@@ -590,11 +583,6 @@ export function patchMogrtPosterBuffer(
   };
 }
 
-/**
- * Atomically patches `thumb.png` inside an on-disk `.mogrt` archive using a
- * same-directory temporary file and rename so any failure leaves the original
- * `.mogrt` untouched.
- */
 export async function patchMogrtPosterPng(
   mogrtPath: string,
   posterPngBuffer: Buffer,

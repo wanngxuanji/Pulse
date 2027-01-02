@@ -210,7 +210,6 @@ export function writeClipSpan(
   var startTime = createTimeFromSeconds(wantedStartSec, frameTicks);
   var endTime = createTimeFromSeconds(wantedEndSec, frameTicks);
 
-  // Moving right: write end BEFORE start to avoid Premiere collapsing start >= end
   if (wantedStartSec > currentStartSec) {
     clip.end = endTime;
     clip.start = startTime;
@@ -267,7 +266,6 @@ export function findQeSequence(domSeq: PremiereSequence): PremiereQeSequence {
     }
   }
 
-  // Fallback: activate target sequence via DOM and fetch QE active sequence
   if (app && app.project && typeof app.project.openSequence === "function" && targetId.length > 0) {
     try {
       app.project.openSequence(targetId);

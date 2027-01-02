@@ -311,11 +311,6 @@ function substituteValue(value: unknown, completedSteps: CompletedBatchStep[]): 
   return value;
 }
 
-/**
- * Validates all batch steps upfront before starting any checkpoint or Premiere transaction.
- * Rejects nested `premiere.batch_execute`, dynamic `$...` indirection in `params.action`,
- * prototype-pollution path segments, duplicate/invalid step IDs, and forward/self references.
- */
 export function validateBatchStepsUpfront(
   steps: Array<{ id?: string; method: string; params: Record<string, unknown> }>,
 ): void {
@@ -356,11 +351,6 @@ export function validateBatchStepsUpfront(
   }
 }
 
-/**
- * Resolves `$steps[i].<path>`, `$steps.<id>.<path>`, and `$<id>.<path>` references
- * across a batch step's params against prior completed step results.
- * Blocks `__proto__`/`prototype`/`constructor` path segments and any `$...` in `params.action`.
- */
 export function resolveBatchStepParams(
   params: unknown,
   completedSteps: CompletedBatchStep[],

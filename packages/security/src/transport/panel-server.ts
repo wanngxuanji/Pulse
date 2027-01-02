@@ -401,7 +401,6 @@ function closeSocketGracefully(ws: WebSocket, code: number, reason: string): Pro
   });
 }
 
-/** Loopback-only encrypted WebSocket RPC server with single-flight FIFO execution. */
 export class PulsePanelServer {
   private readonly app: PulseAppId;
   private readonly adapter: HostAdapter;
@@ -594,9 +593,7 @@ export class PulsePanelServer {
     for (const listener of this.actionLogListeners) {
       try {
         listener(entry);
-      } catch {
-        // Isolate listener errors from RPC processing.
-      }
+      } catch {}
     }
   }
 
@@ -605,9 +602,7 @@ export class PulsePanelServer {
     for (const listener of this.connectedClientsListeners) {
       try {
         listener([...clientIds]);
-      } catch {
-        // Isolate listener errors from transport handling.
-      }
+      } catch {}
     }
   }
 
@@ -730,7 +725,6 @@ export class PulsePanelServer {
       }
     }
 
-    // Re-verify session identity synchronously before reading sessionKey so a scrubbed buffer is never used.
     if (
       this.stopped ||
       ws.readyState !== WebSocket.OPEN ||
@@ -818,7 +812,6 @@ export class PulsePanelServer {
     });
 
     ws.on("error", () => {
-      // Scrub session key material immediately on fatal socket error and prevent unhandled crashes.
       this.scrubSocketSession(ws);
     });
 
@@ -1328,7 +1321,7 @@ export class PulsePanelServer {
         id: rpcRequest.id,
         result: result === undefined ? null : result,
       };
-      // Verify serializability before emitting success status.
+
       JSON.stringify(response);
       this.emitActionLog({
         id: requestId,

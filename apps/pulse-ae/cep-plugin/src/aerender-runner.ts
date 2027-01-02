@@ -7,7 +7,7 @@ import { defaultKillProcessTree, type KillTreeFn, type SpawnFn } from "@pulse/me
 import { PulseError } from "@pulse/protocol";
 
 const DEFAULT_AERENDER_TIMEOUT_MS = 90_000;
-const MAX_CAPTURE_OUTPUT_BYTES = 1024 * 1024; // 1 MiB
+const MAX_CAPTURE_OUTPUT_BYTES = 1024 * 1024;
 const GPU_OOM_CODE_RE = /(?:^|[^\d])19969(?:[^\d]|$)/;
 const GPU_RENDER_ERR_RE = /\b(?:gpu|opencl|cuda|metal)\b/i;
 
@@ -66,10 +66,6 @@ interface SingleRunOutcome {
   durationMs: number;
 }
 
-/**
- * Returns candidate paths for the Adobe After Effects `aerender` CLI binary
- * ordered from newest (2026) to older (2024) releases.
- */
 export function resolveDefaultAerenderPath(
   platform: NodeJS.Platform = process.platform,
   env: NodeJS.ProcessEnv = process.env,
@@ -116,10 +112,6 @@ export function resolveDefaultAerenderPath(
   return Array.from(new Set(candidates));
 }
 
-/**
- * Resolves the first accessible `aerender` binary path on disk, or `null` if unavailable.
- * When `configuredPath` is supplied, only that explicit path is checked.
- */
 export async function findAerenderBinary(
   configuredPath?: string,
   options?: FindAerenderOptions,
@@ -135,9 +127,7 @@ export async function findAerenderBinary(
     try {
       await accessFn(candidate);
       return candidate;
-    } catch {
-      // Candidate not accessible; try next path
-    }
+    } catch {}
   }
   return null;
 }
@@ -381,11 +371,6 @@ function buildErrorMessage(outcome: SingleRunOutcome, label: string): string {
   return `${label} exited with code ${outcome.exitCode ?? "null"}${outcome.signal ? ` (signal ${outcome.signal})` : ""}${snippet ? `: ${snippet}` : ""}`;
 }
 
-/**
- * Renders a composition frame range via Adobe After Effects `aerender` (`shell: false`).
- * When a GPU/VRAM error (including code 19969) occurs and `preferSoftwareFallback` is true,
- * deletes any partial output file and retries once with `-mfr OFF`.
- */
 export async function runAerenderClip(options: AerenderClipOptions): Promise<AerenderClipResult> {
   assertSafeArg(options.aerenderPath, "aerenderPath");
   assertSafeArg(options.projectPath, "projectPath");
@@ -604,6 +589,5 @@ export async function runAerenderClip(options: AerenderClipOptions): Promise<Aer
   }
 }
 
-// Re-export execFile type compatibility helper if needed by callers
 export type { ExecFileOptions };
 export const defaultExecFile: ExecFileFn = execFile;

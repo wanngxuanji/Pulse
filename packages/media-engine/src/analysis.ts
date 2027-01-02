@@ -73,7 +73,7 @@ function snapSecondsRationally(
   const frame = Math.max(0, Math.round((nominalSec * numerator) / denominator));
   const snappedSec = (frame * denominator) / numerator;
   const residualMs = (snappedSec - nominalSec) * 1000;
-  // Sanity fallback if fps is non-matching
+
   if (!Number.isFinite(snappedSec)) {
     const f = Math.max(0, Math.round(nominalSec * fps));
     const s = f / fps;
@@ -90,9 +90,6 @@ function rmsToDb(rms: number): number {
   return Math.max(SILENCE_FLOOR_DB, db);
 }
 
-/**
- * Detects silent regions and non-silent keep segments directly from mono floating-point PCM.
- */
 export function detectSilencesFromPcm(
   samples: Float32Array,
   sampleRate: number,
@@ -194,7 +191,6 @@ export function detectSilencesFromPcm(
     flushSilence(samples.length);
   }
 
-  // Derive raw speech intervals as the complement of silenceRegions in [0, totalDurationSec]
   const rawSpeech: { startSec: number; endSec: number }[] = [];
   let cursor = 0;
   for (const silence of silenceRegions) {
@@ -207,7 +203,6 @@ export function detectSilencesFromPcm(
     rawSpeech.push({ startSec: cursor, endSec: totalDurationSec });
   }
 
-  // Expand each speech interval by keepMarginSec, clamped to [0, totalDurationSec], and merge overlaps
   const mergedKeep: { startSec: number; endSec: number }[] = [];
   for (const seg of rawSpeech) {
     const expandedStart = Math.max(0, seg.startSec - keepMarginSec);
@@ -263,9 +258,6 @@ async function extractMonoPcm8k(runner: FfmpegRunner, resolvedPath: string): Pro
   return bufferToFloat32LE(result.stdout);
 }
 
-/**
- * Extracts 8 kHz mono PCM via FfmpegRunner and detects silence regions and keep segments.
- */
 export async function detectSilences(
   runner: FfmpegRunner,
   prober: MediaProber,
@@ -286,10 +278,6 @@ export async function detectSilences(
   return detectSilencesFromPcm(samples, PCM_SAMPLE_RATE, probe.provenance, opts);
 }
 
-/**
- * Computes an energy onset envelope, estimates BPM (unless `bpmHint` is provided),
- * and builds a rationally frame-snapped beat grid.
- */
 export function detectBeatsFromPcm(
   samples: Float32Array,
   sampleRate: number,
@@ -332,7 +320,7 @@ export function detectBeatsFromPcm(
 
   const totalDurationSec =
     samples.length > 0 ? samples.length / sampleRate : provenance.durationSec;
-  const hopSec = 0.01; // 10 ms hop -> 100 Hz onset envelope
+  const hopSec = 0.01;
   const hopSamples = Math.max(1, Math.round(sampleRate * hopSec));
   const frameSamples = hopSamples * 2;
   const numFrames = Math.max(0, Math.floor((samples.length - frameSamples) / hopSamples) + 1);
@@ -370,7 +358,6 @@ export function detectBeatsFromPcm(
     bpm = 120;
     warnings.push("No percussive onset energy detected; defaulted BPM to 120");
   } else {
-    // Autocorrelation over tempo range [60, 200] BPM respecting minPeakSpacingSec
     const minLagSec = Math.max(60 / 200, minPeakSpacingSec);
     const maxLagSec = 60 / 60;
     const minLag = Math.max(1, Math.round(minLagSec / hopSec));
@@ -401,7 +388,6 @@ export function detectBeatsFromPcm(
         bpm = 120;
         warnings.push("Autocorrelation found no rhythmic periodicity; defaulted BPM to 120");
       } else {
-        // Parabolic interpolation around bestLag for sub-hop tempo accuracy
         let refinedLag = bestLag;
         if (bestLag > minLag && bestLag < maxLag) {
           const left = scores[bestLag - 1]!;
@@ -422,7 +408,6 @@ export function detectBeatsFromPcm(
 
   const periodSec = 60 / bpm;
 
-  // Estimate phase offset in [0, periodSec) maximizing alignment with onset peaks
   let offsetSec = 0;
   if (maxOnset > 1e-6 && numFrames > 0) {
     const phaseSteps = Math.max(1, Math.round(periodSec / hopSec));
@@ -446,7 +431,6 @@ export function detectBeatsFromPcm(
     offsetSec = Math.max(0, bestPhase);
   }
 
-  // Generate beats across [offsetSec, totalDurationSec]
   const beats: BeatEvent[] = [];
   const searchRadiusFrames = Math.max(1, Math.round(Math.min(0.05, periodSec * 0.25) / hopSec));
   let index = 0;
@@ -499,9 +483,6 @@ export function detectBeatsFromPcm(
   });
 }
 
-/**
- * Extracts 8 kHz mono PCM via FfmpegRunner and generates a frame-snapped beat grid.
- */
 export async function detectBeats(
   runner: FfmpegRunner,
   prober: MediaProber,
@@ -522,10 +503,6 @@ export async function detectBeats(
   return detectBeatsFromPcm(samples, PCM_SAMPLE_RATE, probe.provenance, opts);
 }
 
-/**
- * Detects visual scene cuts via FFmpeg `select='gt(scene,T)',metadata=print:file=-`
- * and partitions the clip duration into closed shot intervals.
- */
 export async function detectScenes(
   runner: FfmpegRunner,
   prober: MediaProber,
@@ -673,10 +650,6 @@ function parseFiniteLoudnormNumber(raw: unknown): number | null {
 
 const SILENT_LUFS_FLOOR = -99;
 
-/**
- * Measures integrated loudness (LUFS), true peak (dBTP), loudness range (LU), clipping,
- * and optional leading black duration. Fails closed on missing or `-inf` silent measurements.
- */
 export async function analyzeLoudness(
   runner: FfmpegRunner,
   prober: MediaProber,

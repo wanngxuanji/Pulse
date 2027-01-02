@@ -18,10 +18,6 @@ interface TrackCut {
   startSec: number;
 }
 
-/**
- * Validates edit plan steps against media duration, fps alignment, finite bounds,
- * and same-track overlaps/duplicate cuts.
- */
 export function validateEditPlan(
   steps: EditPlanStep[],
   mediaDurationSec: number,

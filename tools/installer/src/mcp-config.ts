@@ -97,7 +97,6 @@ async function readExistingText(filePath: string): Promise<string | null> {
   }
 }
 
-/** Builds MCP stdio server definitions for `pulse-premiere` and/or `pulse-ae`. */
 export function buildPulseMcpServers(
   options: BuildPulseMcpServersOptions,
 ): Record<string, McpServerDefinition> {
@@ -143,15 +142,6 @@ export function buildPulseMcpServers(
   return servers;
 }
 
-/**
- * Safely merges Pulse MCP server definitions into a JSON MCP config (`.mcp.json`,
- * `.antigravity/mcp.json`, `~/.claude.json`, `~/.gemini/config/mcp_config.json`).
- *
- * Preserves all unrelated top-level keys and MCP servers verbatim, writes a `.bak`
- * backup before modifying an existing file, writes atomically via same-directory
- * temp file + rename, is idempotent on repeat runs, and fails loudly without modifying
- * the file if existing JSON is invalid.
- */
 export async function mergeJsonMcpConfig(
   configPath: string,
   servers: Record<string, McpServerDefinition>,
@@ -232,7 +222,6 @@ export async function mergeJsonMcpConfig(
   };
 }
 
-/** Escapes a string as a TOML basic string (preserving Windows backslashes safely). */
 export function formatTomlBasicString(value: string): string {
   let escaped = "";
   for (let i = 0; i < value.length; i += 1) {
@@ -639,14 +628,6 @@ function trimEdgeBlankLines(lines: string[]): string[] {
   return lines.slice(start, end);
 }
 
-/**
- * Safely merges Pulse MCP server tables into a Codex `config.toml` file.
- *
- * Preserves all unrelated top-level keys, comments, and `[table]` / `[mcp_servers.*]`
- * sections verbatim, replaces/inserts only the managed `[mcp_servers.<name>]` tables
- * without duplication, escapes Windows backslashes in TOML strings, creates a `.bak`
- * backup before modifying an existing file, and writes atomically.
- */
 export async function mergeCodexTomlMcpConfig(
   configPath: string,
   servers: Record<string, McpServerDefinition>,
@@ -682,7 +663,7 @@ export async function mergeCodexTomlMcpConfig(
             placedManaged.add(targetName);
             blocks.push(serializeCodexServerBlock(targetName, managedDef));
           }
-          // Skip duplicate tables and old subtables (e.g. .env) for managed servers
+
           continue;
         }
       }

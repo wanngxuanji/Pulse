@@ -2,7 +2,6 @@ import { PulseError } from "@pulse/protocol";
 
 export type MaybePromise<T> = T | Promise<T>;
 
-/** Opaque action token returned by Premiere Pro 25.6+ UXP `create*Action` methods. */
 export interface UxpAction {
   readonly __uxpActionBrand?: unique symbol;
 }
@@ -333,10 +332,6 @@ function isPremiereUxpApi(candidate: unknown): candidate is PremiereUxpApi {
   );
 }
 
-/**
- * Dynamically loads Adobe Premiere Pro 25.6+'s native UXP module (`require("premierepro")`).
- * Throws `PulseError("ERR_HOST_UNREACHABLE")` when called outside Premiere Pro's UXP sandbox.
- */
 export function loadPremiereUxpApi(): PremiereUxpApi {
   const uxpRequire = findUxpRequire();
   if (!uxpRequire) {

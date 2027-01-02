@@ -77,7 +77,6 @@ describe("@pulse/protocol media engine and SFX schemas", () => {
       const prov = MediaProvenanceSchema.parse(VALID_PROVENANCE);
       expect(prov.schemaVersion).toBe(1);
 
-      // Audio-only provenance with fps: 0 is allowed
       expect(
         MediaProvenanceSchema.parse({
           ...VALID_PROVENANCE,

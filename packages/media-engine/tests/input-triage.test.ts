@@ -84,8 +84,6 @@ describe("parseBoundedJsonPlan", () => {
   });
 
   it("rejects payloads exceeding MAX_JSON_PLAN_BYTES or custom maxBytes BEFORE UTF-8 decoding or JSON parsing", () => {
-    // Deliberately malformed non-UTF-8 buffer larger than 2 MiB:
-    // size check must fire first and cite exact byteLength and cap.
     const oversizedBytes = Buffer.alloc(MAX_JSON_PLAN_BYTES + 1, 0xff);
     let caught: unknown;
     try {
@@ -99,8 +97,7 @@ describe("parseBoundedJsonPlan", () => {
     expect(pulseErr.message).toContain(String(MAX_JSON_PLAN_BYTES + 1));
     expect(pulseErr.message).toContain(String(MAX_JSON_PLAN_BYTES));
 
-    // Multi-byte UTF-8 string whose byte length exceeds maxBytes even though string.length <= maxBytes
-    const emojiJson = JSON.stringify({ icon: "🎬🎬🎬" }); // > 20 bytes in UTF-8
+    const emojiJson = JSON.stringify({ icon: "🎬🎬🎬" });
     expect(Buffer.byteLength(emojiJson, "utf8")).toBeGreaterThan(20);
     expect(() => parseBoundedJsonPlan(emojiJson, { maxBytes: 20 })).toThrow(PulseError);
   });
@@ -219,7 +216,6 @@ describe("no-clobber output defaults (assertNoClobberOutputPath, resolveNoClobbe
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
       if (process.platform === "win32" && (code === "EPERM" || code === "EACCES")) {
-        // Unprivileged Windows supports directory junctions, which lstat reports as symbolic links.
         const targetDir = path.join(tempDir, "symlink-target-dir");
         await mkdir(targetDir, { recursive: true });
         await symlink(targetDir, linkPath, "junction");
@@ -285,12 +281,10 @@ describe("no-clobber output defaults (assertNoClobberOutputPath, resolveNoClobbe
       code: "ERR_HOST_EXECUTION",
     });
 
-    // Extensionless file suffixing
     const noExt = path.join(tempDir, "README");
     await writeFile(noExt, "v0");
     expect(await resolveNoClobberOutputPath(noExt)).toBe(path.resolve(tempDir, "README_1"));
 
-    // Refuses directory & symlink targets
     const dirPath = path.join(tempDir, "dir-target");
     await mkdir(dirPath);
     await expect(resolveNoClobberOutputPath(dirPath)).rejects.toMatchObject({

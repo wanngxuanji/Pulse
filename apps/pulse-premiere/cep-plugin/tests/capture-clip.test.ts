@@ -346,7 +346,7 @@ function createMockHostVm(
         rootItem.childrenArr.push(clonedProjItem);
         const cloned = makeSequence(`seq-${seqCounter}`, clonedProjItem.name, clonedProjItem);
         sequencesArr.push(cloned);
-        // Simulate Premiere switching activeSequence to the clone so we verify openSequence(origId) restores focus!
+
         project.activeSequence = cloned;
         return true;
       },
@@ -465,17 +465,14 @@ describe("stitchPngFilmstrip (pure Node zlib)", () => {
     expect(decoded.width).toBe(stitched.width);
     expect(decoded.height).toBe(stitched.height);
 
-    // Every output pixel must be fully opaque (alpha = 255)
     for (let i = 3; i < decoded.pixels.length; i += 4) {
       expect(decoded.pixels[i]).toBe(255);
     }
 
-    // Top-left border pixel (0, 0) should be dark separator
     expect(decoded.pixels[0]).toBeLessThan(40);
     expect(decoded.pixels[1]).toBeLessThan(40);
     expect(decoded.pixels[2]).toBeLessThan(40);
 
-    // Center of first tile should be red
     const firstTileX = 4 + 4;
     const firstTileY = 4 + 2;
     const redOff = (firstTileY * decoded.width + firstTileX) * 4;
@@ -483,7 +480,6 @@ describe("stitchPngFilmstrip (pure Node zlib)", () => {
     expect(decoded.pixels[redOff + 1]).toBe(0);
     expect(decoded.pixels[redOff + 2]).toBe(0);
 
-    // Center of second tile (green at 128/255 over black) should be ~128 green
     const secondTileX = 4 + 8 + 4 + 4;
     const greenOff = (firstTileY * decoded.width + secondTileX) * 4;
     expect(decoded.pixels[greenOff]).toBe(0);
@@ -540,11 +536,9 @@ describe("Premiere silent _Pulse_Backups checkpointing & capture_clip ES3 host",
       expect(parsed.prunedCount).toBe(1);
     }
 
-    // Active sequence focus MUST remain on seq-1
     expect(env.openSequenceCalls).toContain("seq-1");
     expect((env.project.activeSequence as { sequenceID: string }).sequenceID).toBe("seq-1");
 
-    // Cloned item moved into _Pulse_Backups and oldest checkpoint pruned (non-checkpoint untouched)
     expect(env.moveBinCalls).toHaveLength(1);
     expect(env.moveBinCalls[0]?.destBinName).toBe("_Pulse_Backups");
     expect(env.deletedItemNames).toEqual([
@@ -591,7 +585,6 @@ describe("Premiere silent _Pulse_Backups checkpointing & capture_clip ES3 host",
     const presetPath = "C:\\presets\\preview.epr";
     const outputPath = "C:\\temp\\preview.mp4";
 
-    // 1. Success path
     const okEnv = createMockHostVm(bundle, {
       durationSec: 20,
       playheadSec: 4,
@@ -630,7 +623,6 @@ describe("Premiere silent _Pulse_Backups checkpointing & capture_clip ES3 host",
     expect(okEnv.getInPoint()).toBe(1.5);
     expect(okEnv.getOutPoint()).toBe(12.25);
 
-    // 2. Thrown error path — original In/Out points MUST STILL be restored in finally!
     const errEnv = createMockHostVm(bundle, {
       durationSec: 20,
       playheadSec: 4,
@@ -788,12 +780,10 @@ describe("PremiereCepHostAdapter premiere_capture_clip", () => {
     expect(result.filmstrip?.times).toHaveLength(4);
     expect(result.filmstrip?.mimeType).toBe("image/png");
 
-    // Verify stitched filmstrip is a valid PNG
     const decodedFilmstrip = decodePngStrict(Buffer.from(result.filmstrip!.base64, "base64"));
     expect(decodedFilmstrip.width).toBe(result.filmstrip!.width);
     expect(decodedFilmstrip.height).toBe(result.filmstrip!.height);
 
-    // Zero stray frame PNGs left in tempDir
     const remainingTmp = (await fs.readdir(tempDir)).filter((f) => f.endsWith(".png"));
     expect(remainingTmp).toEqual([]);
   });
@@ -881,7 +871,7 @@ describe("PremiereCepHostAdapter premiere_capture_clip", () => {
       async (method, params) => {
         if (method === PREMIERE_METHODS.CAPTURE_CLIP) {
           capturedTargetPath = String(params.outputPath);
-          // Write a corrupt partial MP4 before failing
+
           await fs.writeFile(capturedTargetPath, Buffer.from("partial-corrupt"));
           throw new Error("exportAsMediaDirect failed mid-write");
         }
@@ -944,16 +934,13 @@ describe("PremiereCepHostAdapter premiere_capture_clip", () => {
       true,
     );
 
-    // Partial .mp4 MUST be deleted!
     await expect(fs.access(capturedTargetPath)).rejects.toThrow();
 
-    // Filmstrip PNG must be valid & opaque
     const decoded = decodePngStrict(Buffer.from(result.filmstrip!.base64, "base64"));
     for (let i = 3; i < decoded.pixels.length; i += 4) {
       expect(decoded.pixels[i]).toBe(255);
     }
 
-    // Zero stray PNGs left in tempDir
     const remainingTmp = (await fs.readdir(tempDir)).filter((f) => f.endsWith(".png"));
     expect(remainingTmp).toEqual([]);
   });
@@ -986,7 +973,6 @@ describe("PremiereCepHostAdapter premiere_capture_clip", () => {
       },
     );
 
-    // 1. allowFilmstripFallback: true -> skips CAPTURE_CLIP host call and builds filmstrip
     const fallbackRes = PremiereCaptureClipResultSchema.parse(
       await adapter.execute(
         PREMIERE_METHODS.CAPTURE_CLIP,
@@ -997,9 +983,8 @@ describe("PremiereCepHostAdapter premiere_capture_clip", () => {
     expect(fallbackRes.mode).toBe("filmstrip_fallback");
     expect(fallbackRes.clipPath).toBeNull();
     expect(fallbackRes.filmstrip?.times).toEqual([1, 3]);
-    expect(evalScript).toHaveBeenCalledTimes(2); // only 2 CAPTURE_FRAME calls
+    expect(evalScript).toHaveBeenCalledTimes(2);
 
-    // 2. allowFilmstripFallback: false -> throws ERR_HOST_EXECUTION
     await expect(
       adapter.execute(
         PREMIERE_METHODS.CAPTURE_CLIP,
@@ -1063,7 +1048,6 @@ describe("PremiereCepHostAdapter premiere_capture_clip", () => {
     const presetPath = path.join(tempDir, "h264-preview.epr");
     await fs.writeFile(presetPath, "<preset/>", "utf8");
 
-    // Pre-populate 22 old preview files with staggered mtimes
     const nowSec = Date.now() / 1000;
     for (let i = 0; i < 22; i += 1) {
       const f = path.join(previewDir, `pulse_clip_old_${String(i).padStart(2, "0")}.mp4`);
@@ -1122,7 +1106,6 @@ describe("PremiereCepHostAdapter premiere_capture_clip", () => {
     expect(remainingPreviews.length).toBeLessThanOrEqual(20);
     expect(remainingPreviews).toContain(path.basename(okRes.clipPath!));
 
-    // When export returns false and allowFilmstripFallback is false -> throws ERR_HOST_EXECUTION and deletes partial file
     shouldSucceed = false;
     await expect(
       adapter.execute(
@@ -1177,8 +1160,6 @@ describe("PremiereCepHostAdapter premiere_capture_clip", () => {
     const presetPath = path.join(tempDir, "h264-preview.epr");
     await fs.writeFile(presetPath, "<preset/>", "utf8");
 
-    // 1. Error string return ("Error: Encoder failed") after writing partial bytes:
-    //    MUST set exported=false, restore In/Out in finally, delete partial .mp4, and degrade to filmstrip_fallback
     let partialWrittenPath = "";
     const errVm = createMockHostVm(bundle, {
       durationSec: 20,
@@ -1230,8 +1211,6 @@ describe("PremiereCepHostAdapter premiere_capture_clip", () => {
     expect(partialWrittenPath).not.toBe("");
     await expect(fs.access(partialWrittenPath)).rejects.toThrow();
 
-    // 2. Success string return ("No Error"):
-    //    MUST succeed as mode="mp4" and restore In/Out points
     const okBytes = Buffer.from("00000018ftypmp42-real-premiere-no-error");
     const okVm = createMockHostVm(bundle, {
       durationSec: 20,
@@ -1289,7 +1268,6 @@ describe("PremiereCepHostAdapter premiere_capture_clip", () => {
     const originalBytes = Buffer.from("existing-user-export-must-survive-byte-for-byte");
     await fs.writeFile(existingCustomOutput, originalBytes);
 
-    // Case 1: Host rejects pre-invocation with ERR_INVALID_PARAMS (before exportAsMediaDirect runs)
     const invalidParamsAdapter = new PremiereCepHostAdapter({
       evalScript: async (script) => {
         const marker = "__pulsePremiereDispatch(";
@@ -1352,7 +1330,6 @@ describe("PremiereCepHostAdapter premiere_capture_clip", () => {
     expect(fallbackRes.clipPath).toBeNull();
     expect(await fs.readFile(existingCustomOutput)).toEqual(originalBytes);
 
-    // Case 2: Host rejects pre-invocation because evalScriptBusy is true
     let releaseBusyCall!: (value: string) => void;
     const busyEvalScript = vi.fn(
       () =>

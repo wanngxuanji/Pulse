@@ -48,7 +48,7 @@ describe("ducking-planner (Premiere speech-aware music ducking)", () => {
       expect(secondsToPremiereTicks(1)).toBe(254_016_000_000n);
       expect(secondsToPremiereTicks(1.5)).toBe(381_024_000_000n);
       expect(secondsToPremiereTicks(1 / 30)).toBe(8_467_200_000n);
-      // Preserves exact BigInt precision even beyond 10 hours (> MAX_SAFE_INTEGER ticks)
+
       expect(secondsToPremiereTicks(40_000)).toBe(40_000n * 254_016_000_000n);
       expect(premiereTicksToSeconds(40_000n * 254_016_000_000n)).toBe(40_000);
       expect(premiereTicksToSeconds(381_024_000_000n)).toBe(1.5);
@@ -63,22 +63,18 @@ describe("ducking-planner (Premiere speech-aware music ducking)", () => {
         outPointTicks: 12n * PREMIERE_TICKS_PER_SECOND,
       };
 
-      // Exact BigInt offset (no float drift)
       expect(sequenceTicksToSourceTicks(7n * PREMIERE_TICKS_PER_SECOND + 1n, clip)).toBe(
         5n * PREMIERE_TICKS_PER_SECOND + 123_456_790n,
       );
 
-      // Clamps below clip.startTicks to inPointTicks
       expect(sequenceTicksToSourceTicks(1n * PREMIERE_TICKS_PER_SECOND, clip)).toBe(
         clip.inPointTicks,
       );
 
-      // Clamps above clip.endTicks and also clamps to outPointTicks
       expect(sequenceTicksToSourceTicks(20n * PREMIERE_TICKS_PER_SECOND, clip)).toBe(
         clip.outPointTicks,
       );
 
-      // Supports speedRatio != 1
       const fastClip = {
         startTicks: 2n * PREMIERE_TICKS_PER_SECOND,
         endTicks: 10n * PREMIERE_TICKS_PER_SECOND,
@@ -99,7 +95,6 @@ describe("ducking-planner (Premiere speech-aware music ducking)", () => {
         7n * PREMIERE_TICKS_PER_SECOND,
       );
 
-      // Rejects invalid speedRatio
       expect(() =>
         sequenceTicksToSourceTicks(2n * PREMIERE_TICKS_PER_SECOND, {
           ...fastClip,
@@ -139,7 +134,6 @@ describe("ducking-planner (Premiere speech-aware music ducking)", () => {
         warnings: [],
       };
 
-      // Priority 1: explicit speechRegions
       expect(
         extractSpeechRegions({
           speechRegions: [{ startSec: 0.5, endSec: 1.5 }],
@@ -149,7 +143,6 @@ describe("ducking-planner (Premiere speech-aware music ducking)", () => {
         }),
       ).toEqual([{ startSec: 2.5, endSec: 3.5 }]);
 
-      // Priority 2: transcript filters out noSpeechProb >= 0.85
       expect(
         extractSpeechRegions({
           transcript,
@@ -161,7 +154,6 @@ describe("ducking-planner (Premiere speech-aware music ducking)", () => {
         { startSec: 3.5, endSec: 4.5 },
       ]);
 
-      // Priority 3: silenceAnalysis.keepSegments
       expect(extractSpeechRegions({ silenceAnalysis })).toEqual([{ startSec: 8.0, endSec: 10.0 }]);
     });
 
@@ -169,9 +161,9 @@ describe("ducking-planner (Premiere speech-aware music ducking)", () => {
       const merged = mergeSpeechRegions(
         [
           { startSec: 5.0, endSec: 6.0 },
-          { startSec: 1.0, endSec: 1.1 }, // 0.10s < 0.15s -> dropped
+          { startSec: 1.0, endSec: 1.1 },
           { startSec: 2.0, endSec: 3.0 },
-          { startSec: 3.4, endSec: 4.0 }, // gap 0.4s <= 0.5s -> merged with [2, 3]
+          { startSec: 3.4, endSec: 4.0 },
         ],
         0.5,
         0.15,
@@ -226,8 +218,6 @@ describe("ducking-planner (Premiere speech-aware music ducking)", () => {
     });
 
     it("merges overlapping [t0..t3] attack/release trapezoids into one continuous ducked region with strictly non-decreasing timestamps", () => {
-      // Gap between speech regions is 0.6s > mergeGapSec (0.2s), so speech regions stay separate,
-      // but Trapezoid 1 ends at t3 = 4.65s while Trapezoid 2 begins at t0 = 4.25s (overlap!).
       const plan = planMusicDucking({
         clip: {
           startTicks: 0n,
@@ -260,7 +250,7 @@ describe("ducking-planner (Premiere speech-aware music ducking)", () => {
       ]);
       expect(plan.keyframes.map((k) => k.sequenceSec)).toEqual([1.65, 1.9, 6.25, 6.65]);
       expect(plan.keyframes.map((k) => k.volumeDb)).toEqual([0, -16, -16, 0]);
-      // Verify strictly non-decreasing sequenceSec and sequenceTicks
+
       for (let i = 1; i < plan.keyframes.length; i += 1) {
         expect(plan.keyframes[i]!.sequenceSec).toBeGreaterThanOrEqual(
           plan.keyframes[i - 1]!.sequenceSec,
@@ -272,9 +262,6 @@ describe("ducking-planner (Premiere speech-aware music ducking)", () => {
     });
 
     it("clamps attack ramp crossing clipStartSec with exact linear dB interpolation (no out-of-bounds keyframes, no full-volume pop)", () => {
-      // Speech [2.0, 5.0] -> t0 = 1.65, t1 = 1.90, t2 = 5.25, t3 = 5.65
-      // clipStartSec = 1.75 falls 40% into attack ramp (1.65 -> 1.90)
-      // Expected dB at 1.75: 0 + 0.4 * (-14 - 0) = -5.6 dB
       const plan = planMusicDucking({
         clip: {
           startTicks: secondsToPremiereTicks(1.75),
@@ -304,9 +291,6 @@ describe("ducking-planner (Premiere speech-aware music ducking)", () => {
     });
 
     it("clamps release ramp crossing clipEndSec with exact linear dB interpolation (no out-of-bounds keyframes, no full-volume pop)", () => {
-      // Speech [2.0, 5.0] -> t0 = 1.65, t1 = 1.90, t2 = 5.25, t3 = 5.65
-      // clipEndSec = 5.45 falls 50% into release ramp (5.25 -> 5.65)
-      // Expected dB at 5.45: -14 + 0.5 * (0 - (-14)) = -7.0 dB
       const plan = planMusicDucking({
         clip: {
           startTicks: 0n,
@@ -335,7 +319,6 @@ describe("ducking-planner (Premiere speech-aware music ducking)", () => {
     });
 
     it("clamps cleanly when speech spans entire clip or clip starts at 0 during attack", () => {
-      // Speech spans [0.0, 10.0], clip is [2.0, 6.0] -> holds duckDb across clip
       const spanning = planMusicDucking({
         clip: {
           startTicks: secondsToPremiereTicks(2.0),
@@ -349,7 +332,6 @@ describe("ducking-planner (Premiere speech-aware music ducking)", () => {
       expect(spanning.keyframes.map((k) => k.sequenceSec)).toEqual([2.0, 6.0]);
       expect(spanning.keyframes.map((k) => k.volumeDb)).toEqual([-12, -12]);
 
-      // Clip starts at 0 with speech at [0.2, 2.0] (t0 = -0.15, t1 = 0.1) -> interpolated -8.4 dB at t=0
       const atZero = planMusicDucking({
         clip: {
           startTicks: 0n,
@@ -399,7 +381,6 @@ describe("ducking-planner (Premiere speech-aware music ducking)", () => {
         releaseSec: 0.4,
       });
 
-      // t0 = t1 = 2.0 -> deduplicated to single keyframe at 2.0 with lower dB (-14)
       expect(plan.keyframes.map((k) => k.sequenceSec)).toEqual([2.0, 4.0, 4.4]);
       expect(plan.keyframes.map((k) => k.volumeDb)).toEqual([-14, -14, 0]);
     });

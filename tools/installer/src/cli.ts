@@ -256,7 +256,6 @@ function parsePortFlag(raw: string, flagName: string): number {
   return parsedPort;
 }
 
-/** Deterministically parses CLI arguments into a typed command structure. */
 export function parseCliCommand(argv: string[]): ParsedCliCommand {
   if (argv.length === 0) {
     return { kind: "help" };
@@ -639,7 +638,6 @@ export function parseCliCommand(argv: string[]): ParsedCliCommand {
   throw new PulseError("ERR_INVALID_PARAMS", `Unknown command: ${first}`);
 }
 
-/** Executes the Pulse CLI command and returns a POSIX exit code (`0` on success, `1` on failure). */
 export async function runCli(argv: string[], deps: CliRuntimeDeps = {}): Promise<number> {
   const stdout = deps.stdout ?? ((chunk: string) => process.stdout.write(chunk));
   const stderr = deps.stderr ?? ((chunk: string) => process.stderr.write(chunk));

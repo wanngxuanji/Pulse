@@ -98,7 +98,6 @@ describe("@pulse/skill-manager catalog", () => {
       expect(entry.skillFilePath.replace(/\\/g, "/")).not.toContain("docs/reference-skills");
     }
 
-    // Verify deterministic sort by name (with sourceDir tie-breaker)
     const sorted = [...skills].sort((a, b) => {
       if (a.name < b.name) return -1;
       if (a.name > b.name) return 1;
@@ -106,7 +105,6 @@ describe("@pulse/skill-manager catalog", () => {
     });
     expect(skills).toEqual(sorted);
 
-    // Verify all 5 Pulse-native skills exist with the repository Source-Available license
     const pulseNative = skills.filter((s) => s.isPulseNative);
     expect(pulseNative.map((s) => s.name).sort()).toEqual([...PULSE_NATIVE_SKILLS]);
     for (const nativeSkill of pulseNative) {
@@ -212,7 +210,6 @@ describe("@pulse/skill-manager installer [Review Focus #2]", () => {
     expect(result.scope).toBe("project");
     expect(result.dryRun).toBe(false);
 
-    // Installed inside tempProj/.claude/skills and tempProj/.agents/skills
     const claudeFile = await fs.readFile(
       path.join(tempProj, ".claude", "skills", "pulse-premiere-coeditor", "SKILL.md"),
       "utf8",
@@ -225,7 +222,6 @@ describe("@pulse/skill-manager installer [Review Focus #2]", () => {
     );
     expect(agentsFile).toContain("AE motion craft workflow");
 
-    // Deduplicated shared destinationDir between antigravity and codex
     const agentsReceipts = result.results.filter(
       (r) =>
         path.resolve(r.destinationDir) === path.resolve(path.join(tempProj, ".agents", "skills")),
@@ -237,7 +233,6 @@ describe("@pulse/skill-manager installer [Review Focus #2]", () => {
     );
     expect(totalInstalledIntoAgents).toBe(2);
 
-    // fakeHome MUST remain completely untouched
     const homeEntries = await fs.readdir(fakeHome);
     expect(homeEntries).toEqual([]);
   });
@@ -328,7 +323,6 @@ describe("@pulse/skill-manager installer [Review Focus #2]", () => {
       );
     }
 
-    // Create a symlink escape at <tempProj>/.claude/skills -> outsideDir
     await fs.mkdir(path.join(tempProj, ".claude"), { recursive: true });
     const symlinkTarget = path.join(tempProj, ".claude", "skills");
     await fs.symlink(outsideDir, symlinkTarget, process.platform === "win32" ? "junction" : "dir");
@@ -367,7 +361,6 @@ describe("@pulse/skill-manager installer [Review Focus #2]", () => {
       overwrite: true,
     });
 
-    // Source file must remain completely intact!
     const sourceContent = await fs.readFile(
       path.join(projectSkillsDir, "pulse-premiere-coeditor", "SKILL.md"),
       "utf8",
@@ -378,7 +371,6 @@ describe("@pulse/skill-manager installer [Review Focus #2]", () => {
     expect(agyReceipt?.installedSkills).toEqual([]);
     expect(agyReceipt?.skippedSkills).toEqual(["pulse-premiere-coeditor"]);
 
-    // Claude target still receives its copy
     const claudeReceipt = result.results.find((r) => r.target === "claude");
     expect(claudeReceipt?.installedSkills).toEqual(["pulse-premiere-coeditor"]);
   });
@@ -491,10 +483,8 @@ describe("@pulse/skill-manager installer [Review Focus #2]", () => {
 
     const linkType = process.platform === "win32" ? "junction" : "dir";
 
-    // Cyclic symlink: skill-a/loop -> skill-a
     await fs.symlink(skillA, path.join(skillA, "loop"), linkType);
 
-    // Must fail both in normal mode and dryRun mode with ERR_PERMISSION_DENIED
     await expect(
       installSkills({
         skillsRoot: tempSkills,
@@ -518,7 +508,6 @@ describe("@pulse/skill-manager installer [Review Focus #2]", () => {
       (err: unknown) => err instanceof PulseError && err.code === "ERR_PERMISSION_DENIED",
     );
 
-    // Cross-skill symlink: skill-c/sibling -> ../skill-b
     await fs.symlink(skillB, path.join(skillC, "sibling"), linkType);
 
     await expect(
@@ -544,7 +533,6 @@ describe("@pulse/skill-manager installer [Review Focus #2]", () => {
       (err: unknown) => err instanceof PulseError && err.code === "ERR_PERMISSION_DENIED",
     );
 
-    // Project root must remain clean (no partial writes)
     expect(await fs.readdir(tempProj)).toEqual([]);
   });
 });
@@ -693,7 +681,7 @@ describe("@pulse/skill-manager deterministic learning extractors", () => {
       markersPerMinute: 10,
     });
     expect(telemetry.tracks).toEqual({ videoTrackCount: 2, audioTrackCount: 2 });
-    // Lumetri Color appears on Shot1 (via clipEffects, NOT double counted) and Shot2 (via clip.effects) => count 2
+
     expect(telemetry.effectFrequencies[0]).toMatchObject({
       name: "Lumetri Color",
       count: 2,

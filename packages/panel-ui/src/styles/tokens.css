@@ -97,7 +97,6 @@
   color: var(--pulse-muted);
 }
 
-/* Header */
 .pulse-header {
   display: flex;
   flex-direction: column;
@@ -250,7 +249,6 @@
   background-color: var(--pulse-warning-bg);
 }
 
-/* Icon Buttons & Buttons */
 .pulse-icon-btn {
   display: inline-flex;
   align-items: center;
@@ -417,7 +415,6 @@
   color: #bae6fd;
 }
 
-/* Pending approval banner */
 .pulse-approval-banner {
   padding: 14px;
   background-color: var(--pulse-surface);
@@ -484,7 +481,6 @@
   padding-top: 4px;
 }
 
-/* Live Context Bar (soft matte card) */
 .pulse-context-bar {
   display: flex;
   flex-direction: column;
@@ -546,7 +542,6 @@
   flex-shrink: 0;
 }
 
-/* Borderless Underline Tabs */
 .pulse-tabs {
   display: flex;
   align-items: center;
@@ -606,7 +601,6 @@
   color: var(--pulse-warning);
 }
 
-/* Tabpanel & Sections */
 .pulse-tabpanel {
   display: flex;
   flex-direction: column;
@@ -636,7 +630,6 @@
   color: var(--pulse-muted);
 }
 
-/* Toolbar, Search & 4 Filters */
 .pulse-toolbar {
   display: flex;
   flex-direction: column;
@@ -746,7 +739,6 @@
   white-space: nowrap;
 }
 
-/* Unified Smooth Sheet (replaces stacked boxes) */
 .pulse-sheet {
   background-color: var(--pulse-surface);
   border-radius: var(--pulse-radius-lg);
@@ -772,7 +764,6 @@
   color: var(--pulse-text);
 }
 
-/* Activity Log Rows */
 .pulse-log-item {
   border-top: 1px solid var(--pulse-border-soft);
 }
@@ -891,7 +882,6 @@
   white-space: nowrap;
 }
 
-/* Plugin Catalog Rows */
 .pulse-effect-item {
   display: flex;
   align-items: flex-start;
@@ -937,7 +927,6 @@
   white-space: nowrap;
 }
 
-/* Smooth Toggle Switch */
 .pulse-switch-row {
   display: flex;
   align-items: center;
@@ -1035,7 +1024,6 @@
   outline-offset: 2px;
 }
 
-/* Pairing Box & Paired Clients */
 .pulse-preset-row {
   display: flex;
   flex-wrap: wrap;
@@ -1117,7 +1105,6 @@
   white-space: nowrap;
 }
 
-/* Tags, Empty, Notices & Errors */
 .pulse-tag {
   display: inline-flex;
   align-items: center;
@@ -1179,7 +1166,6 @@
   word-break: break-word;
 }
 
-/* Footer Meta (Security Tab) */
 .pulse-footer-meta {
   margin-top: auto;
   padding-top: 10px;
@@ -1192,7 +1178,6 @@
   color: var(--pulse-muted);
 }
 
-/* MCP Config Modal */
 .pulse-modal-backdrop {
   position: fixed;
   inset: 0;

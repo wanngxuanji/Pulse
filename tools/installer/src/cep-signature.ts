@@ -5,7 +5,7 @@ import { inflateRawSync } from "node:zlib";
 
 const XMLDSIG_NS = "http://www.w3.org/2000/09/xmldsig#";
 
-const DEFAULT_MAX_UNCOMPRESSED_BYTES = 256 * 1024 * 1024; // 256 MiB
+const DEFAULT_MAX_UNCOMPRESSED_BYTES = 256 * 1024 * 1024;
 const DEFAULT_MAX_ZIP_ENTRIES = 20_000;
 
 const ALLOWED_DIGEST_ALGORITHMS: Readonly<
@@ -70,10 +70,6 @@ interface BundleReader {
   readFile(relPath: string): Promise<Buffer | null>;
 }
 
-// ---------------------------------------------------------------------------
-// IEEE 802.3 CRC-32 (zero external dependencies, Node >= 20 compatible)
-// ---------------------------------------------------------------------------
-
 const CRC32_TABLE = (() => {
   const table = new Uint32Array(256);
   for (let i = 0; i < 256; i += 1) {
@@ -97,10 +93,6 @@ function computeCrc32(buf: Buffer): number {
 function compareCodeUnits(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
-
-// ---------------------------------------------------------------------------
-// Safe path & ZIP entry validation
-// ---------------------------------------------------------------------------
 
 function validateBundleRelativePath(rawPath: string, label: string): string {
   if (rawPath.length === 0) {
@@ -129,10 +121,6 @@ function isPathInsideRoot(candidateRealPath: string, rootRealPath: string): bool
   const rel = path.relative(rootRealPath, candidateRealPath);
   return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
 }
-
-// ---------------------------------------------------------------------------
-// Directory Bundle Reader
-// ---------------------------------------------------------------------------
 
 async function openDirectoryBundleReader(dirPath: string): Promise<BundleReader> {
   const realRoot = await fs.realpath(dirPath);
@@ -197,10 +185,6 @@ async function openDirectoryBundleReader(dirPath: string): Promise<BundleReader>
     },
   };
 }
-
-// ---------------------------------------------------------------------------
-// Pure-Node ZIP / .zxp Central Directory + Store/Deflate Reader
-// ---------------------------------------------------------------------------
 
 interface ZipCentralEntry {
   rawName: string;
@@ -492,10 +476,6 @@ async function openBundleReader(
   throw err;
 }
 
-// ---------------------------------------------------------------------------
-// Minimal Pure-Node XML DOM Parser & Spec-Compliant C14N 1.0 / Exclusive C14N
-// ---------------------------------------------------------------------------
-
 interface XmlAttr {
   name: string;
   prefix: string;
@@ -510,8 +490,8 @@ interface XmlElementNode {
   localName: string;
   namespaceURI: string;
   attrs: XmlAttr[];
-  xmlnsDecls: Map<string, string>; // prefix ("" for default) -> URI
-  inScopeNs: Map<string, string>; // inherited + declared prefix -> URI
+  xmlnsDecls: Map<string, string>;
+  inScopeNs: Map<string, string>;
   children: XmlNode[];
 }
 
@@ -562,10 +542,8 @@ function splitQName(qname: string): { prefix: string; localName: string } {
 }
 
 function parseXmlDocument(rawXml: string): XmlElementNode {
-  // Normalize XML line endings per XML 1.0 §2.11 and strip UTF-8 BOM if present
   const xml = rawXml.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
 
-  // Fail-closed XXE / DTD prevention
   if (/<!(?:DOCTYPE|ENTITY)\b/i.test(xml)) {
     throw new Error("XML DOCTYPE/ENTITY declarations are forbidden");
   }
@@ -622,7 +600,6 @@ function parseXmlDocument(rawXml: string): XmlElementNode {
     }
     pos = lt;
 
-    // Comment <!-- ... -->
     if (xml.startsWith("<!--", pos)) {
       const end = xml.indexOf("-->", pos + 4);
       if (end < 0) {
@@ -638,7 +615,6 @@ function parseXmlDocument(rawXml: string): XmlElementNode {
       continue;
     }
 
-    // CDATA <![CDATA[ ... ]]>
     if (xml.startsWith("<![CDATA[", pos)) {
       const end = xml.indexOf("]]>", pos + 9);
       if (end < 0) {
@@ -655,7 +631,6 @@ function parseXmlDocument(rawXml: string): XmlElementNode {
       continue;
     }
 
-    // Processing instruction / XML declaration <? ... ?>
     if (xml.startsWith("<?", pos)) {
       const end = xml.indexOf("?>", pos + 2);
       if (end < 0) {
@@ -665,7 +640,6 @@ function parseXmlDocument(rawXml: string): XmlElementNode {
       continue;
     }
 
-    // Closing tag </tag>
     if (xml.startsWith("</", pos)) {
       pos += 2;
       const closeName = readName();
@@ -683,7 +657,6 @@ function parseXmlDocument(rawXml: string): XmlElementNode {
       continue;
     }
 
-    // Opening tag <tag ...>
     pos += 1;
     const tagName = readName();
     const xmlnsDecls = new Map<string, string>();
@@ -859,7 +832,6 @@ function canonicalizeElement(
       }
     }
 
-    // Sort attributes by (namespaceURI, localName) per W3C C14N 1.0 §2.2
     const sortedAttrs = [...node.attrs].sort((a, b) => {
       const nsA = a.prefix.length > 0 ? (node.inScopeNs.get(a.prefix) ?? "") : "";
       const nsB = b.prefix.length > 0 ? (node.inScopeNs.get(b.prefix) ?? "") : "";
@@ -890,10 +862,6 @@ function canonicalizeElement(
 
   return serialize(rootElem, new Map<string, string>([["", ""]]));
 }
-
-// ---------------------------------------------------------------------------
-// XML DOM Helpers for XMLDSig
-// ---------------------------------------------------------------------------
 
 function getAttr(elem: XmlElementNode, localName: string): string | null {
   const found = elem.attrs.find((a) => a.localName === localName && a.prefix === "");
@@ -1010,14 +978,6 @@ function timingSafeDigestEqual(a: Buffer, b: Buffer): boolean {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-// ---------------------------------------------------------------------------
-// Public API
-// ---------------------------------------------------------------------------
-
-/**
- * Extracts `ExtensionBundleVersion="..."` from a CEP `CSXS/manifest.xml` string.
- * Strips XML comments first so commented-out tags cannot spoof the version.
- */
 export function parseCepManifestVersion(manifestXml: string): string | null {
   if (typeof manifestXml !== "string" || manifestXml.trim().length === 0) {
     return null;
@@ -1032,10 +992,6 @@ export function parseCepManifestVersion(manifestXml: string): string | null {
   return version.length > 0 ? version : null;
 }
 
-/**
- * Computes a deterministic SHA-256 hex digest over all files inside an unpacked CEP
- * directory or `.zxp`/`.zip` archive, sorted by normalized POSIX relative paths.
- */
 export async function computeBundleContentHash(dirOrZipPath: string): Promise<string> {
   const { reader } = await openBundleReader(dirOrZipPath);
   const files = await reader.listFiles();
@@ -1058,13 +1014,6 @@ export async function computeBundleContentHash(dirOrZipPath: string): Promise<st
   return hash.digest("hex");
 }
 
-/**
- * Verifies a CEP bundle (unpacked directory or `.zxp`/`.zip` archive) using pure Node.js:
- * - Validates `CSXS/manifest.xml` and `META-INF/signatures.xml`
- * - Verifies SHA-256/384/512 file digests with `crypto.timingSafeEqual`
- * - Enforces completeness (every file outside `META-INF/` must be covered by a `<Reference>`)
- * - Verifies XMLDSig `<SignedInfo>` -> `<Manifest>` digest and X.509 cryptographic signature
- */
 export async function verifyCepSignature(
   targetPath: string,
   opts: CepSignatureVerificationOptions = {},
@@ -1083,7 +1032,7 @@ export async function verifyCepSignature(
   }
 
   const resolvedPath = path.resolve(targetPath);
-  // Let missing / unreadable target paths throw so callers / CLI can distinguish exit code 2
+
   const targetStat = await fs.stat(resolvedPath);
   if (!targetStat.isDirectory() && !targetStat.isFile()) {
     const err = new Error(
@@ -1118,7 +1067,6 @@ export async function verifyCepSignature(
     return result;
   }
 
-  // 1. Check CSXS/manifest.xml
   const manifestBuf = await reader.readFile("CSXS/manifest.xml");
   if (manifestBuf === null) {
     result.errors.push("Missing CSXS/manifest.xml");
@@ -1126,14 +1074,12 @@ export async function verifyCepSignature(
     result.bundleVersion = parseCepManifestVersion(manifestBuf.toString("utf8"));
   }
 
-  // 2. Check META-INF/signatures.xml
   const sigBuf = await reader.readFile("META-INF/signatures.xml");
   if (sigBuf === null) {
     result.errors.push("Missing META-INF/signatures.xml");
     return result;
   }
 
-  // 3. Parse XML document safely
   let docRoot: XmlElementNode;
   try {
     docRoot = parseXmlDocument(sigBuf.toString("utf8"));
@@ -1167,7 +1113,6 @@ export async function verifyCepSignature(
     return result;
   }
 
-  // Locate <Manifest> inside <Signature><Object>
   const manifestElems: XmlElementNode[] = [];
   for (const objElem of objectElems) {
     manifestElems.push(...getDirectChildren(objElem, "Manifest", XMLDSIG_NS));
@@ -1179,7 +1124,6 @@ export async function verifyCepSignature(
   const manifestElem = manifestElems[0] ?? null;
   const manifestId = manifestElem ? getAttr(manifestElem, "Id") : null;
 
-  // Collect file <Reference> entries from <Manifest> (or non-fragment refs in <SignedInfo> if no <Manifest>)
   const signedInfoRefs = getDirectChildren(signedInfoElem, "Reference", XMLDSIG_NS);
   const fileRefElems =
     manifestElem !== null
@@ -1193,7 +1137,6 @@ export async function verifyCepSignature(
     result.errors.push("No file <Reference> entries found in META-INF/signatures.xml");
   }
 
-  // 4. Verify every referenced file digest
   const coveredPaths = new Set<string>();
   for (const refElem of fileRefElems) {
     const rawUri = getAttr(refElem, "URI");
@@ -1274,7 +1217,6 @@ export async function verifyCepSignature(
     result.verifiedFileCount += 1;
   }
 
-  // 5. Completeness check (anti-tampering): every file outside META-INF/ MUST be covered
   const allBundleFiles = await reader.listFiles();
   for (const relPath of allBundleFiles) {
     if (relPath.startsWith("META-INF/")) {
@@ -1286,7 +1228,6 @@ export async function verifyCepSignature(
     }
   }
 
-  // 6. XMLDSig cryptographic signature verification
   const xmlDsigErrors: string[] = [];
 
   const c14nMethodElem = getFirstDirectChild(signedInfoElem, "CanonicalizationMethod", XMLDSIG_NS);
@@ -1307,7 +1248,6 @@ export async function verifyCepSignature(
     );
   }
 
-  // Verify every fragment <Reference URI="#..."> inside <SignedInfo>
   if (signedInfoRefs.length === 0) {
     xmlDsigErrors.push("<SignedInfo> contains no <Reference> elements");
   }
@@ -1359,7 +1299,6 @@ export async function verifyCepSignature(
       continue;
     }
 
-    // Determine transform C14N mode
     let refC14nMode: C14nMode = c14nMode ?? { exclusive: false, withComments: false };
     const inclusivePrefixes = new Set<string>();
     const transformsElem = getFirstDirectChild(refElem, "Transforms", XMLDSIG_NS);
@@ -1418,7 +1357,6 @@ export async function verifyCepSignature(
     );
   }
 
-  // Extract signing certificate from <KeyInfo><X509Data><X509Certificate>
   let x509: X509Certificate | null = null;
   if (!keyInfoElem) {
     xmlDsigErrors.push("Missing <KeyInfo> in <Signature>");
@@ -1442,7 +1380,6 @@ export async function verifyCepSignature(
     }
   }
 
-  // Verify cryptographic signature over canonicalized <SignedInfo>
   if (!signatureValueElem) {
     xmlDsigErrors.push("Missing <SignatureValue> in <Signature>");
   } else if (x509 !== null && c14nMode !== undefined && sigAlg !== undefined) {

@@ -95,10 +95,6 @@ async function resolveRealpathOrNearestAncestor(targetPath: string): Promise<str
   }
 }
 
-/**
- * Verifies that `candidatePath` stays strictly inside `boundaryRoot` both lexically
- * and after resolving every existing intermediate path component (defeating symlink escapes).
- */
 async function assertSafeDestinationPath(
   candidatePath: string,
   boundaryRoot: string,
@@ -132,7 +128,6 @@ async function assertSafeDestinationPath(
       lstat = await fs.lstat(current);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === "ENOENT") {
-        // Remaining segments do not exist yet and have no traversal segments.
         break;
       }
       throw err;
@@ -312,16 +307,6 @@ async function isSameExistingOrLexicalPath(sourceDir: string, destDir: string): 
   }
 }
 
-/**
- * Installs Pulse skills into agent skill directories.
- *
- * Security invariants (Review Focus #2):
- * - Defaults strictly to `scope: "project"`.
- * - Throws `PulseError("ERR_PERMISSION_DENIED")` if `scope === "user"` without `allowUserScope: true`.
- * - Verifies every destination path resolves strictly inside `projectRoot` (or `userHomeDir` when user scope is explicitly permitted), blocking `..`, path separators, and symlink escapes.
- * - Deduplicates identical destination directories across targets (e.g. `antigravity` + `codex` in project scope).
- * - Prevents self-copy/self-deletion when `sourceDir === destDir`.
- */
 export async function installSkills(options: InstallSkillsOptions): Promise<SkillInstallResult> {
   const parsedScope = SkillInstallScopeSchema.safeParse(options.scope ?? "project");
   if (!parsedScope.success) {
@@ -329,7 +314,6 @@ export async function installSkills(options: InstallSkillsOptions): Promise<Skil
   }
   const scope = parsedScope.data;
 
-  // Fail closed before any filesystem work when user scope is not explicitly allowed
   if (scope === "user" && options.allowUserScope !== true) {
     throw new PulseError(
       "ERR_PERMISSION_DENIED",
@@ -400,7 +384,6 @@ export async function installSkills(options: InstallSkillsOptions): Promise<Skil
     selectedSkills = catalog;
   }
 
-  // Validate every selected skill folder name before touching any target directory
   const preparedSkills = selectedSkills.map((entry) => {
     const folderName = path.basename(entry.sourceDir);
     assertSafeSkillName(folderName);
@@ -437,7 +420,6 @@ export async function installSkills(options: InstallSkillsOptions): Promise<Skil
     const installedSkills: string[] = [];
     const skippedSkills: string[] = [];
 
-    // Pre-validate every skill destination path before writing anything to this target
     for (const { folderName } of preparedSkills) {
       const destSkillDir = path.join(destRoot, folderName);
       await assertSafeDestinationPath(destSkillDir, boundaryRoot, realBoundaryRoot, true);

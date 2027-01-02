@@ -266,7 +266,7 @@ function createDeferredMockPremiereUxpApi(opts?: { withFactories?: boolean }): {
       ) {
         throw new Error("executeTransaction callback must be synchronous");
       }
-      // Deferred commit: apply all actions only after callback returns cleanly
+
       for (const action of queued) {
         action.__run?.();
       }
@@ -399,16 +399,13 @@ describe("uxp-crypto (pure-JS HMAC-SHA256 & constant-time MAC verification)", ()
     expect(decoded).not.toBeNull();
     expect(decoded!.length).toBe(32);
 
-    // Flip 1 bit
     const flipped = new Uint8Array(decoded!);
     flipped[15] = (flipped[15]! ^ 0x01) & 0xff;
     expect(verifyUxpBridgeMac(valid, encodeBase64Url(flipped))).toBe(false);
 
-    // Wrong length
     expect(verifyUxpBridgeMac(valid, valid.slice(0, 42))).toBe(false);
     expect(verifyUxpBridgeMac(valid, `${valid}A`)).toBe(false);
 
-    // Non-canonical base64url: 32 bytes = 256 bits, 43 base64url chars = 258 bits (last 2 bits must be 0)
     const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     const lastIdx = alphabet.indexOf(valid[42]!);
     const nonCanonicalChar = alphabet[(lastIdx ^ 0x01) & 0x3f]!;
@@ -462,7 +459,7 @@ describe("uxp-bridge-session (atomic persistence, 0600 permissions, symlink reje
 
     await removeUxpBridgeSession(sessionPath);
     expect(await readUxpBridgeSession(sessionPath)).toBeNull();
-    // Idempotent removal on ENOENT
+
     await expect(removeUxpBridgeSession(sessionPath)).resolves.toBeUndefined();
   });
 
@@ -492,7 +489,6 @@ describe("uxp-bridge-session (atomic persistence, 0600 permissions, symlink reje
       code: "ERR_PERMISSION_DENIED",
     });
 
-    // removeUxpBridgeSession must also refuse symlinked parent directories and leave real files intact
     const realTargetFile = path.join(realDir, "uxp-bridge-session.json");
     await fs.writeFile(realTargetFile, JSON.stringify(sample), "utf8");
     await expect(removeUxpBridgeSession(sessionInLinkedDir)).rejects.toMatchObject({
@@ -500,7 +496,6 @@ describe("uxp-bridge-session (atomic persistence, 0600 permissions, symlink reje
     });
     expect(await fs.stat(realTargetFile)).toBeTruthy();
 
-    // Also test direct symlinked file when OS permits creating file symlinks
     const realFile = path.join(realDir, "real-session.json");
     await fs.writeFile(realFile, JSON.stringify(sample), "utf8");
     const linkedFile = path.join(realDir, "linked-session.json");
@@ -712,7 +707,6 @@ describe("PulseUxpBridge + UxpPanelClient end-to-end loopback integration", () =
     expect(searchRes.assets).toHaveLength(1);
     expect(searchRes.assets[0]?.kind).toBe("mogrt");
 
-    // Second bridge where UXP factories are missing -> kinds: ["mogrt"] still works cleanly!
     const noFactoryStack = await setupStack({ withFactories: false, withMogrt: true });
     const mogrtOnlyRaw = await noFactoryStack.agentClient.request(
       PREMIERE_METHODS.LIST_INSTALLED_ASSETS,
@@ -754,13 +748,11 @@ describe("PulseUxpBridge + UxpPanelClient end-to-end loopback integration", () =
       onNotification: (n) => notifications.push(n),
     });
 
-    // Wait for initial live context push (agent connected + subscribed before panel connects)
     const first = await waitForCondition(() =>
       notifications.find((n) => n.method === PULSE_EVENTS.LIVE_CONTEXT_UPDATED),
     );
     expect(first.method).toBe(PULSE_EVENTS.LIVE_CONTEXT_UPDATED);
 
-    // Mutate mock playhead & selection and verify a second change push arrives
     const countBefore = notifications.length;
     mock.state.playheadSec = 9;
     mock.state.selectedClipName = "broll.mp4";
@@ -780,7 +772,6 @@ describe("PulseUxpBridge + UxpPanelClient end-to-end loopback integration", () =
   it("completes Approval Gate approve and reject roundtrips via uxp_panel_state and resolve_approval", async () => {
     const { agentClient, panelClient, snapshots } = await setupStack({ confirmMutations: true });
 
-    // 1. Approve flow
     const approvePromise = agentClient.request(
       PREMIERE_METHODS.MANAGE_MARKERS,
       { action: "add", timeSec: 6, name: "Approved Marker" },
@@ -802,7 +793,6 @@ describe("PulseUxpBridge + UxpPanelClient end-to-end loopback integration", () =
     const approvedRes = (await approvePromise) as { markers: Array<{ name: string }> };
     expect(approvedRes.markers.some((m) => m.name === "Approved Marker")).toBe(true);
 
-    // 2. Reject flow
     const snapCountBeforeDeny = snapshots.length;
     const denyPromise = agentClient.request(
       PREMIERE_METHODS.MANAGE_MARKERS,
@@ -853,7 +843,6 @@ describe("PulseUxpBridge + UxpPanelClient end-to-end loopback integration", () =
   it("enforces Origin rejection, wrong panelMac close 4002, ERR_HOST_UNREACHABLE on disconnect, and session cleanup on stop()", async () => {
     const { agentClient, panelClient, bridge, status, sessionFilePath } = await setupStack();
 
-    // 1. Rejects browser Origin header on bridge upgrade with 403
     const originStatusCode = await new Promise<number>((resolve, reject) => {
       const ws = new WebSocket(`ws://127.0.0.1:${status.bridgePort}`, {
         headers: { Origin: "https://evil.example" },
@@ -866,13 +855,10 @@ describe("PulseUxpBridge + UxpPanelClient end-to-end loopback integration", () =
         ws.close();
         reject(new Error("Expected 403 for non-empty Origin header"));
       });
-      ws.once("error", () => {
-        // Handled via unexpected-response
-      });
+      ws.once("error", () => {});
     });
     expect(originStatusCode).toBe(403);
 
-    // 2. Rejects wrong panelMac with close code 4002
     const wrongMacCloseCode = await new Promise<number>((resolve, reject) => {
       const ws = new WebSocket(`ws://127.0.0.1:${status.bridgePort}`);
       ws.once("open", () => {
@@ -911,7 +897,6 @@ describe("PulseUxpBridge + UxpPanelClient end-to-end loopback integration", () =
     });
     expect(wrongMacCloseCode).toBe(4002);
 
-    // 2b. Mutual auth: UxpPanelClient rejects bridge challenge when configured with a wrong secret
     const badClient = new UxpPanelClient({
       bridgeUrl: `ws://127.0.0.1:${status.bridgePort}`,
       bridgeSecret: encodeBase64Url(randomBytes(32)),
@@ -923,7 +908,6 @@ describe("PulseUxpBridge + UxpPanelClient end-to-end loopback integration", () =
       code: "ERR_AUTH_INVALID",
     });
 
-    // 3. Disconnect UXP panel -> agent RPC returns ERR_HOST_UNREACHABLE
     await panelClient.disconnect();
     await waitForCondition(() => (bridge.getStatus().uxpPanelConnected ? undefined : true));
 
@@ -933,13 +917,11 @@ describe("PulseUxpBridge + UxpPanelClient end-to-end loopback integration", () =
       code: "ERR_HOST_UNREACHABLE",
     });
 
-    // 4. bridge.stop() removes uxp-bridge-session.json
     await bridge.stop();
     expect(await readUxpBridgeSession(sessionFilePath)).toBeNull();
   });
 
   it("aborts an in-flight handshake promptly on disconnect() without waiting for handshakeTimeoutMs", async () => {
-    // Silent WebSocket server that accepts upgrade but never replies to uxp_hello
     const silentWss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
     await new Promise<void>((resolve) => silentWss.once("listening", resolve));
     const addr = silentWss.address();
@@ -1020,7 +1002,6 @@ describe("PulseUxpBridge + UxpPanelClient end-to-end loopback integration", () =
     await client.connect();
     expect(events.some((e) => e.connected)).toBe(true);
 
-    // Stop bridge1 and start bridge2 on the same bridgePort with a newly rotated secret
     await bridge1.stop();
     const bridge2 = new PulseUxpBridge({
       secretStore,
@@ -1031,13 +1012,11 @@ describe("PulseUxpBridge + UxpPanelClient end-to-end loopback integration", () =
     cleanups.push(() => bridge2.stop());
     await bridge2.start();
 
-    // Wait for reconnect to hit bridge2 and fail with ERR_AUTH_INVALID
     const authErrEvent = await waitForCondition(() =>
       events.find((e) => !e.connected && e.errorCode === "ERR_AUTH_INVALID"),
     );
     expect(authErrEvent.errorCode).toBe("ERR_AUTH_INVALID");
 
-    // Verify reconnect loop stopped cleanly (no further attempts over ~160ms = 4x reconnectDelayMs)
     const attemptsAfterAuthFail = socketAttempts;
     await new Promise((resolve) => setTimeout(resolve, 160));
     expect(socketAttempts).toBe(attemptsAfterAuthFail);

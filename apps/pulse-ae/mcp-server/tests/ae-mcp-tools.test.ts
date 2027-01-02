@@ -841,7 +841,6 @@ describe("@pulse/ae-mcp tools", () => {
         { visionHandoffDir: handoffDir },
       );
 
-      // 1. Valid file handoff
       const okRes = await client.callTool({
         name: "ae_capture_frame",
         arguments: { compName: "Handoff Comp", times: [1.25, 2.5], columns: 2, scale: 0.5 },
@@ -885,10 +884,8 @@ describe("@pulse/ae-mcp tools", () => {
       expect(meta).not.toHaveProperty("framePath");
       expect(meta).not.toHaveProperty("sha256");
 
-      // Temp handoff file must be deleted after consumption
       await expect(fs.stat(createdFramePath)).rejects.toThrow();
 
-      // 2. Tampered SHA-256 rejected with ERR_AUTH_INVALID and temp file cleaned up
       tamperDigest = true;
       const badRes = await client.callTool({
         name: "ae_capture_frame",
@@ -960,7 +957,6 @@ describe("@pulse/ae-mcp tools", () => {
   });
 
   it("resolves fail-closed permission tiers matching AeCepHostAdapter (including $stepId indirection)", () => {
-    // Read methods
     expect(resolveAeToolTier(AE_METHODS.HEALTH_CHECK)).toBe("read");
     expect(resolveAeToolTier(AE_METHODS.GET_PROJECT_STATE)).toBe("read");
     expect(resolveAeToolTier(AE_METHODS.LIST_EFFECTS)).toBe("read");
@@ -971,7 +967,6 @@ describe("@pulse/ae-mcp tools", () => {
     expect(resolveAeToolTier(AE_METHODS.CAPTURE_FRAME)).toBe("read");
     expect(resolveAeToolTier(AE_METHODS.CAPTURE_CLIP)).toBe("read");
 
-    // Standard mutate methods
     expect(resolveAeToolTier(AE_METHODS.CREATE_COMP)).toBe("mutate");
     expect(resolveAeToolTier(AE_METHODS.ADD_LAYER)).toBe("mutate");
     expect(resolveAeToolTier(AE_METHODS.SET_PROPERTY)).toBe("mutate");
@@ -981,7 +976,6 @@ describe("@pulse/ae-mcp tools", () => {
     expect(resolveAeToolTier(AE_METHODS.TEXT_ANIMATE)).toBe("mutate");
     expect(resolveAeToolTier(AE_METHODS.MASK_AND_MATTE)).toBe("mutate");
 
-    // ae.modify_layer fail-closed rules
     expect(resolveAeToolTier(AE_METHODS.MODIFY_LAYER, { layerIndex: 1 })).toBe("mutate");
     expect(resolveAeToolTier(AE_METHODS.MODIFY_LAYER, { action: "update", delete: false })).toBe(
       "mutate",
@@ -996,7 +990,6 @@ describe("@pulse/ae-mcp tools", () => {
     expect(resolveAeToolTier(AE_METHODS.MODIFY_LAYER, { delete: "$s1.flag" })).toBe("destructive");
     expect(resolveAeToolTier(AE_METHODS.MODIFY_LAYER, { action: "purge" })).toBe("destructive");
 
-    // ae.apply_effect fail-closed rules
     expect(resolveAeToolTier(AE_METHODS.APPLY_EFFECT, { matchName: "S_Glow" })).toBe("mutate");
     expect(resolveAeToolTier(AE_METHODS.APPLY_EFFECT, { action: "add" })).toBe("mutate");
     expect(resolveAeToolTier(AE_METHODS.APPLY_EFFECT, { action: "set" })).toBe("mutate");
@@ -1006,7 +999,6 @@ describe("@pulse/ae-mcp tools", () => {
     expect(resolveAeToolTier(AE_METHODS.APPLY_EFFECT, { action: "$s1.op" })).toBe("destructive");
     expect(resolveAeToolTier(AE_METHODS.APPLY_EFFECT, { action: "unknown" })).toBe("destructive");
 
-    // ae.batch_execute fail-closed rules (including $stepId indirection & nested batch)
     expect(
       resolveAeToolTier(AE_METHODS.BATCH_EXECUTE, {
         steps: [
@@ -1074,7 +1066,6 @@ describe("@pulse/ae-mcp tools", () => {
       }),
     ).toBe("destructive");
 
-    // Unknown method defaults conservatively to mutate
     expect(resolveAeToolTier("ae.future_unknown" as never)).toBe("mutate");
   });
 
@@ -1188,7 +1179,6 @@ describe("@pulse/ae-mcp tools", () => {
       }
     });
 
-    // ae_modify_layer (mutate)
     const modUpdate = await client.callTool({
       name: "ae_modify_layer",
       arguments: { compName: "Intro", layerIndex: 1, motionBlur: true },
@@ -1200,7 +1190,6 @@ describe("@pulse/ae-mcp tools", () => {
       { tier: "mutate", timeoutMs: 75_000 },
     );
 
-    // ae_modify_layer (delete -> destructive)
     const modDelete = await client.callTool({
       name: "ae_modify_layer",
       arguments: { compName: "Intro", layerIndex: 2, action: "delete" },
@@ -1212,7 +1201,6 @@ describe("@pulse/ae-mcp tools", () => {
       { tier: "destructive", timeoutMs: 75_000 },
     );
 
-    // ae_apply_effect (remove -> destructive)
     const fxRemove = await client.callTool({
       name: "ae_apply_effect",
       arguments: { compName: "Intro", layerIndex: 1, action: "remove", effectIndex: 1 },
@@ -1224,7 +1212,6 @@ describe("@pulse/ae-mcp tools", () => {
       { tier: "destructive", timeoutMs: 75_000 },
     );
 
-    // ae_precompose
     const precomp = await client.callTool({
       name: "ae_precompose",
       arguments: { compName: "Intro", layerIndices: [1, 2], name: "Title Precomp" },
@@ -1241,7 +1228,6 @@ describe("@pulse/ae-mcp tools", () => {
       { tier: "mutate", timeoutMs: 75_000 },
     );
 
-    // ae_style_text
     const style = await client.callTool({
       name: "ae_style_text",
       arguments: {
@@ -1265,7 +1251,6 @@ describe("@pulse/ae-mcp tools", () => {
       { tier: "mutate", timeoutMs: 75_000 },
     );
 
-    // ae_text_animate
     const anim = await client.callTool({
       name: "ae_text_animate",
       arguments: {
@@ -1293,7 +1278,6 @@ describe("@pulse/ae-mcp tools", () => {
       { tier: "mutate", timeoutMs: 75_000 },
     );
 
-    // ae_mask_and_matte
     const mask = await client.callTool({
       name: "ae_mask_and_matte",
       arguments: {
@@ -1317,7 +1301,6 @@ describe("@pulse/ae-mcp tools", () => {
       { tier: "mutate", timeoutMs: 75_000 },
     );
 
-    // ae_batch_execute (benign -> mutate, 75s timeout)
     const benignBatch = await client.callTool({
       name: "ae_batch_execute",
       arguments: {
@@ -1342,7 +1325,6 @@ describe("@pulse/ae-mcp tools", () => {
       { tier: "mutate", timeoutMs: 75_000 },
     );
 
-    // ae_batch_execute ($stepId indirection on action -> destructive, 75s timeout)
     const indirectBatch = await client.callTool({
       name: "ae_batch_execute",
       arguments: {
@@ -1490,7 +1472,6 @@ describe("@pulse/ae-mcp tools", () => {
       expect(connect).toHaveBeenCalledTimes(1);
       expect(request).toHaveBeenCalledTimes(1);
 
-      // Subsequent call reconnects cleanly because the failed request invalidated the connection.
       const next = await invoker.invoke(AE_METHODS.CREATE_COMP, { name: "Next" }, { tier });
       expect(next).toEqual({ comp: { id: 1 } });
       expect(connect).toHaveBeenCalledTimes(2);
@@ -1541,12 +1522,10 @@ describe("@pulse/ae-mcp tools", () => {
     const p2 = invoker.invoke(AE_METHODS.GET_PROJECT_STATE, {}, { tier: "read" });
     await bothStarted;
 
-    // First failure reconnects from gen 1 -> gen 2 and resolves.
     rejectFirstRead(new PulseError("ERR_HOST_UNREACHABLE", "drop 1"));
     expect(await p1).toEqual({ ok: 1 });
     expect(connect).toHaveBeenCalledTimes(2);
 
-    // Second failure is stale (gen 1 !== gen 2): retries on gen 2 without a 3rd connect().
     rejectSecondRead(new PulseError("ERR_HOST_UNREACHABLE", "drop 2"));
     expect(await p2).toEqual({ ok: 2 });
     expect(connect).toHaveBeenCalledTimes(2);
@@ -1871,7 +1850,6 @@ describe("@pulse/ae-mcp tools", () => {
       data: fakePngBase64,
     });
 
-    // Rejects invalid refined clip ranges (>30s or endSec <= startSec) without invoking host
     const invalidRange = await client.callTool({
       name: "ae_capture_clip",
       arguments: { startSec: 10, endSec: 5 },
@@ -2045,7 +2023,6 @@ describe("@pulse/ae-mcp tools", () => {
     await gotUpdate;
     expect(updatedUris).toEqual([AE_LIVE_CONTEXT_RESOURCE_URI]);
 
-    // Also verify createPulseAgentInvoker delegates onNotification cleanly
     const unsubscribeMock = vi.fn();
     const onNotificationMock = vi.fn(() => unsubscribeMock);
     const wiredInvoker = createPulseAgentInvoker({
@@ -2210,7 +2187,6 @@ describe("@pulse/ae-mcp tools", () => {
     expect(progressEvents[0]).toMatchObject({ progress: 0, total: 100 });
     expect(progressEvents[1]).toMatchObject({ progress: 100, total: 100 });
 
-    // Rejects refined schema errors (endSec <= startSec) without invoking host
     const invalidRange = await client.callTool({
       name: "ae_render_overlay",
       arguments: { startSec: 5, endSec: 2 },
@@ -2218,7 +2194,6 @@ describe("@pulse/ae-mcp tools", () => {
     expect(invalidRange.isError).toBe(true);
     expect(invokeMock).toHaveBeenCalledTimes(1);
 
-    // Forwards MOGRT templateName, essentialProperties, and posterTimeSec cleanly
     const mogrtPayload = {
       ...overlayPayload,
       format: "mogrt" as const,
@@ -2594,7 +2569,6 @@ describe("@pulse/ae-mcp tools", () => {
       { tier: "mutate", timeoutMs: 75_000 },
     );
 
-    // Invalid params (align_layers missing align) must fail without invoking host
     const invalidRes = await client.callTool({
       name: "ae_layout",
       arguments: { action: "align_layers", layerIndex: 1 },
@@ -2673,7 +2647,6 @@ describe("@pulse/ae-mcp tools", () => {
       { tier: "mutate", timeoutMs: 75_000 },
     );
 
-    // Review Focus #1: gradient fill must fail with ERR_INVALID_PARAMS without invoking host
     const gradRes = await client.callTool({
       name: "ae_shape_ops",
       arguments: {
@@ -2787,7 +2760,6 @@ describe("@pulse/ae-mcp tools", () => {
       { tier: "mutate", timeoutMs: 75_000 },
     );
 
-    // Invalid params (conflicting lens specs) rejected before invoking host
     const invalidRes = await client.callTool({
       name: "ae_scene_3d",
       arguments: { action: "setup_camera", zoom: 1800, focalLength: 50 },
@@ -2940,7 +2912,6 @@ describe("@pulse/ae-mcp tools", () => {
       { tier: "mutate", timeoutMs: 75_000 },
     );
 
-    // Invalid params rejected before invoking host
     const badSearch = await client.callTool({
       name: "ae_list_fonts",
       arguments: { search: "Bad\0Font" },

@@ -380,7 +380,7 @@ function createMockPremiereVm(
     }>;
   },
 ): MockPremiereEnv {
-  const timebase = options?.timebase ?? "8467200000"; // 30 fps exact
+  const timebase = options?.timebase ?? "8467200000";
   let undoStackIndex = options?.undoStackIndex ?? 5;
   const existingFiles = new Set(options?.existingFiles ?? ["C:\\presets\\h264.epr"]);
   const writeOrder: string[] = [];
@@ -933,7 +933,7 @@ function createMockPremiereVm(
         );
         const cloned = makeSequence(`seq-${seqCounter}`, `${name} Copy`, clonedV, clonedA);
         sequencesArr.push(cloned);
-        // Intentionally leave project.activeSequence pointing to ORIGINAL to prove ID-diff logic!
+
         return true;
       },
       createCaptionTrack: function (
@@ -1254,7 +1254,6 @@ function createMockPremiereVm(
     const domTrack = videoTracksArr[trackIdx]!;
     const domClips = domTrack.clips as unknown as Array<Record<string, unknown>>;
     return {
-      // Simulate QE having an Empty gap at index 0 and a Transition at index 1 BEFORE the real Clip at index 2!
       numItems: domClips.length + 2,
       getItemAt: (idx: number) => {
         if (idx === 0) {
@@ -1521,7 +1520,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(stripped).not.toMatch(/\bObject\.defineProperty\b/);
     expect(stripped).not.toMatch(/\bJSON\.(stringify|parse)\b/);
 
-    // Required Premiere architectural invariants
     expect(bundle).toContain("254016000000");
     expect(bundle).toMatch(/0x2028|8232/);
     expect(bundle).toMatch(/0x2029|8233/);
@@ -1566,7 +1564,7 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(tlRaw.ok).toBe(true);
     const tl = PremiereGetTimelineStateResultSchema.parse(tlRaw.data);
     expect(tl.videoTracks[0]?.clips).toHaveLength(1);
-    // Marker with getColorByIndex() === -1 must omit colorIndex cleanly
+
     expect(tl.markers[0]?.colorIndex).toBeUndefined();
   });
 
@@ -1574,7 +1572,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     const bundle = await fs.readFile(hostBundlePath, "utf8");
     const env = createMockPremiereVm(bundle);
 
-    // ClipA currently spans [2, 6]. Move right to [5, 9] -> end must be written before start!
     const moveRightRaw = JSON.parse(
       env.dispatch(
         JSON.stringify({
@@ -1593,7 +1590,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(moveRight.verified).toBe(true);
     expect(env.writeOrder.slice(0, 2)).toEqual(["end:9.000", "start:5.000"]);
 
-    // Now move left from [5, 9] to [1, 5] -> start must be written before end!
     env.writeOrder.length = 0;
     const moveLeftRaw = JSON.parse(
       env.dispatch(
@@ -1643,7 +1639,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
       { clipTicks: String(2 * TICKS_PER_SECOND), effectName: "Gaussian Blur" },
     ]);
 
-    // Removing the applied non-intrinsic effect via QE getComponentAt(i).remove() succeeds with DOM readback
     const removeEffRaw = JSON.parse(
       env.dispatch(
         JSON.stringify({
@@ -1718,7 +1713,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
       ],
     });
 
-    // Duplicate Gaussian Blur must be removed highest-index-first (index 5 before index 3)
     const dupResRaw = JSON.parse(
       env.dispatch(
         JSON.stringify({
@@ -1744,7 +1738,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
       { index: 3, name: "Gaussian Blur" },
     ]);
 
-    // True intrinsics (including wildcard Internal Volume* / Internal Channel Volume* and localized matchName) MUST be blocked
     const blockedIntrinsics = [
       { mediaType: "video", name: "Motion" },
       { mediaType: "video", name: "Opacity" },
@@ -1778,7 +1771,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
       expect(blockedRaw.error?.message.toLowerCase()).toContain("intrinsic");
     }
 
-    // Real "Internal " audio effects MUST be allowed to be removed
     for (const allowedName of [
       "Internal Highpass",
       "Internal Parametric EQ",
@@ -1805,7 +1797,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
       expect(allowedRes.componentCountAfter).toBe((allowedRes.componentCountBefore ?? 0) - 1);
     }
 
-    // Silent QE remove() no-op must surface verified: false + warning via DOM readback
     const noopEnv = createMockPremiereVm(bundle, {
       qeComponentRemoveNoop: true,
       extraClip0Components: [
@@ -1832,7 +1823,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(noopRes.verified).toBe(false);
     expect(noopRes.warnings.length).toBeGreaterThanOrEqual(1);
 
-    // Missing QE getComponentAt() must fail cleanly
     const noApiEnv = createMockPremiereVm(bundle, {
       qeComponentAccessSupported: false,
       extraClip0Components: [
@@ -1862,7 +1852,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     const bundle = await fs.readFile(hostBundlePath, "utf8");
     const env = createMockPremiereVm(bundle);
 
-    // Apply Lumetri with lumetriLutPath: must NOT silently call setValue on Input LUT, MUST warn, and MUST apply Exposure/Saturation by section+name (not basicIndex+1/2/4)
     env.motionWrites.length = 0;
     const applyRaw = JSON.parse(
       env.dispatch(
@@ -1890,7 +1879,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     ]);
     expect(applyRes.warnings.some((w) => w.includes(".cube") || w.includes("LUT"))).toBe(true);
 
-    // Update each of the 6 sections via action: "set" without adding another Lumetri instance
     const countBeforeSet = applyRes.componentCountAfter;
     const sectionUpdates: Array<{
       lumetriSection:
@@ -1968,7 +1956,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
       expect(env.motionWrites).toEqual(u.expectedWrites);
     }
 
-    // Readback confirms Creative Saturation (145) and HSL Secondary Saturation (80) did NOT overwrite Basic Saturation (120)
     const inspectRaw = JSON.parse(
       env.dispatch(
         JSON.stringify({
@@ -1984,7 +1971,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
       .map((p) => p.value);
     expect(satValues).toEqual([120, 145, 80]);
 
-    // delta: true adds to current value and clamps to measured Premiere bounds
     env.motionWrites.length = 0;
     const deltaBasicRaw = JSON.parse(
       env.dispatch(
@@ -2007,7 +1993,7 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(deltaBasicRaw.ok).toBe(true);
     const deltaBasicRes = PremiereApplyEffectOrTransitionResultSchema.parse(deltaBasicRaw.data);
     expect(deltaBasicRes.verified).toBe(true);
-    // Exposure: 1.5 + 10 -> clamped 5; Saturation: 120 + 120 -> clamped 200; Contrast: 30 - 200 -> clamped -100
+
     expect(env.motionWrites).toEqual([
       { prop: "Exposure", value: 5 },
       { prop: "Saturation", value: 200 },
@@ -2035,13 +2021,12 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
       ),
     ) as { ok: boolean; data: unknown };
     expect(deltaVignetteRaw.ok).toBe(true);
-    // Amount: -2 - 10 -> clamped -5; Midpoint: 40 - 100 -> clamped 0
+
     expect(env.motionWrites).toEqual([
       { prop: "Amount", value: -5 },
       { prop: "Midpoint", value: 0 },
     ]);
 
-    // action: "set" with only lumetriLutPath must return verified: false and actionable warning (no silent write)
     env.motionWrites.length = 0;
     const lutOnlyRaw = JSON.parse(
       env.dispatch(
@@ -2069,7 +2054,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
   it("guards fallback QE getComponentAt() scan on throw when numComponents is absent, applies delta=true on non-Lumetri effects, and rejects empty/whitespace effect names", async () => {
     const bundle = await fs.readFile(hostBundlePath, "utf8");
 
-    // Finding #1: fallback scan breaks cleanly on out-of-range getComponentAt() throws when numComponents is absent
     const fallbackEnv = createMockPremiereVm(bundle, {
       qeMissingNumComponents: true,
       qeThrowOutOfRangeComponent: true,
@@ -2115,7 +2099,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(rmMissingRaw.ok).toBe(false);
     expect(rmMissingRaw.error?.message).toContain("Effect not found on clip to remove");
 
-    // Finding #2: delta=true works relatively on non-Lumetri effects for both apply and set, and warns/skips non-numeric deltas
     const deltaEnv = createMockPremiereVm(bundle);
     deltaEnv.motionWrites.length = 0;
     const applyDeltaRaw = JSON.parse(
@@ -2183,7 +2166,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(deltaEnv.motionWrites).toEqual([]);
     expect(badDeltaRes.warnings.some((w) => w.toLowerCase().includes("delta"))).toBe(true);
 
-    // Finding #3: empty/whitespace name on direct host calls must fail ERR_INVALID_PARAMS and never remove unnamed components
     const emptyNameEnv = createMockPremiereVm(bundle, {
       extraClip0Components: [
         { displayName: "", properties: [{ displayName: "Secret", value: 1 }] },
@@ -2234,7 +2216,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     }
     expect(env.openSequenceCalls).toContain("seq-1");
 
-    // Undo mismatch MUST fail without calling qe.project.undo()
     const badUndoRaw = JSON.parse(
       env.dispatch(
         JSON.stringify({
@@ -2247,7 +2228,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(badUndoRaw.error?.code).toBe("ERR_HOST_EXECUTION");
     expect(env.undoCalls).toBe(0);
 
-    // Undo with matching index executes steps
     const okUndoRaw = JSON.parse(
       env.dispatch(
         JSON.stringify({
@@ -2269,7 +2249,7 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
 
   it("formats exact HH:MM:SS:FF timecodes for razor_timeline and capture_frame and rejects dots in outputStem basename", async () => {
     const bundle = await fs.readFile(hostBundlePath, "utf8");
-    // 29.97 NTSC timebase: 8475667200 ticks/frame -> 254016000000 / 8475667200 = 30000/1001
+
     const env = createMockPremiereVm(bundle, { timebase: "8475667200" });
 
     const razorRaw = JSON.parse(
@@ -2286,7 +2266,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(razor.clipsCreated).toBe(1);
     expect(env.qeRazorCalls[0]?.timecode).toBe(razor.timecode);
 
-    // Dot in basename must be rejected in host capture_frame
     const badCaptureRaw = JSON.parse(
       env.dispatch(
         JSON.stringify({
@@ -2298,7 +2277,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(badCaptureRaw.ok).toBe(false);
     expect(badCaptureRaw.error?.code).toBe("ERR_INVALID_PARAMS");
 
-    // Clean dot-free basename works even if parent dir has a dot (e.g., C:\Users\v1.0\tmp\pulseframe_abc)
     const okCaptureRaw = JSON.parse(
       env.dispatch(
         JSON.stringify({
@@ -2394,7 +2372,7 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     ) as { ok: boolean; data: unknown };
     expect(motion.ok).toBe(true);
     PremiereSetClipMotionResultSchema.parse(motion.data);
-    // Position normalized to [0.5, 0.5] and keyframe at clip.inPoint (1.5) + 0.5 = 2.0
+
     expect(env.motionWrites).toContainEqual({ prop: "Position", value: [0.5, 0.5] });
     expect(env.motionWrites).toContainEqual({ prop: "Opacity", value: 80, timeSec: 2 });
 
@@ -2419,7 +2397,7 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     ) as { ok: boolean; data: unknown };
     expect(captions.ok).toBe(true);
     PremiereCreateCaptionTrackResultSchema.parse(captions.data);
-    // When formatCode is omitted, argCount must be 2 so Premiere uses default Subtitle format
+
     expect(env.captionTrackCalls[0]?.argCount).toBe(2);
 
     const exported = JSON.parse(
@@ -2445,7 +2423,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     const bundle = await fs.readFile(hostBundlePath, "utf8");
     const env = createMockPremiereVm(bundle, { domTrackAddSupported: false });
 
-    // QE fallback for track add
     const qeAddRaw = JSON.parse(
       env.dispatch(
         JSON.stringify({
@@ -2459,7 +2436,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(qeAdd.usedQeFallback).toBe(true);
     expect(qeAdd.currentTrackCount).toBe(qeAdd.previousTrackCount + 1);
 
-    // Deleting non-empty track 0 must be rejected
     const delNonEmpty = JSON.parse(
       env.dispatch(
         JSON.stringify({
@@ -2471,7 +2447,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(delNonEmpty.ok).toBe(false);
     expect(delNonEmpty.error?.code).toBe("ERR_HOST_EXECUTION");
 
-    // Deleting empty track 1 succeeds
     const delEmpty = JSON.parse(
       env.dispatch(
         JSON.stringify({
@@ -2483,7 +2458,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(delEmpty.ok).toBe(true);
     expect(PremiereManageTracksResultSchema.parse(delEmpty.data).currentTrackCount).toBe(1);
 
-    // Lumetri Color + LUT path + exposure/saturation (must refuse silent .cube write with warning, still applying exposure/saturation)
     env.motionWrites.length = 0;
     const lumetriRaw = JSON.parse(
       env.dispatch(
@@ -2511,7 +2485,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
       { prop: "Saturation", value: 110 },
     ]);
 
-    // Transition apply & remove
     const trApplyRaw = JSON.parse(
       env.dispatch(
         JSON.stringify({
@@ -2547,7 +2520,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(trRemoveRaw.ok).toBe(true);
     expect(PremiereApplyEffectOrTransitionResultSchema.parse(trRemoveRaw.data).verified).toBe(true);
 
-    // Verify U+2028 / U+2029 are escaped as \u2028 / \u2029 in raw JSON response
     const lineSepStr = "line\u2028sep\u2029end";
     const markerWithLineSep = env.dispatch(
       JSON.stringify({
@@ -2565,7 +2537,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     const bundle = await fs.readFile(hostBundlePath, "utf8");
     const env = createMockPremiereVm(bundle);
 
-    // Strip ES5-only runtime methods inside the VM context to simulate Adobe ExtendScript ES3
     vm.runInContext(
       [
         "delete Array.prototype.indexOf;",
@@ -2690,7 +2661,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
       expect(Math.abs(Number(write!.value) - c.expected)).toBeLessThan(1e-9);
     }
 
-    // Also verify volumeDb keyframes use normalized linear gain
     env.motionWrites.length = 0;
     const kfRaw = JSON.parse(
       env.dispatch(
@@ -2776,7 +2746,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(ctx.selectedAudioClips[0]?.name).toBe("Voiceover.wav");
     expect(ctx.selectedAudioClips[0]?.clipIndex).toBe(0);
 
-    // No active sequence degrades cleanly
     const noSeqEnv = createMockPremiereVm(bundle, { noActiveSequence: true });
     const noSeqRaw = JSON.parse(
       noSeqEnv.dispatch(
@@ -2907,7 +2876,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
       existingFiles: ["C:\\mogrts\\LowerThird.mogrt"],
     });
 
-    // Missing file rejected cleanly before importMGT
     const missingRaw = JSON.parse(
       env.dispatch(
         JSON.stringify({
@@ -2923,7 +2891,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(missingRaw.error?.code).toBe("ERR_INVALID_PARAMS");
     expect(env.importMgtCalls).toHaveLength(0);
 
-    // Existing file calls importMGT and updates JSON text + plain text + numeric control
     const okRaw = JSON.parse(
       env.dispatch(
         JSON.stringify({
@@ -2960,7 +2927,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(placed.updatedParams).toEqual(["Title", "Subtitle", "Scale"]);
     expect(placed.warnings.some((w) => w.includes("MissingControl"))).toBe(true);
 
-    // Essential Graphics JSON text control MUST preserve existing styling keys (fontSizeEditValue, fontEditValue)
     const titleWrite = env.mgtWrites.find((w) => w.prop === "Title");
     expect(titleWrite).toBeDefined();
     const parsedTitleJson = JSON.parse(String(titleWrite!.value)) as Record<string, unknown>;
@@ -2970,7 +2936,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
       fontEditValue: "Inter-Bold",
     });
 
-    // Plain-string and numeric controls written directly
     expect(env.mgtWrites).toContainEqual({ prop: "Subtitle", value: "Live Coverage" });
     expect(env.mgtWrites).toContainEqual({ prop: "Scale", value: 115 });
   });
@@ -2979,7 +2944,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     const bundle = await fs.readFile(hostBundlePath, "utf8");
     const env = createMockPremiereVm(bundle);
 
-    // Strip ES5 methods to ensure all new M3 handlers are strict ES3!
     vm.runInContext(
       [
         "delete Array.prototype.indexOf;",
@@ -2992,7 +2956,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
       env.vmCtx,
     );
 
-    // 1. Happy path with autoCheckpoint: true
     const okRaw = JSON.parse(
       env.dispatch(
         JSON.stringify({
@@ -3035,7 +2998,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(batchOk.receipts[0]).toMatchObject({ index: 0, id: "s1", ok: true });
     expect(batchOk.receipts[1]).toMatchObject({ index: 1, id: "s2", ok: true });
 
-    // 2. Mid-batch failure with stopOnError: true (default) halts remaining steps and sets failedStepIndex
     const failStopRaw = JSON.parse(
       env.dispatch(
         JSON.stringify({
@@ -3076,7 +3038,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(failStop.receipts[1]?.ok).toBe(false);
     expect(failStop.receipts[1]?.errorCode).toBe("ERR_HOST_EXECUTION");
 
-    // 3. Mid-batch failure with stopOnError: false continues remaining steps
     const failContRaw = JSON.parse(
       env.dispatch(
         JSON.stringify({
@@ -3114,7 +3075,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(failCont.receipts).toHaveLength(3);
     expect(failCont.receipts[2]?.ok).toBe(true);
 
-    // 4. Rejects nested batch_execute and unknown sub-step method upfront
     const nestedRaw = JSON.parse(
       env.dispatch(
         JSON.stringify({
@@ -3157,11 +3117,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
       env.vmCtx,
     );
 
-    // 1. Chaining across all 3 syntaxes:
-    //    step 0 (id: "place") places a clip -> result.placed[0].startTicks & result.sequenceId
-    //    step 1 (id: "edit") uses $steps[0].sequenceId and $steps.place.placed[0].startTicks to trim/inspect
-    //    step 2 uses shorthand $edit.clip.clipIndex (native number!) to inspect_clip_effects
-    //    step 3 runs read-only premiere.get_edit_context inside batch_execute using $steps[0].sequenceId
     const chainRaw = JSON.parse(
       env.dispatch(
         JSON.stringify({
@@ -3234,7 +3189,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     const editCtxInBatch = PremiereGetEditContextResultSchema.parse(chainRes.receipts[3]?.result);
     expect(editCtxInBatch.liveContext.hasActiveSequence).toBe(true);
 
-    // 2. Upfront rejections (must reject BEFORE creating checkpoint or running step 0!)
     const badRefCases: Array<{ label: string; steps: Array<Record<string, unknown>> }> = [
       {
         label: "forward indexed ref",
@@ -3368,13 +3322,12 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
       ) as { ok: boolean; error?: { code: string } };
       expect(res.ok, tc.label).toBe(false);
       expect(res.error?.code, tc.label).toBe("ERR_INVALID_PARAMS");
-      // Checkpoint must NOT have been created when upfront validation fails
+
       const seqCountAfter = (env.vmCtx.app as { project: { sequences: { numSequences: number } } })
         .project.sequences.numSequences;
       expect(seqCountAfter, `${tc.label} must not create checkpoint`).toBe(seqCountBefore);
     }
 
-    // 3. Runtime failure when referenced prior step failed (stopOnError: false) or field path missing
     const runtimeFailRaw = JSON.parse(
       env.dispatch(
         JSON.stringify({
@@ -3423,7 +3376,7 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
 
   it("handles premiere.get_edit_context across idle, active playhead window, selected effects cap, and 100-clip truncation", async () => {
     const bundle = await fs.readFile(hostBundlePath, "utf8");
-    // 1. Idle (no active sequence)
+
     const idleEnv = createMockPremiereVm(bundle, { noActiveSequence: true });
     vm.runInContext(
       [
@@ -3454,7 +3407,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(idleCtx.truncatedClips).toBe(false);
     expect(idleCtx.truncatedEffects).toBe(false);
 
-    // 2. Active sequence: playhead is at 2.5s; ClipA is 2..6 (selected); add nearby audio clip (selected) and far clip (20..25)
     const activeEnv = createMockPremiereVm(bundle, {
       clip0Selected: true,
       extraVideoClips: [
@@ -3479,7 +3431,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
       ],
     });
 
-    // windowSec = 2 -> [0.5, 4.5], maxSelectedInspect = 1 (2 clips selected -> truncatedEffects = true)
     const activeRaw = JSON.parse(
       activeEnv.dispatch(
         JSON.stringify({
@@ -3499,7 +3450,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(activeCtx.selectedClipEffects[0]?.clipName).toBe("ClipA.mp4");
     expect(activeCtx.truncatedEffects).toBe(true);
 
-    // includeClipEffects: false skips selectedClipEffects inspection
     const noFxRaw = JSON.parse(
       activeEnv.dispatch(
         JSON.stringify({
@@ -3513,7 +3463,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(noFxCtx.selectedClipEffects).toEqual([]);
     expect(noFxCtx.truncatedEffects).toBe(false);
 
-    // 3. Nearby clip cap at 100 clips sets truncatedClips = true
     const manyVideoClips = Array.from({ length: 105 }, (_, idx) => ({
       name: `Extra_${idx}.mp4`,
       nodeId: `item-extra-${idx}`,
@@ -3540,7 +3489,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
   it("maps addTransition edge to atStart, formats durationSec to frame-grid HH:MM:SS:FF with 1-frame floor, and validates transition edge/duration", async () => {
     const bundle = await fs.readFile(hostBundlePath, "utf8");
 
-    // 24 fps exact: 254016000000 / 24 = 10584000000 ticks/frame
     const env24 = createMockPremiereVm(bundle, {
       timebase: "10584000000",
       undoStackIndex: 10,
@@ -3557,7 +3505,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
       env24.vmCtx,
     );
 
-    // 1. Omitted durationSec uses 2-arg call and defaults edge to "start" (atStart = true)
     const defaultRaw = JSON.parse(
       env24.dispatch(
         JSON.stringify({
@@ -3584,7 +3531,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
       atStart: true,
     });
 
-    // 2. edge: "end" -> atStart: false, tiny durationSec clamps to minimum 1 frame ("00:00:00:01")
     const endRaw = JSON.parse(
       env24.dispatch(
         JSON.stringify({
@@ -3612,7 +3558,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
       durationTimecode: "00:00:00:01",
     });
 
-    // 3. 24 fps 1.5s -> 36 frames -> "00:00:01:12"
     const env24b = createMockPremiereVm(bundle, { timebase: "10584000000" });
     const start15Raw = JSON.parse(
       env24b.dispatch(
@@ -3638,7 +3583,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
       durationTimecode: "00:00:01:12",
     });
 
-    // 4. 29.97 fps NTSC 0.5s -> 15 frames -> "00:00:00:15"
     const envNtsc = createMockPremiereVm(bundle, { timebase: "8475667200" });
     const ntscRaw = JSON.parse(
       envNtsc.dispatch(
@@ -3664,7 +3608,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
       durationTimecode: "00:00:00:15",
     });
 
-    // 5. Invalid edge or non-positive durationSec rejected before QE
     for (const badParams of [
       { edge: "middle", durationSec: 1.0 },
       { edge: "start", durationSec: 0 },
@@ -3696,7 +3639,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
   it("rejects occupied cuts and insufficient source handles before calling QE addTransition()", async () => {
     const bundle = await fs.readFile(hostBundlePath, "utf8");
 
-    // 1. Existing transition at ClipA start (2.0s, no end property) blocks edge: "start" but allows edge: "end" (6.0s)
     const occStartEnv = createMockPremiereVm(bundle, {
       initialVideoTransitions: [{ name: "Cross Dissolve", startSec: 2.0 }],
     });
@@ -3742,7 +3684,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(openEndRaw.ok).toBe(true);
     expect(occStartEnv.qeTransitionCalls).toHaveLength(1);
 
-    // 2. Centered transition straddling cut [5.5, 6.5] blocks ClipA edge: "end" (6.0s) AND ClipB edge: "start" (6.0s)
     const occCenterEnv = createMockPremiereVm(bundle, {
       initialVideoTransitions: [{ name: "Cross Dissolve", startSec: 5.5, endSec: 6.5 }],
       extraVideoClips: [
@@ -3784,7 +3725,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     }
     expect(occCenterEnv.qeTransitionCalls).toHaveLength(0);
 
-    // 3. Two-sided abutting cut: outgoing ClipA tail handle 0.2s < 0.5s (authoritative item.duration = 5.2s) -> REJECT before QE
     const shortTailEnv = createMockPremiereVm(bundle, {
       clip0InPointSec: 1.0,
       clip0OutPointSec: 5.0,
@@ -3829,7 +3769,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     }
     expect(shortTailEnv.qeTransitionCalls).toHaveLength(0);
 
-    // 4. Two-sided abutting cut: incoming ClipB head handle 0.2s < 0.5s -> REJECT before QE
     const shortHeadEnv = createMockPremiereVm(bundle, {
       clip0InPointSec: 1.0,
       clip0OutPointSec: 5.0,
@@ -3869,7 +3808,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(shortHeadRaw.error?.message.toLowerCase()).toContain("handle");
     expect(shortHeadEnv.qeTransitionCalls).toHaveLength(0);
 
-    // 5. Two-sided abutting cut: exact 0.5s handles on both sides for 1.0s dissolve -> ALLOWED
     const exactEnv = createMockPremiereVm(bundle, {
       clip0InPointSec: 1.0,
       clip0OutPointSec: 5.0,
@@ -3907,7 +3845,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(exactRaw.ok).toBe(true);
     expect(exactEnv.qeTransitionCalls).toHaveLength(1);
 
-    // 6. Missing projectItem.getOutPoint() must NOT false-reject abutting clip when incoming head handle is adequate
     const missingMetaEnv = createMockPremiereVm(bundle, {
       clip0InPointSec: 1.0,
       clip0OutPointSec: 5.0,
@@ -3943,7 +3880,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(missingMetaRaw.ok).toBe(true);
     expect(missingMetaEnv.qeTransitionCalls).toHaveLength(1);
 
-    // 7. Single-sided fade-in from black (inPoint=0, no preceding clip, 4s clip): 1.0s allowed, 5.0s rejected
     const loneEnv = createMockPremiereVm(bundle, {
       clip0InPointSec: 0,
       clip0OutPointSec: 4,
@@ -3990,7 +3926,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(loneTooLongRaw.error?.code).toBe("ERR_INVALID_PARAMS");
     expect(loneEnv.qeTransitionCalls).toHaveLength(1);
 
-    // 8. 3-point edit where getOutPoint(4) === clip.outPoint (5.0s) with longer item.duration (10.0s) -> ALLOWED
     const markEqEnv = createMockPremiereVm(bundle, {
       clip0InPointSec: 1.0,
       clip0OutPointSec: 5.0,
@@ -4029,7 +3964,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(markEqRaw.ok).toBe(true);
     expect(markEqEnv.qeTransitionCalls).toHaveLength(1);
 
-    // 9. Zero/cleared Time { seconds: 0, ticks: "0" } from getOutPoint(4) falls back to longer item.duration (10.0s) -> ALLOWED
     const zeroTimeAllowEnv = createMockPremiereVm(bundle, {
       clip0InPointSec: 1.0,
       clip0OutPointSec: 5.0,
@@ -4068,7 +4002,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(zeroTimeAllowRaw.ok).toBe(true);
     expect(zeroTimeAllowEnv.qeTransitionCalls).toHaveLength(1);
 
-    // 10. Zero/cleared Time { seconds: 0, ticks: "0" } from getOutPoint(4) falls back to short item.duration (5.2s) -> REJECT before QE
     const zeroTimeRejectEnv = createMockPremiereVm(bundle, {
       clip0InPointSec: 1.0,
       clip0OutPointSec: 5.0,
@@ -4109,7 +4042,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(zeroTimeRejectRaw.error?.message.toLowerCase()).toContain("handle");
     expect(zeroTimeRejectEnv.qeTransitionCalls).toHaveLength(0);
 
-    // 11. Stale getOutPoint(4) mark < clip.outPoint (3.0s < 5.0s) still falls back to short item.duration (5.2s) -> REJECT before QE
     const staleMarkRejectEnv = createMockPremiereVm(bundle, {
       clip0InPointSec: 1.0,
       clip0OutPointSec: 5.0,
@@ -4150,7 +4082,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(staleMarkRejectRaw.error?.message.toLowerCase()).toContain("handle");
     expect(staleMarkRejectEnv.qeTransitionCalls).toHaveLength(0);
 
-    // 12. Source Monitor Out marks WITHOUT item.duration (equal 5.0s or trimmed 5.2s) must NOT false-reject
     for (const outMark of [5.0, 5.2]) {
       const markOnlyEnv = createMockPremiereVm(bundle, {
         clip0InPointSec: 1.0,
@@ -4193,7 +4124,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
   it("refuses findQeSequence() getActiveSequence() fallback when active.guid mismatches targetId or is missing", async () => {
     const bundle = await fs.readFile(hostBundlePath, "utf8");
 
-    // 1. Mismatched active.guid -> ERR_HOST_EXECUTION, zero QE mutations
     const mismatchEnv = createMockPremiereVm(bundle, {
       qeSequenceListMissing: true,
       qeActiveSequenceGuidOverride: "seq-WRONG",
@@ -4218,7 +4148,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(mismatchRaw.error?.message.toLowerCase()).toContain("guid");
     expect(mismatchEnv.qeTransitionCalls).toHaveLength(0);
 
-    // 2. Missing active.guid -> ERR_HOST_EXECUTION, zero QE mutations
     const missingGuidEnv = createMockPremiereVm(bundle, {
       qeSequenceListMissing: true,
       qeActiveSequenceGuidOverride: null,
@@ -4235,7 +4164,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(missingGuidRaw.error?.code).toBe("ERR_HOST_EXECUTION");
     expect(missingGuidEnv.qeRazorCalls).toHaveLength(0);
 
-    // 3. Matching active.guid -> fallback succeeds
     const matchEnv = createMockPremiereVm(bundle, {
       qeSequenceListMissing: true,
       qeActiveSequenceGuidOverride: "seq-1",
@@ -4255,7 +4183,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
   it("records undoStackBefore/undoStackAfter and distinguishes verified, not_applied, and committed_unverified across mutations", async () => {
     const bundle = await fs.readFile(hostBundlePath, "utf8");
 
-    // 1. Transition silent no-op without undo push -> not_applied
     const trNotAppliedEnv = createMockPremiereVm(bundle, {
       undoStackIndex: 5,
       qeAddTransitionNoop: true,
@@ -4284,7 +4211,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(trNotApplied.commitState).toBe("not_applied");
     expect(trNotApplied.warnings.length).toBeGreaterThanOrEqual(1);
 
-    // 2. Transition silent no-op WITH undo push -> committed_unverified
     const trUnverifiedEnv = createMockPremiereVm(bundle, {
       undoStackIndex: 5,
       qeAddTransitionNoop: true,
@@ -4312,7 +4238,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(trUnverified.undoStackAfter).toBe(6);
     expect(trUnverified.commitState).toBe("committed_unverified");
 
-    // 3. edit_clips remove silent no-op without undo push -> not_applied
     const rmNoopEnv = createMockPremiereVm(bundle, {
       undoStackIndex: 4,
       domClipRemoveNoop: true,
@@ -4337,7 +4262,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(rmNoop.undoStackAfter).toBe(4);
     expect(rmNoop.commitState).toBe("not_applied");
 
-    // 4. edit_clips remove silent no-op WITH undo push -> committed_unverified
     const rmUnverifiedEnv = createMockPremiereVm(bundle, {
       undoStackIndex: 4,
       domClipRemoveNoop: true,
@@ -4362,7 +4286,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(rmUnverified.undoStackAfter).toBe(5);
     expect(rmUnverified.commitState).toBe("committed_unverified");
 
-    // 5. Verified edit_clips move, manage_tracks add, place_clips overwrite all emit undoStackBefore/After + commitState: "verified"
     const okEnv = createMockPremiereVm(bundle, {
       undoStackIndex: 8,
       domClipWritePushesUndo: true,
@@ -4424,7 +4347,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(placeRes.undoStackAfter).toBe(9);
     expect(placeRes.commitState).toBe("verified");
 
-    // 6. Unavailable undoStackIndex omits undoStackBefore/undoStackAfter cleanly
     const noUndoEnv = createMockPremiereVm(bundle, {
       omitQeUndoStackIndex: true,
       qeAddTransitionNoop: true,
@@ -4457,7 +4379,7 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
       domClipRemoveRipples: false,
       domClipRemovePushesUndo: true,
       domClipWriteMutatesInOut: true,
-      audioTrackLocked: true, // unrelated locked audio track must NOT block alignToVideo: false
+      audioTrackLocked: true,
       initialVideoTransitions: [{ name: "Dip to Black", startSec: 0.0, endSec: 0.5 }],
       extraVideoClips: [
         {
@@ -4482,7 +4404,7 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
           name: "ClipC.mp4",
           nodeId: "item-c",
           mediaPath: "C:\\media\\ClipC.mp4",
-          startSec: 12, // intentional 2s editorial gap after ClipB
+          startSec: 12,
           endSec: 15,
           inPointSec: 2.0,
           outPointSec: 5.0,
@@ -4505,7 +4427,7 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
           method: PREMIERE_METHODS.EDIT_CLIPS,
           params: {
             action: "remove",
-            target: { mediaType: "video", trackIndex: 0, clipIndex: 0 }, // ClipA [2, 6]
+            target: { mediaType: "video", trackIndex: 0, clipIndex: 0 },
             ripple: true,
             alignToVideo: false,
           },
@@ -4520,7 +4442,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(rmRes.undoStackAfter).toBeGreaterThanOrEqual(11);
     expect(rmRes.warnings.join(" ").toLowerCase()).toContain("explicit shift");
 
-    // Must shift in ascending start order, writing start BEFORE end when moving earlier
     expect(env.writeOrder).toEqual(["start:2.000", "end:6.000", "start:8.000", "end:11.000"]);
 
     const tlRaw = JSON.parse(
@@ -4545,7 +4466,7 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(byName.get("ClipC.mp4")?.endSec).toBeCloseTo(11, 3);
     expect(byName.get("ClipC.mp4")?.inPointSec).toBeCloseTo(2.0, 3);
     expect(byName.get("ClipC.mp4")?.outPointSec).toBeCloseTo(5.0, 3);
-    // Unrelated audio track untouched
+
     expect(tl.audioTracks[0]!.clips).toHaveLength(1);
     expect(tl.audioTracks[0]!.clips[0]!.startSec).toBeCloseTo(0, 3);
     expect(tl.audioTracks[0]!.clips[0]!.endSec).toBeCloseTo(16, 3);
@@ -4554,7 +4475,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
   it("ripple-deletes linked audio/video partners and shifts aligned tracks when alignToVideo is true", async () => {
     const bundle = await fs.readFile(hostBundlePath, "utf8");
 
-    // Case A: heuristic nodeId + span matching without getLinkedItems()
     const heurEnv = createMockPremiereVm(bundle, {
       domClipRemoveRipples: false,
       extraVideoClips: [
@@ -4630,7 +4550,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(heurTl.audioTracks[0]!.clips[0]!.inPointSec).toBeCloseTo(0.5, 3);
     expect(heurTl.audioTracks[0]!.clips[0]!.outPointSec).toBeCloseTo(4.5, 3);
 
-    // Case B: explicit getLinkedItems() with distinct nodeIds (deleting audio removes linked video too)
     const linkedEnv = createMockPremiereVm(bundle, {
       domClipRemoveRipples: false,
       linkClip0ToAudio0: true,
@@ -4950,7 +4869,7 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
       expect(raw.error?.message.toLowerCase(), `unexpected message for ${tc.label}`).toContain(
         tc.expectedErrSubstring,
       );
-      // Zero mutation: writeOrder must be empty and ClipA must still exist on V1
+
       expect(env.writeOrder, `expected zero clip writes for ${tc.label}`).toEqual([]);
       const tl = PremiereGetTimelineStateResultSchema.parse(
         (
@@ -5084,10 +5003,10 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
         ) as { ok: boolean; data: unknown }
       ).data,
     );
-    // Video track removed ClipA but kept ClipB at [6, 10] in sync with Audio 1
+
     expect(tl.videoTracks[0]!.clips).toHaveLength(1);
     expect(tl.videoTracks[0]!.clips[0]!.startSec).toBeCloseTo(6, 3);
-    // Audio track kept both ClipA.wav and ClipB.wav in place (no overwrite, no desync)
+
     expect(tl.audioTracks[0]!.clips).toHaveLength(2);
     expect(tl.audioTracks[0]!.clips[0]!.name).toBe("ClipA.wav");
     expect(tl.audioTracks[0]!.clips[1]!.startSec).toBeCloseTo(6, 3);
@@ -5201,7 +5120,7 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
         extraAudioClips: [
           {
             name: "UnlinkedClipA.wav",
-            nodeId: "item-1", // same nodeId and exact [2, 6] span, but explicitly unlinked
+            nodeId: "item-1",
             mediaPath: "C:\\media\\ClipA.mp4",
             startSec: 2,
             endSec: 6,
@@ -5248,7 +5167,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
       }
     }
 
-    // Fresh wrappers MUST still keep a genuine linked audio partner sharing the same projectItem.nodeId
     const sameNodeEnv = createMockPremiereVm(bundle, {
       freshClipWrappers: true,
       linkClip0ToAudio0: true,
@@ -5265,7 +5183,7 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
       extraAudioClips: [
         {
           name: "ClipA.wav",
-          nodeId: "item-1", // same projectItem.nodeId and [2, 6] span as ClipA.mp4
+          nodeId: "item-1",
           mediaPath: "C:\\media\\ClipA.mp4",
           startSec: 2,
           endSec: 6,
@@ -5333,8 +5251,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
         },
       });
 
-    // Case 1: dual-mono linked audio V1 + A1 + A2 sharing projectItem.nodeId="item-1" at [2, 6];
-    // delete A2 while getLinkedItems() returns fresh wrappers [v0, a1, a2] (partner a1 before target a2).
     const dualMonoEnv = createMockPremiereVm(bundle, {
       domClipRemoveRipples: false,
       extraVideoClips: [
@@ -5443,7 +5359,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(dmTl.audioTracks[1]!.clips[0]!.name).toBe("ClipB_Ch2.wav");
     expect(dmTl.audioTracks[1]!.clips[0]!.startSec).toBeCloseTo(2, 3);
 
-    // Case 2: distinct TrackItem.nodeIds with TrackItem.mediaType omitted and [a0, v0] order
     const omitMediaEnv = createMockPremiereVm(bundle, {
       domClipRemoveRipples: false,
       extraVideoClips: [
@@ -5712,7 +5627,6 @@ describe("Premiere Pro ExtendScript ES3 host bundle", () => {
     expect(tl.audioTracks[1]!.clips[0]!.startSec).toBeCloseTo(3, 3);
     expect(tl.audioTracks[1]!.clips[0]!.endSec).toBeCloseTo(7, 3);
 
-    // Locked V2 must refuse alignToVideo: true with zero mutation
     const lockedEnv = createMockPremiereVm(bundle, {
       extraVideoTracks: [{ name: "Video 2", locked: true }],
     });
@@ -5786,7 +5700,6 @@ describe("PremiereCepHostAdapter", () => {
     expect(resolvePremiereMethodTier(PREMIERE_METHODS.INSPECT_CLIP_EFFECTS)).toBe("read");
     expect(resolvePremiereMethodTier(PREMIERE_METHODS.PLACE_MOGRT)).toBe("mutate");
 
-    // Batch tier elevation (Review Focus #4b)
     expect(
       resolvePremiereMethodTier(PREMIERE_METHODS.BATCH_EXECUTE, {
         steps: [
@@ -5830,7 +5743,6 @@ describe("PremiereCepHostAdapter", () => {
       }),
     ).toBe("destructive");
 
-    // Fail closed to destructive when action uses step-reference indirection ($...)
     for (const method of [
       PREMIERE_METHODS.EDIT_CLIPS,
       PREMIERE_METHODS.MANAGE_TRACKS,
@@ -6010,7 +5922,7 @@ describe("PremiereCepHostAdapter", () => {
     expect(script).toContain("__PULSE_PREMIERE_HOST_HASH");
     expect(script).toContain("$.evalFile(");
     expect(script).toContain("__pulsePremiereDispatch(");
-    // Must stay small — never inlining the compiled JSX bundle
+
     expect(script.length).toBeLessThan(2048);
   });
 
@@ -6046,18 +5958,15 @@ describe("PremiereCepHostAdapter", () => {
       evalTimeoutMs: 40,
     });
 
-    // 1. First call times out while PlugPlug callback is still pending
     await expect(adapter.execute(PREMIERE_METHODS.HEALTH_CHECK, {}, readCtx)).rejects.toMatchObject(
       { code: "ERR_TIMEOUT" },
     );
 
-    // 2. While first call is still pending, second call MUST immediately fail with ERR_HOST_EXECUTION without invoking evalScript
     await expect(adapter.execute(PREMIERE_METHODS.HEALTH_CHECK, {}, readCtx)).rejects.toMatchObject(
       { code: "ERR_HOST_EXECUTION" },
     );
     expect(evalScript).toHaveBeenCalledTimes(1);
 
-    // 3. Once the pending callback finally settles, lock clears after deferral and subsequent call succeeds
     resolveFirst(
       JSON.stringify({
         ok: true,
@@ -6103,7 +6012,6 @@ describe("PremiereCepHostAdapter", () => {
       hostJsxPath: "C:\\Pulse\\host.jsx",
       hostHash: "d".repeat(64),
       evalScript: async (script) => {
-        // Extract JSON payload argument passed to __pulsePremiereDispatch(...)
         const match = /__pulsePremiereDispatch\(("(?:\\.|[^"\\])*")\)/.exec(script);
         expect(match).not.toBeNull();
         const payload = JSON.parse(JSON.parse(match![1]!) as string) as {
@@ -6113,7 +6021,6 @@ describe("PremiereCepHostAdapter", () => {
         capturedStem = payload.params.outputStem;
         writtenPngPath = `${capturedStem}.png`;
 
-        // 2x1 straight RGBA PNG: pixel 0 is semi-transparent red (200, 0, 0, 128), pixel 1 is transparent (0, 255, 0, 0)
         const rgba = new Uint8Array([200, 0, 0, 128, 0, 255, 0, 0]);
         const pngBytes = createRgbaPng(2, 1, rgba);
         await fs.writeFile(writtenPngPath, pngBytes);
@@ -6139,11 +6046,10 @@ describe("PremiereCepHostAdapter", () => {
     );
 
     const parsed = PremiereCaptureFrameResultSchema.parse(result);
-    // Dot-free basename check
+
     expect(path.basename(capturedStem)).not.toContain(".");
     expect(path.basename(capturedStem)).toMatch(/^pulseframe_[a-f0-9]+$/);
 
-    // Composited over [0, 0, 0]: output alpha must be 255 on all pixels
     expect(parsed.base64).toBeDefined();
     expect(parsed.framePath).toBeUndefined();
     expect(parsed.sha256).toBeUndefined();
@@ -6159,7 +6065,6 @@ describe("PremiereCepHostAdapter", () => {
     expect(decoded.pixels[6]).toBe(0);
     expect(decoded.pixels[7]).toBe(255);
 
-    // Temp PNG must be unlinked in finally
     await expect(fs.stat(writtenPngPath)).rejects.toThrow();
   });
 
@@ -6198,7 +6103,6 @@ describe("PremiereCepHostAdapter", () => {
       },
     });
 
-    // 1. File-backed loopback handoff
     const fileRes = PremiereCaptureFrameResultSchema.parse(
       await adapter.execute(
         PREMIERE_METHODS.CAPTURE_FRAME,
@@ -6210,7 +6114,7 @@ describe("PremiereCepHostAdapter", () => {
     expect(fileRes.framePath).toBeDefined();
     expect(fileRes.sha256).toMatch(/^[0-9a-f]{64}$/);
     expect(path.dirname(fileRes.framePath!)).toBe(await fs.realpath(handoffDir));
-    // Raw ExtendScript export temp PNG is already unlinked
+
     await expect(fs.stat(writtenPngPath)).rejects.toThrow();
 
     const diskBytes = await fs.readFile(fileRes.framePath!);
@@ -6224,10 +6128,9 @@ describe("PremiereCepHostAdapter", () => {
     expect(decoded.pixels[0]).toBe(Math.round((120 * 128) / 255));
     expect(decoded.pixels[3]).toBe(255);
     expect(decoded.pixels[7]).toBe(255);
-    // Handoff file consumed & deleted
+
     await expect(fs.stat(fileRes.framePath!)).rejects.toThrow();
 
-    // 2. Explicit inline mode returns base64 and omits framePath/sha256
     const inlineRes = PremiereCaptureFrameResultSchema.parse(
       await adapter.execute(
         PREMIERE_METHODS.CAPTURE_FRAME,
@@ -6253,7 +6156,6 @@ describe("PremiereCepHostAdapter", () => {
       });
     });
 
-    // Fresh adapter without pre-populated hostHash so getHostBootstrapMeta() performs async fs.readFile
     const adapter = new PremiereCepHostAdapter({
       evalScript,
       hostJsxPath: hostBundlePath,
@@ -6263,7 +6165,6 @@ describe("PremiereCepHostAdapter", () => {
     const p2 = adapter.execute(PREMIERE_METHODS.HEALTH_CHECK, {}, readCtx);
     const settled = Promise.allSettled([p1, p2]);
 
-    // Deterministically wait until the winning caller enters evalScript (zero timing flakiness under CI I/O load)
     await evalStarted;
     await Promise.resolve();
     expect(evalScript).toHaveBeenCalledTimes(1);
@@ -6323,7 +6224,6 @@ describe("PremiereCepHostAdapter", () => {
       expect(regularErr).toMatchObject({ code: "ERR_TIMEOUT" });
       expect((regularErr as Error).message).toContain("15000ms");
 
-      // batch_execute taking 30s (> 15s default, < 75s batch budget) succeeds cleanly
       const slowBatchAdapter = new PremiereCepHostAdapter({
         hostJsxPath: "C:\\Pulse\\host.jsx",
         hostHash: "e".repeat(64),
@@ -6364,7 +6264,6 @@ describe("PremiereCepHostAdapter", () => {
       expect(slowBatchResult.ok).toBe(true);
       expect(slowBatchResult.completedSteps).toBe(1);
 
-      // Hung batch_execute stays pending past 15s and times out precisely at 75s
       const hungBatchAdapter = new PremiereCepHostAdapter({
         hostJsxPath: "C:\\Pulse\\host.jsx",
         hostHash: "e".repeat(64),

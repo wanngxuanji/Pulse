@@ -12,12 +12,6 @@ export interface PlatformSecretStoreOptions {
   macosOptions?: MacOsKeychainSecretStoreOptions;
 }
 
-/**
- * Creates the native OS-backed `SecretStore` for the target platform:
- * - `win32` -> `WindowsDpapiSecretStore`
- * - `darwin` -> `MacOsKeychainSecretStore`
- * - Other platforms -> throws `PulseError("ERR_DEPENDENCY_MISSING", ...)`
- */
 export function createPlatformSecretStore(options: PlatformSecretStoreOptions = {}): SecretStore {
   const platform = options.platform ?? process.platform;
 

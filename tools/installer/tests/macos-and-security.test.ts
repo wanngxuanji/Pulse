@@ -125,7 +125,6 @@ describe("macOS CEP deploy, debug mode, and doctor parity", () => {
       fs.stat(path.join(expectedExtDir, "com.pulse.ae", "host", "pulse-ae-host.jsx")),
     ).resolves.toBeDefined();
 
-    // Must invoke macOS `defaults write` with `-string 1` for CSXS.9-15 (never reg.exe)
     expect(result.debugMode.applied).toBe(true);
     expect(result.debugMode.keys).toEqual([
       "com.adobe.CSXS.9",
@@ -198,7 +197,6 @@ describe("macOS CEP deploy, debug mode, and doctor parity", () => {
 
     expect(report.ok).toBe(true);
 
-    // Adobe checks default to /Applications/Adobe ... 2025.app paths on darwin
     const prCheck = report.checks.find((c) => c.id === "adobe-premiere");
     const aeCheck = report.checks.find((c) => c.id === "adobe-ae");
     expect(
@@ -208,7 +206,6 @@ describe("macOS CEP deploy, debug mode, and doctor parity", () => {
       aeCheck?.details?.path ?? (aeCheck?.details?.searchedPaths as string[] | undefined)?.[0],
     ).toBe("/Applications/Adobe After Effects 2025/Adobe After Effects 2025.app");
 
-    // CSXS debug mode must be checked via macOS `defaults read` across CSXS.9-15
     const csxsCheck = report.checks.find((c) => c.id === "csxs-debug-mode");
     expect(csxsCheck?.status).toBe("pass");
     for (const domain of CSXS_MACOS_DOMAINS) {
@@ -219,7 +216,6 @@ describe("macOS CEP deploy, debug mode, and doctor parity", () => {
       );
     }
 
-    // Paired clients read from Keychain index.json under fakeHomeDir without calling /usr/bin/security
     const pairedCheck = report.checks.find((c) => c.id === "paired-clients");
     expect(pairedCheck?.status).toBe("pass");
     expect(pairedCheck?.message).toContain("mac-claude");
@@ -269,7 +265,6 @@ describe("macOS CEP deploy, debug mode, and doctor parity", () => {
     expect(ffmpegCheck?.status).toBe("fail");
     expect(ffmpegCheck?.hint).toContain("brew install ffmpeg");
 
-    // When all CSXS.9-15 domains are unset, the hint lists defaults write -string 1 for all domains
     const bothMissingReport = await runDoctor({
       projectDir,
       homeDir: fakeHomeDir,
@@ -330,7 +325,6 @@ describe("macOS CEP deploy, debug mode, and doctor parity", () => {
     await createMockCepBundle(path.join(fakeExtDir, "com.pulse.premiere"), "premiere");
     await createMockCepBundle(path.join(fakeExtDir, "com.pulse.ae"), "after-effects");
 
-    // 1. enableMacOsCsxsDebugMode passes -string, "1" across CSXS.9-15
     const defaultsExec = vi.fn<ExecFileFn>().mockResolvedValue({ stdout: "", stderr: "" });
     const enableRes = await enableMacOsCsxsDebugMode({
       platform: "darwin",
@@ -346,7 +340,6 @@ describe("macOS CEP deploy, debug mode, and doctor parity", () => {
       );
     }
 
-    // 2. macOS ~/Library/Logs/CSXS/CEP12-PPRO.log signature failure + non-string defaults type
     await fs.writeFile(
       path.join(macLogDir, "CEP12-PPRO.log"),
       "2026-01-01 ERROR Signature verification failed for extension com.pulse.premiere\n",
@@ -384,7 +377,6 @@ describe("macOS CEP deploy, debug mode, and doctor parity", () => {
     expect(logCheck?.status).toBe("fail");
     expect(logCheck?.message).toContain("com.pulse.premiere");
 
-    // 3. Multi-year macOS Adobe discovery (2024-2026+)
     const macApps = await discoverAdobeInstallPaths({
       platform: "darwin",
       macApplicationsDir: fakeAppsDir,
@@ -399,7 +391,6 @@ describe("macOS CEP deploy, debug mode, and doctor parity", () => {
       path.join(fakeAppsDir, "Adobe After Effects 2026", "Adobe After Effects 2026.app"),
     );
 
-    // 4. Exact-match pkill -x CEPHtmlEngine on darwin
     const pkillExec = vi.fn<ExecFileFn>().mockResolvedValue({ stdout: "", stderr: "" });
     const stopRes = await stopCepHtmlEngine({ platform: "darwin", execFileImpl: pkillExec });
     expect(stopRes).toEqual({ attempted: true, stopped: true });
@@ -481,7 +472,6 @@ describe("pulse setup --scope project parent-symlink containment (Review Focus #
     const sentinelContent = 'sentinel = "do-not-touch"\n';
     await fs.writeFile(externalToml, sentinelContent, "utf8");
 
-    // Plant escaping symlink/junction at <projectDir>/.codex -> <outsideDir>
     await createDirLink(outsideDir, path.join(projectDir, ".codex"));
 
     let caught: unknown;
@@ -503,7 +493,6 @@ describe("pulse setup --scope project parent-symlink containment (Review Focus #
     expect(caught).toBeInstanceOf(PulseError);
     expect((caught as PulseError).code).toBe("ERR_PERMISSION_DENIED");
 
-    // External target MUST remain completely untouched and have no .bak created
     expect(await fs.readFile(externalToml, "utf8")).toBe(sentinelContent);
     expect(await fs.readdir(outsideDir)).toEqual(["config.toml"]);
   });

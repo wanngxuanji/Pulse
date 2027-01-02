@@ -186,7 +186,6 @@ function hmacSha256(key: Uint8Array, message: Uint8Array): Uint8Array {
   }
 }
 
-/** Encodes raw bytes to unpadded RFC 4648 base64url (zero Node.js dependencies). */
 export function encodeBase64Url(bytes: Uint8Array): string {
   let out = "";
   const len = bytes.length;
@@ -210,10 +209,6 @@ export function encodeBase64Url(bytes: Uint8Array): string {
   return out;
 }
 
-/**
- * Decodes canonical unpadded base64url into raw bytes.
- * Returns `null` on invalid characters, invalid length, or non-canonical trailing bits.
- */
 export function decodeBase64Url(value: string): Uint8Array | null {
   if (typeof value !== "string") {
     return null;
@@ -268,17 +263,12 @@ export function decodeBase64Url(value: string): Uint8Array | null {
     out[outOffset++] = (triplet >> 2) & 0xff;
   }
 
-  // Reject non-canonical encodings (non-zero unused low bits in final sextet)
   if (encodeBase64Url(out) !== value) {
     return null;
   }
   return out;
 }
 
-/**
- * Generates a 24-byte random base64url nonce using `globalThis.crypto.getRandomValues`
- * with a SHA-256 fallback (zero `node:crypto` imports; UXP V8 sandbox safe).
- */
 export function generateUxpNonce(): string {
   const bytes = new Uint8Array(NONCE_BYTES_LENGTH);
   const webCrypto = (
@@ -299,10 +289,6 @@ export function generateUxpNonce(): string {
   return encodeBase64Url(bytes);
 }
 
-/**
- * Computes the 43-char canonical base64url HMAC-SHA256 tag for the UXP bridge handshake.
- * Pure-JS implementation with zero `node:*` imports.
- */
 export function computeUxpBridgeMac(
   secretBase64Url: string,
   domain: UxpBridgeMacDomain,
@@ -343,10 +329,6 @@ export function computeUxpBridgeMac(
   }
 }
 
-/**
- * Constant-time comparison of canonical 43-char base64url HMAC-SHA256 tags.
- * Rejects non-canonical base64url encodings and invalid lengths.
- */
 export function verifyUxpBridgeMac(expected: string, provided: string): boolean {
   const expectedBytes = decodeBase64Url(expected);
   const providedBytes = decodeBase64Url(provided);

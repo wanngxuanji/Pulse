@@ -236,7 +236,6 @@ export function decodePngToRgba(pngBytes: Buffer): DecodedRgbaImage {
     return { width, height, pixels: unfiltered };
   }
 
-  // Expand RGB to opaque RGBA
   const rgba = Buffer.allocUnsafe(width * height * 4);
   for (let srcIdx = 0, dstIdx = 0; srcIdx < unfiltered.length; srcIdx += 3, dstIdx += 4) {
     rgba[dstIdx] = unfiltered[srcIdx]!;
@@ -256,7 +255,6 @@ export function resampleRgba(src: DecodedRgbaImage, dstWidth: number, dstHeight:
   const scaleX = src.width / dstWidth;
   const scaleY = src.height / dstHeight;
 
-  // Box-filter downsampling when shrinking, nearest-neighbor when expanding
   if (scaleX >= 1 && scaleY >= 1) {
     for (let dy = 0; dy < dstHeight; dy += 1) {
       const sy0 = Math.floor(dy * scaleY);
@@ -354,11 +352,6 @@ function readPngHeaderDimensions(png: Buffer): { width: number; height: number }
   return { width, height };
 }
 
-/**
- * Downsamples an 8-bit RGB/RGBA PNG buffer purely in Node via box filtering.
- * Returns the original buffer untouched when `scale >= 1`, `<= 0`, non-finite,
- * or when clamped target dimensions equal the source dimensions.
- */
 export function downsamplePngBuffer(png: Buffer, scale: number): DownsampledPngResult {
   if (!Number.isFinite(scale) || scale <= 0 || scale >= 1) {
     const dims = readPngHeaderDimensions(png);
@@ -380,10 +373,6 @@ export function downsamplePngBuffer(png: Buffer, scale: number): DownsampledPngR
   };
 }
 
-/**
- * Stitches 1..N PNG frames into an opaque RGBA contact-sheet PNG grid with thin
- * dark separator borders (`[24, 24, 28, 255]`) using pure Node built-ins (`node:zlib`).
- */
 export function stitchPngContactSheet(
   frames: ContactSheetFrameInput[],
   options?: StitchPngContactSheetOptions,

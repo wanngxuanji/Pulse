@@ -115,9 +115,7 @@ function runPythonSidecar(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      void Promise.resolve(opts.killTreeImpl(child, opts.platform)).catch(() => {
-        // Ignore cleanup errors
-      });
+      void Promise.resolve(opts.killTreeImpl(child, opts.platform)).catch(() => {});
       reject(err);
     };
 
@@ -227,10 +225,6 @@ function runPythonSidecar(
   });
 }
 
-/**
- * Runs the optional local `faster-whisper` Python sidecar to transcribe an audio/video file
- * with word-level monotonic timestamp enforcement.
- */
 export async function transcribeAudio(
   filePath: string,
   opts: TranscribeAudioOptions = {},

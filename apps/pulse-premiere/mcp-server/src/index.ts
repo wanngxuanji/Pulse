@@ -37,11 +37,6 @@ export interface CreatePremiereAgentInvokerOptions {
   client: PulseAgentClient;
 }
 
-/**
- * Creates a `PremiereRpcInvoker` that lazily connects, tracks connection generations,
- * and retries `ERR_HOST_UNREACHABLE` once strictly for idempotent `read` requests.
- * Mutating and destructive RPCs are NEVER auto-retried.
- */
 export function createPremiereAgentInvoker(
   opts: CreatePremiereAgentInvokerOptions,
 ): PremiereRpcInvoker {
@@ -122,11 +117,6 @@ function splitPathList(raw: string | undefined): string[] {
     .filter((entry) => entry.length > 0);
 }
 
-/**
- * Creates default local media & SFX engine services backed by `@pulse/media-engine`,
- * honoring optional `PULSE_FFMPEG_PATH`, `PULSE_FFPROBE_PATH`, `PULSE_PYTHON_PATH`,
- * `PULSE_SFX_DIRS`, `PULSE_SFX_MANIFESTS`, and `PULSE_FREESOUND_API_KEY` env vars.
- */
 export function createDefaultMediaServices(
   env: NodeJS.ProcessEnv = process.env,
 ): PremiereMediaServices {
@@ -174,10 +164,6 @@ export interface CreatePremiereMcpServerOptions {
   version?: string;
 }
 
-/**
- * Creates an `McpServer` configured with all 33 Premiere Pro & local media/SFX tools
- * plus the live context MCP resource (`pulse://premiere/live-context`).
- */
 export function createPremiereMcpServer(opts: CreatePremiereMcpServerOptions): McpServer {
   const server = new McpServer({
     name: opts.name ?? "pulse-premiere-mcp",

@@ -195,7 +195,6 @@ describe("@pulse/security keystore, discovery, and loopback WS transport", () =>
       await store.saveAgentSecret("after-effects", "agent-shared", aeSecret);
       await store.saveAgentSecret("premiere", "agent-pr-only", randomBytes(32));
 
-      // Mutate original buffers after save to verify defensive copy.
       const expectedPr = Buffer.from(prSecret);
       prSecret.fill(0);
 
@@ -205,7 +204,6 @@ describe("@pulse/security keystore, discovery, and loopback WS transport", () =>
       expect(loadedAe?.equals(aeSecret)).toBe(true);
       expect(loadedPr?.equals(loadedAe ?? Buffer.alloc(0))).toBe(false);
 
-      // Mutate returned buffer to verify callers cannot corrupt internal state.
       loadedPr?.fill(0xaa);
       expect((await store.getAgentSecret("premiere", "agent-shared"))?.equals(expectedPr)).toBe(
         true,
@@ -645,7 +643,6 @@ describe("@pulse/security keystore, discovery, and loopback WS transport", () =>
       });
 
       try {
-        // Authenticate socket via mutual session handshake.
         const sessionKey = await performRawHandshake(ws, "after-effects", "agent-revoked", secret);
         sessionKey.fill(0);
 
@@ -749,7 +746,6 @@ describe("@pulse/security keystore, discovery, and loopback WS transport", () =>
       try {
         sessionKey = await performRawHandshake(ws, "after-effects", "agent-sec", secret);
 
-        // Send an encrypted RpcResponse (reflection attack) — server must reject via RpcRequestSchema.
         const reflected = encryptFrame(
           { jsonrpc: "2.0", id: "r1", result: { spoofed: true } },
           { clientId: "agent-sec", secret: sessionKey },
@@ -760,7 +756,6 @@ describe("@pulse/security keystore, discovery, and loopback WS transport", () =>
         expect(reflectedErr.code).toBe("ERR_INVALID_PARAMS");
         expect(executeCalls).toBe(0);
 
-        // Send valid request twice — second must fail with ERR_REPLAY_DETECTED.
         const valid = encryptFrame(
           { jsonrpc: "2.0", id: "ok-1", method: "ping", tier: "read" },
           { clientId: "agent-sec", secret: sessionKey },
@@ -885,7 +880,6 @@ describe("@pulse/security keystore, discovery, and loopback WS transport", () =>
 
       await expectPulseError(() => server.start(), "ERR_HOST_EXECUTION");
 
-      // The failed port must be released immediately so another server can bind it.
       const rebound = new PulsePanelServer({
         app: "after-effects",
         adapter: makeMockAdapter(async () => ({ ok: true })),
@@ -1010,7 +1004,6 @@ describe("@pulse/security keystore, discovery, and loopback WS transport", () =>
         );
         await lookupPaused;
 
-        // Revoke and immediately re-pair before old getAgentSecret resolves.
         await server.revokeClient("agent-repair");
         await baseStore.saveAgentSecret("after-effects", "agent-repair", newSecret);
         releaseLookup();
@@ -1020,7 +1013,6 @@ describe("@pulse/security keystore, discovery, and loopback WS transport", () =>
         expect(TransportErrorFrameSchema.parse(oldOutcome.frame).code).toBe("ERR_AUTH_REVOKED");
         expect(executed).toEqual([]);
 
-        // Newly paired client with newSecret succeeds cleanly.
         await newClient.connect();
         const res = await newClient.request<Record<string, never>, { ok: boolean; method: string }>(
           "fresh_ok",
@@ -1070,14 +1062,12 @@ describe("@pulse/security keystore, discovery, and loopback WS transport", () =>
       });
 
       try {
-        // Fail with a PulseError during handshake credential lookup.
         throwOnCall = new PulseError("ERR_HOST_EXECUTION", "Keystore read failed");
         const startedAt = Date.now();
         const pulseErr = await expectPulseError(() => client.connect(), "ERR_HOST_EXECUTION");
         expect(pulseErr.message).toBe("Keystore read failed");
         expect(Date.now() - startedAt).toBeLessThan(1_500);
 
-        // Also verify non-PulseError failures wrap into PulseError("ERR_HOST_EXECUTION", ...).
         throwOnCall = new Error("Disk I/O error");
         const genericStart = Date.now();
         const wrappedErr = await expectPulseError(() => client.connect(), "ERR_HOST_EXECUTION");

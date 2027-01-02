@@ -152,10 +152,6 @@ const READ_METHODS = new Set<string>([
   AE_METHODS.CAPTURE_CLIP,
 ]);
 
-/**
- * Resolves the fail-closed permission tier for an After Effects RPC method and payload,
- * matching `AeCepHostAdapter` / `resolveAeMethodTier` (including `$stepId` indirection).
- */
 export function resolveAeToolTier(method: AeMethod, params?: unknown): PermissionTier {
   if (method === AE_METHODS.ESSENTIAL_GRAPHICS) {
     const rawAction = readOwnField(params, "action");
@@ -214,7 +210,7 @@ export function resolveAeToolTier(method: AeMethod, params?: unknown): Permissio
           if (typeof stepMethod !== "string") {
             continue;
           }
-          // Fail closed on nested batch_execute without recursing
+
           if (stepMethod === AE_METHODS.BATCH_EXECUTE) {
             return "destructive";
           }
@@ -324,9 +320,7 @@ async function emitProgressNotification(
         message,
       },
     });
-  } catch {
-    // Ignore progress delivery errors so clients that ignore progress never break tool calls.
-  }
+  } catch {}
 }
 
 interface JsonToolSpec<TResult> {
@@ -349,8 +343,6 @@ function registerJsonTool<TResult>(
   invoker: AeRpcInvoker,
   spec: JsonToolSpec<TResult>,
 ): void {
-  // Unwrap ZodEffects so MCP SDK exposes full JSON Schema properties in tools/list,
-  // while still validating against the full refined schema in the handler below.
   const advertisedSchema = spec.advertisedSchema ?? unwrapEffectsSchema(spec.inputSchema);
   server.registerTool(
     spec.name,
@@ -391,10 +383,6 @@ function registerJsonTool<TResult>(
   );
 }
 
-/**
- * Registers After Effects MCP resources (live context) and forwards CEP push notifications
- * into MCP `notifications/resources/updated` events.
- */
 export function registerAeResources(server: McpServer, invoker: AeRpcInvoker): void {
   server.registerResource(
     "ae_live_context",
@@ -448,7 +436,6 @@ export interface RegisterAeToolsOptions {
   visionHandoffDir?: string;
 }
 
-/** Registers all 28 dedicated After Effects MCP tools on the provided `McpServer`. */
 export function registerAeTools(
   server: McpServer,
   invoker: AeRpcInvoker,

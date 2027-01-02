@@ -228,7 +228,6 @@ describe("@pulse/security mutual session handshake, HKDF session key, fast revoc
     expect(key1.equals(key1Again)).toBe(true);
     expect(key1.equals(master)).toBe(false);
 
-    // Changing any bound context field changes the derived session key.
     expect(deriveSessionKey(master, { ...ctx, app: "after-effects" }).equals(key1)).toBe(false);
     expect(deriveSessionKey(master, { ...ctx, clientId: "codex" }).equals(key1)).toBe(false);
     expect(
@@ -283,10 +282,10 @@ describe("@pulse/security mutual session handshake, HKDF session key, fast revoc
     }
 
     expect(calls).toHaveLength(20);
-    // Zero getAgentSecret calls after connect()!
+
     expect(clientCounting.getCounts.getAgentSecret).toBe(1);
     expect(serverCounting.getCounts.getAgentSecret).toBe(1);
-    // Server fast-checked credential existence via hasAgentSecret instead of decrypting the master secret.
+
     expect(serverCounting.getCounts.hasAgentSecret).toBeGreaterThanOrEqual(20);
   });
 
@@ -306,7 +305,6 @@ describe("@pulse/security mutual session handshake, HKDF session key, fast revoc
     servers.push(server);
     const { port } = await server.start();
 
-    // (a) Wrong master secret on client -> fails serverMac check on client side with ERR_AUTH_INVALID.
     const wrongClientStore = new MemorySecretStore();
     await wrongClientStore.saveAgentSecret(APP_ID, "agent-auth", wrongSecret);
     const wrongClient = new PulseAgentClient({
@@ -318,7 +316,6 @@ describe("@pulse/security mutual session handshake, HKDF session key, fast revoc
     clients.push(wrongClient);
     await expectPulseError(() => wrongClient.connect(), "ERR_AUTH_INVALID");
 
-    // (b) Tampered serverMac sent by a malicious server -> client rejects with ERR_AUTH_INVALID.
     const evilWss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
     mockWssList.push(evilWss);
     await new Promise<void>((resolve) => evilWss.once("listening", () => resolve()));
@@ -358,7 +355,6 @@ describe("@pulse/security mutual session handshake, HKDF session key, fast revoc
     clients.push(victimClient);
     await expectPulseError(() => victimClient.connect(), "ERR_AUTH_INVALID");
 
-    // (c) Tampered clientMac sent to real server -> ERR_AUTH_INVALID + socket closed.
     const wsTamperedClientMac = new WebSocket(`ws://127.0.0.1:${port}`);
     rawSockets.push(wsTamperedClientMac);
     await waitForOpen(wsTamperedClientMac);
@@ -390,7 +386,6 @@ describe("@pulse/security mutual session handshake, HKDF session key, fast revoc
     );
     expect(TransportErrorFrameSchema.parse(await authErrPromise).code).toBe("ERR_AUTH_INVALID");
 
-    // (d) Wrong clientId in session_auth -> ERR_AUTH_INVALID.
     const wsWrongClientId = new WebSocket(`ws://127.0.0.1:${port}`);
     rawSockets.push(wsWrongClientId);
     await waitForOpen(wsWrongClientId);
@@ -422,7 +417,6 @@ describe("@pulse/security mutual session handshake, HKDF session key, fast revoc
     );
     expect(TransportErrorFrameSchema.parse(await wrongIdErrPromise).code).toBe("ERR_AUTH_INVALID");
 
-    // (e) Pre-handshake EncryptedFrameEnvelope -> ERR_AUTH_INVALID + zero host executions.
     const wsPreHandshake = new WebSocket(`ws://127.0.0.1:${port}`);
     rawSockets.push(wsPreHandshake);
     await waitForOpen(wsPreHandshake);
@@ -438,7 +432,6 @@ describe("@pulse/security mutual session handshake, HKDF session key, fast revoc
   });
 
   it("3. revokes mid-session via revokeAgentSecret or external removal (hasAgentSecret=false) with close 4001 and zero extra getAgentSecret calls", async () => {
-    // Part A: external file deletion detected via hasAgentSecret returning false without calling getAgentSecret.
     const serverBase = new MemorySecretStore();
     const clientBase = new MemorySecretStore();
     const secret = randomBytes(32);
@@ -468,10 +461,8 @@ describe("@pulse/security mutual session handshake, HKDF session key, fast revoc
     expect(serverCounting.getCounts.getAgentSecret).toBe(1);
     expect(calls).toHaveLength(1);
 
-    // Simulate external revocation (removing credential directly from store without calling server.revokeClient).
     await serverBase.revokeAgentSecret(APP_ID, "agent-ext-del");
 
-    // Capture the underlying socket close code on the client side.
     const clientWs = (client as unknown as { ws: WebSocket | null }).ws;
     expect(clientWs).not.toBeNull();
     const closeCodePromise = new Promise<number>((resolve) => {
@@ -483,11 +474,10 @@ describe("@pulse/security mutual session handshake, HKDF session key, fast revoc
       "ERR_AUTH_REVOKED",
     );
     expect(await closeCodePromise).toBe(4001);
-    // Server detected missing credential purely via hasAgentSecret without spawning getAgentSecret again!
+
     expect(serverCounting.getCounts.getAgentSecret).toBe(1);
     expect(calls).toHaveLength(1);
 
-    // Part B: WindowsDpapiSecretStore.hasAgentSecret uses fs.stat with zero PowerShell subprocess spawns.
     const tmpDir = await mkdtemp(path.join(tmpdir(), "pulse-dpapi-has-"));
     tempDirs.push(tmpDir);
     const dpapiStore = new WindowsDpapiSecretStore({ storageDir: tmpDir, timeoutMs: 1 });
@@ -567,19 +557,16 @@ describe("@pulse/security mutual session handshake, HKDF session key, fast revoc
     expect(c1Key.equals(s1Key)).toBe(true);
     expect(c1Key.some((b) => b !== 0)).toBe(true);
 
-    // (a) Disconnect c1 -> both c1 and server session keys scrubbed.
     await c1.disconnect();
     await new Promise((r) => setTimeout(r, 30));
     expect(c1Key.every((b) => b === 0)).toBe(true);
     expect(s1Key.every((b) => b === 0)).toBe(true);
 
-    // (b) Revoke c2 -> both server and c2 session keys scrubbed.
     await server.revokeClient("agent-scrub-2");
     await new Promise((r) => setTimeout(r, 30));
     expect(s2Key.every((b) => b === 0)).toBe(true);
     expect(c2Key.every((b) => b === 0)).toBe(true);
 
-    // (c) Stop server -> server and c3 session keys scrubbed.
     await server.stop();
     await new Promise((r) => setTimeout(r, 30));
     expect(s3Key.every((b) => b === 0)).toBe(true);
@@ -636,7 +623,7 @@ describe("@pulse/security mutual session handshake, HKDF session key, fast revoc
     const received1: RpcNotification[] = [];
     const received2: RpcNotification[] = [];
     const unsub1 = c1.onNotification((n) => received1.push(n));
-    // Verify a throwing notification listener does not disrupt transport or other listeners.
+
     const unsubThrow = c1.onNotification(() => {
       throw new Error("listener crash");
     });
@@ -659,7 +646,6 @@ describe("@pulse/security mutual session handshake, HKDF session key, fast revoc
       };
       await server.broadcastNotification(PULSE_EVENTS.PROGRESS, notifParams);
 
-      // Give event loop a moment to receive and decrypt push notifications while RPC is still in-flight.
       await new Promise((r) => setTimeout(r, 40));
 
       expect(received1).toEqual([
@@ -677,7 +663,6 @@ describe("@pulse/security mutual session handshake, HKDF session key, fast revoc
         },
       ]);
 
-      // In-flight RPC resolves cleanly afterward.
       allowRpcFinish();
       await expect(inFlightRpc).resolves.toEqual({ completed: true });
     } finally {
@@ -752,7 +737,7 @@ describe("@pulse/security mutual session handshake, HKDF session key, fast revoc
       const unsubNotif = client.onNotification((n) => received.push(n));
       try {
         await client.connect();
-        // Wait briefly for the push notification dispatched right after session_ready.
+
         const deadline = Date.now() + 1_000;
         while (received.length === 0 && Date.now() < deadline) {
           await new Promise((r) => setTimeout(r, 15));
@@ -766,7 +751,6 @@ describe("@pulse/security mutual session handshake, HKDF session key, fast revoc
           },
         ]);
 
-        // Also verify external credential removal stops broadcastNotification and closes with 4001.
         const clientWs = (client as unknown as { ws: WebSocket | null }).ws;
         const closePromise = new Promise<number>((resolve) => {
           clientWs?.once("close", (code) => resolve(code));
@@ -831,7 +815,7 @@ describe("@pulse/security mutual session handshake, HKDF session key, fast revoc
           return;
         }
         const auth = SessionAuthFrameSchema.parse(parsed);
-        // Send session_ready and an encrypted push notification back-to-back without yielding.
+
         sock.send(
           JSON.stringify({
             v: SESSION_PROTOCOL_VERSION,
@@ -904,7 +888,6 @@ describe("@pulse/security mutual session handshake, HKDF session key, fast revoc
     servers.push(server);
     const { port } = await server.start();
 
-    // (a) Concurrent connect() calls coalesce to one socket and one server handshake.
     const client = new PulseAgentClient({
       app: APP_ID,
       clientId: "agent-concurrent",
@@ -917,7 +900,6 @@ describe("@pulse/security mutual session handshake, HKDF session key, fast revoc
     expect((server as unknown as { activeSockets: Set<WebSocket> }).activeSockets.size).toBe(1);
     await client.disconnect();
 
-    // (b) disconnect() during an in-flight connect() rejects connect() with ERR_HOST_UNREACHABLE and retains no socket/key.
     let lookupStarted!: () => void;
     const lookupEntered = new Promise<void>((resolve) => {
       lookupStarted = resolve;
@@ -960,7 +942,6 @@ describe("@pulse/security mutual session handshake, HKDF session key, fast revoc
     const store = new MemorySecretStore();
     await store.saveAgentSecret(APP_ID, "agent-timeout", randomBytes(32));
 
-    // (a) Stalled BEFORE open: raw TCP server accepts connection and never responds to HTTP 101 upgrade.
     const stalledTcpSockets: Array<{ destroy(): void }> = [];
     const stalledTcpServer = createNetServer((sock) => {
       stalledTcpSockets.push(sock);
@@ -985,7 +966,6 @@ describe("@pulse/security mutual session handshake, HKDF session key, fast revoc
       s.destroy();
     }
 
-    // (b) Stalled AFTER open: WebSocket server accepts upgrade and never sends session_challenge.
     const stalledWss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
     mockWssList.push(stalledWss);
     await new Promise<void>((resolve) => stalledWss.once("listening", () => resolve()));
@@ -993,9 +973,7 @@ describe("@pulse/security mutual session handshake, HKDF session key, fast revoc
     if (wsAddr === null || typeof wsAddr === "string") {
       throw new Error("Expected TCP address");
     }
-    stalledWss.on("connection", () => {
-      // Intentionally ignore session_hello.
-    });
+    stalledWss.on("connection", () => {});
 
     const postOpenClient = new PulseAgentClient({
       app: APP_ID,
@@ -1013,7 +991,6 @@ describe("@pulse/security mutual session handshake, HKDF session key, fast revoc
     tempDirs.push(dpapiDir);
     const dpapiStore = new WindowsDpapiSecretStore({ storageDir: dpapiDir, timeoutMs: 1 });
 
-    // Rejects invalid / path-traversal clientIds.
     for (const badId of ["../escape", "..\\escape", "a/b", ".", "..", "", "bad id"]) {
       await expectPulseError(
         () => dpapiStore.hasAgentSecret("premiere", badId),
@@ -1021,11 +998,9 @@ describe("@pulse/security mutual session handshake, HKDF session key, fast revoc
       );
     }
 
-    // Returns false if a directory exists at the secret path instead of a regular file.
     await mkdir(path.join(dpapiDir, "premiere__dir-entry.dpapi"));
     expect(await dpapiStore.hasAgentSecret("premiere", "dir-entry")).toBe(false);
 
-    // MacOsKeychainSecretStore.hasAgentSecret: missing index, corrupt index, and invalid clientId with zero subprocess calls.
     const macDir = await mkdtemp(path.join(tmpdir(), "pulse-mac-edge-"));
     tempDirs.push(macDir);
     let securityCalls = 0;
@@ -1038,14 +1013,11 @@ describe("@pulse/security mutual session handshake, HKDF session key, fast revoc
       },
     });
 
-    // Missing index.json -> false.
     expect(await macStore.hasAgentSecret("premiere", "missing-agent")).toBe(false);
 
-    // Corrupt index.json -> false.
     await writeFile(path.join(macDir, "index.json"), "{corrupt-json", "utf8");
     expect(await macStore.hasAgentSecret("premiere", "missing-agent")).toBe(false);
 
-    // Invalid / traversal clientIds -> ERR_INVALID_PARAMS.
     for (const badId of ["../escape", "bad id", "", "..", 'a"b']) {
       await expectPulseError(
         () => macStore.hasAgentSecret("premiere", badId),

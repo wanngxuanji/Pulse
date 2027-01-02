@@ -207,14 +207,12 @@ describe("paths & semver & UXP bundle deployment helpers", () => {
 
     await createMockUxpBundle(sourceDir);
 
-    // Dry run does not write to disk
     const dryRes = await deployUxpBundle({ sourceDir, uxpStagingDir: stagingDir, dryRun: true });
     expect(dryRes.dryRun).toBe(true);
     expect(dryRes.bundleId).toBe(UXP_BUNDLE_ID);
     expect(dryRes.destDir).toBe(path.join(stagingDir, UXP_BUNDLE_ID));
     expect((await inspectUxpBundle(stagingDir)).valid).toBe(false);
 
-    // Real deploy copies all required files
     const res = await deployUxpBundle({ sourceDir, uxpStagingDir: stagingDir });
     expect(res.dryRun).toBe(false);
     expect(res.mode).toBe("copy");
@@ -226,7 +224,6 @@ describe("paths & semver & UXP bundle deployment helpers", () => {
     expect(inspected.manifest?.id).toBe(UXP_BUNDLE_ID);
     expect(inspected.manifest?.hostApp).toBe("premierepro");
 
-    // Missing required file is rejected
     const missingDir = path.join(root, "missing-panel-js");
     await createMockUxpBundle(missingDir);
     await fs.unlink(path.join(missingDir, "panel.js"));
@@ -234,7 +231,6 @@ describe("paths & semver & UXP bundle deployment helpers", () => {
       deployUxpBundle({ sourceDir: missingDir, uxpStagingDir: stagingDir }),
     ).rejects.toMatchObject({ code: "ERR_INVALID_PARAMS" });
 
-    // Invalid manifest (wrong manifestVersion / wrong id / wrong host.app) is rejected
     const badManifestDir = path.join(root, "bad-manifest");
     await createMockUxpBundle(badManifestDir, { manifestVersion: 4 });
     await expect(
@@ -247,7 +243,6 @@ describe("paths & semver & UXP bundle deployment helpers", () => {
       deployUxpBundle({ sourceDir: badHostDir, uxpStagingDir: stagingDir }),
     ).rejects.toMatchObject({ code: "ERR_INVALID_PARAMS" });
 
-    // Symlink deploy followed by copy deploy does NOT delete source files
     const symlinkRes = await deployUxpBundle({
       sourceDir,
       uxpStagingDir: stagingDir,
@@ -285,7 +280,6 @@ describe("paths & semver & UXP bundle deployment helpers", () => {
   it("rejects overlapping sourceDir/destDir and symlinked or non-directory uxpStagingDir", async () => {
     const root = await makeTempDir("pulse-uxp-overlap-");
 
-    // 1. sourceDir inside destDir (destDir = <root>/stage/com.pulse.premiere.uxp)
     const stage1 = path.join(root, "stage1");
     const dest1 = path.join(stage1, UXP_BUNDLE_ID);
     const nestedSource = path.join(dest1, "nested-src");
@@ -293,17 +287,15 @@ describe("paths & semver & UXP bundle deployment helpers", () => {
     await expect(
       deployUxpBundle({ sourceDir: nestedSource, uxpStagingDir: stage1 }),
     ).rejects.toMatchObject({ code: "ERR_INVALID_PARAMS" });
-    // Source must remain intact (not wiped!)
+
     await expect(fs.stat(path.join(nestedSource, "panel.js"))).resolves.toBeDefined();
 
-    // 2. destDir inside sourceDir (uxpStagingDir = <sourceDir>/sub)
     const outerSource = path.join(root, "outer-src");
     await createMockUxpBundle(outerSource);
     await expect(
       deployUxpBundle({ sourceDir: outerSource, uxpStagingDir: path.join(outerSource, "sub") }),
     ).rejects.toMatchObject({ code: "ERR_INVALID_PARAMS" });
 
-    // 3. uxpStagingDir is a regular file (non-directory)
     const validSource = path.join(root, "valid-src");
     await createMockUxpBundle(validSource);
     const fileAsStaging = path.join(root, "not-a-dir");
@@ -312,7 +304,6 @@ describe("paths & semver & UXP bundle deployment helpers", () => {
       deployUxpBundle({ sourceDir: validSource, uxpStagingDir: fileAsStaging }),
     ).rejects.toMatchObject({ code: "ERR_INVALID_PARAMS" });
 
-    // 4. uxpStagingDir is a symlink/junction pointing elsewhere
     const realTarget = path.join(root, "real-target");
     await fs.mkdir(realTarget, { recursive: true });
     const symlinkStaging = path.join(root, "symlink-staging");
@@ -326,7 +317,6 @@ describe("paths & semver & UXP bundle deployment helpers", () => {
   it("detects Premiere version on Windows/macOS safely and detects UDT via injectable searchPaths", async () => {
     const root = await makeTempDir("pulse-uxp-detect-");
 
-    // Windows version detection via execFileImpl — path with ASCII/Unicode curly quotes and $(...)
     const trickyWinPath =
       "C:\\Program Files\\Adobe\\O'Brien \u2018Premiere\u2019 $(calc.exe)\\Adobe Premiere Pro.exe";
     const winExec = vi.fn<ExecFileFn>().mockResolvedValue({ stdout: "25.6.0.12\r\n", stderr: "" });
@@ -349,7 +339,6 @@ describe("paths & semver & UXP bundle deployment helpers", () => {
     expect(psCommand).not.toContain("\u2019");
     expect(psCommand).not.toContain("O'Brien");
 
-    // Control characters in Windows path are rejected without spawning PowerShell
     const controlExec = vi.fn<ExecFileFn>().mockResolvedValue({ stdout: "25.6.0", stderr: "" });
     expect(
       await detectPremiereVersion("C:\\bad\u0000path\\Adobe Premiere Pro.exe", {
@@ -365,7 +354,6 @@ describe("paths & semver & UXP bundle deployment helpers", () => {
     ).toBeNull();
     expect(controlExec).not.toHaveBeenCalled();
 
-    // macOS plutil fallback resolves leading '-' paths to absolute paths
     const macExec = vi.fn<ExecFileFn>().mockResolvedValue({ stdout: "25.7.0\n", stderr: "" });
     const dashedMacVer = await detectPremiereVersion("-weird-bundle.app", {
       platform: "darwin",
@@ -377,7 +365,6 @@ describe("paths & semver & UXP bundle deployment helpers", () => {
     expect(path.isAbsolute(plistArg)).toBe(true);
     expect(plistArg.startsWith("-")).toBe(false);
 
-    // macOS Info.plist version detection
     const macBundle = path.join(root, "Adobe Premiere Pro 2025.app");
     await fs.mkdir(path.join(macBundle, "Contents"), { recursive: true });
     await fs.writeFile(
@@ -393,7 +380,6 @@ describe("paths & semver & UXP bundle deployment helpers", () => {
     );
     expect(await detectPremiereVersion(macBundle, { platform: "darwin" })).toBe("25.6.1");
 
-    // Safe null fallback on error or unsupported platform
     expect(
       await detectPremiereVersion("C:\\missing.exe", {
         platform: "win32",
@@ -404,7 +390,6 @@ describe("paths & semver & UXP bundle deployment helpers", () => {
     ).toBeNull();
     expect(await detectPremiereVersion("/usr/bin/premiere", { platform: "linux" })).toBeNull();
 
-    // UDT detection
     const fakeUdt = path.join(root, "Adobe UXP Developer Tool.exe");
     await fs.writeFile(fakeUdt, "", "utf8");
     expect(await detectUxpDeveloperTool({ searchPaths: [fakeUdt] })).toEqual({
@@ -438,7 +423,6 @@ describe("runSetup with --runtime uxp vs --runtime cep", () => {
 
     const execFileMock = vi.fn<ExecFileFn>().mockResolvedValue({ stdout: "", stderr: "" });
 
-    // 1. Dry run leaves staging and projectDir untouched
     const dryRes = await runSetup({
       runtime: "uxp",
       apps: ["premiere"],
@@ -460,7 +444,6 @@ describe("runSetup with --runtime uxp vs --runtime cep", () => {
     expect(await fs.readdir(fakeHomeDir)).toEqual([]);
     expect(await fs.readdir(projectDir)).toEqual([]);
 
-    // 2. Real UXP setup stages bundle into <homeDir>/.pulse/uxp/com.pulse.premiere.uxp
     const res = await runSetup({
       runtime: "uxp",
       apps: ["premiere"],
@@ -481,23 +464,19 @@ describe("runSetup with --runtime uxp vs --runtime cep", () => {
     expect(res.uxpDeployment?.destDir).toBe(path.join(fakeHomeDir, ".pulse", "uxp", UXP_BUNDLE_ID));
     expect(execFileMock).not.toHaveBeenCalled();
 
-    // Verify all 4 staged UXP files exist
     for (const file of ["manifest.json", "index.html", "panel.css", "panel.js"]) {
       await expect(
         fs.stat(path.join(fakeHomeDir, ".pulse", "uxp", UXP_BUNDLE_ID, file)),
       ).resolves.toBeDefined();
     }
 
-    // Verify Premiere CEP bundle was NOT created
     await expect(fs.stat(path.join(fakeExtDir, "com.pulse.premiere"))).rejects.toThrow();
 
-    // Verify pulse-premiere MCP config was still written in project scope
     const mcpRaw = await fs.readFile(path.join(projectDir, ".mcp.json"), "utf8");
     const mcpJson = JSON.parse(mcpRaw) as { mcpServers: Record<string, unknown> };
     expect(mcpJson.mcpServers["pulse-premiere"]).toBeDefined();
     expect(mcpJson.mcpServers["pulse-ae"]).toBeUndefined();
 
-    // Verify formatSetupResult prints UXP guidance
     const formatted = formatSetupResult(res);
     expect(formatted).toContain(UXP_BUNDLE_ID);
     expect(formatted).toContain("25.6.0");
@@ -680,11 +659,9 @@ describe("runUxpBridge & pulse uxp-bridge CLI", () => {
     expect(returnedStatus.sessionFilePath).toBe(sessionFilePath);
     expect(sessionSecretWhileRunning.length).toBeGreaterThanOrEqual(32);
 
-    // Status and formatted output MUST NOT contain raw bridge secret
     const output = `${JSON.stringify(returnedStatus)}\n${formatUxpBridgeStatus(returnedStatus)}`;
     expect(output).not.toContain(sessionSecretWhileRunning);
 
-    // After AbortSignal stops bridge, session file MUST be cleaned up
     expect(await readUxpBridgeSession(sessionFilePath)).toBeNull();
   });
 
@@ -796,7 +773,6 @@ describe("runDoctor UXP diagnostics (non-blocking for CEP 12, zero secret leakag
     await createMockCepBundle(path.join(fakeExtDir, "com.pulse.premiere"), "premiere");
     await createMockCepBundle(path.join(fakeExtDir, "com.pulse.ae"), "after-effects");
 
-    // Write an active uxp-bridge-session.json with a known secret to verify zero leakage
     const bridgeSecret = randomBytes(32).toString("base64url");
     await writeUxpBridgeSession(uxpSessionFile, {
       protocolVersion: UXP_BRIDGE_PROTOCOL_VERSION,

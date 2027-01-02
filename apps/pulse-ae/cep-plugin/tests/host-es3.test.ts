@@ -139,10 +139,6 @@ const defaultCtx: ExecutionContext = {
   tier: "mutate",
 };
 
-/**
- * Strips line comments, block comments, and single/double-quoted string literals
- * so static ES3 checks inspect executable syntax tokens only.
- */
 function stripCommentsAndStrings(source: string): string {
   let out = "";
   let i = 0;
@@ -191,7 +187,6 @@ function stripCommentsAndStrings(source: string): string {
   return out;
 }
 
-/** Extracts the body of each exported function declaration from a TypeScript file. */
 function extractExportedFunctions(source: string): Array<{ name: string; body: string }> {
   const results: Array<{ name: string; body: string }> = [];
   const fnRegex = /export\s+function\s+([A-Za-z0-9_]+)\s*\([^)]*\)[^{]*\{/g;
@@ -246,7 +241,6 @@ describe("ExtendScript ES3 host bundle", () => {
     expect(stripped).not.toMatch(/\bJSON\b/);
     expect(stripped).not.toMatch(/\.(map|forEach|filter|reduce|some|every|trim)\s*\(/);
 
-    // Verify the bundle evaluates and dispatches in an isolated ES3-like context with mocked AE globals
     const context: Record<string, unknown> = {
       $: { global: {} },
       app: {
@@ -974,14 +968,12 @@ describe("AeCepHostAdapter", () => {
     const evalScript = vi.fn(async () => "{}");
     const adapter = new AeCepHostAdapter({ evalScript });
 
-    // Missing both matchName and displayName
     await expect(
       adapter.execute(AE_METHODS.APPLY_EFFECT, { compName: "Main" }, defaultCtx),
     ).rejects.toSatisfy(
       (err: unknown) => err instanceof PulseError && err.code === "ERR_INVALID_PARAMS",
     );
 
-    // Keyframe missing value
     await expect(
       adapter.execute(
         AE_METHODS.SET_PROPERTY,
@@ -992,7 +984,6 @@ describe("AeCepHostAdapter", () => {
       (err: unknown) => err instanceof PulseError && err.code === "ERR_INVALID_PARAMS",
     );
 
-    // Empty set_property payload (no value, keyframes, or expression)
     await expect(
       adapter.execute(
         AE_METHODS.SET_PROPERTY,
@@ -1003,7 +994,6 @@ describe("AeCepHostAdapter", () => {
       (err: unknown) => err instanceof PulseError && err.code === "ERR_INVALID_PARAMS",
     );
 
-    // Out-of-range ease influence
     await expect(
       adapter.execute(
         AE_METHODS.SET_PROPERTY,
@@ -1055,7 +1045,6 @@ describe("AeCepHostAdapter", () => {
     expect(decodedPayload.method).toBe(AE_METHODS.CREATE_COMP);
     expect(decodedPayload.params.name).toBe(trickyName);
 
-    // Validate other AE result schemas succeed
     const listAdapter = new AeCepHostAdapter({
       evalScript: async () =>
         JSON.stringify({
@@ -1132,7 +1121,6 @@ describe("AeCepHostAdapter", () => {
       ),
     ).toMatchObject({ applied: { valueSet: true } });
 
-    // Reject invalid result payload shape
     const badResultAdapter = new AeCepHostAdapter({
       evalScript: async () => JSON.stringify({ ok: true, data: { wrong: true } }),
     });
@@ -1223,7 +1211,6 @@ describe("AeCepHostAdapter", () => {
     });
     await expect(fs.access(successTempPath)).rejects.toThrow();
 
-    // Error path: host writes partial/valid PNG then returns EvalScript error.
     let errorTempPath = "";
     const errorAdapter = new AeCepHostAdapter({
       tempDir,
@@ -1249,13 +1236,12 @@ describe("AeCepHostAdapter", () => {
   it("composites transparent RGBA captured PNGs over opaque black and updates byteLength", async () => {
     const tempDir = await makeTempDir();
     const sourceRgba = new Uint8Array([
-      // (0, 0): transparent black background
       0, 0, 0, 0,
-      // (1, 0): semi-transparent white
+
       255, 255, 255, 128,
-      // (0, 1): fully opaque pixel
+
       200, 100, 50, 255,
-      // (1, 1): transparent pixel with non-zero RGB channels
+
       80, 160, 240, 0,
     ]);
     const transparentPng = createRgbaPng(2, 2, sourceRgba);
@@ -1331,7 +1317,6 @@ describe("AeCepHostAdapter", () => {
     const validPng = createRgbaPng(1, 1, new Uint8Array([0x10, 0x20, 0x30, 0xff]));
     const pngHeaderOnly = validPng.subarray(0, 8);
 
-    // 1. Reject jpeg before calling evalScript
     const jpegEval = vi.fn(async () => "{}");
     const jpegAdapter = new AeCepHostAdapter({ evalScript: jpegEval, tempDir });
     await expect(
@@ -1341,7 +1326,6 @@ describe("AeCepHostAdapter", () => {
     );
     expect(jpegEval).not.toHaveBeenCalled();
 
-    // 2. Async flush: header written after 40ms, full PNG with IEND written after 75ms
     let asyncTempPath = "";
     const pendingWrites: Array<ReturnType<typeof setTimeout>> = [];
     const asyncAdapter = new AeCepHostAdapter({
@@ -1390,7 +1374,6 @@ describe("AeCepHostAdapter", () => {
     }
     await expect(fs.access(asyncTempPath)).rejects.toThrow();
 
-    // 3. Empty PNG failure unlinks temp file
     let emptyTempPath = "";
     const emptyAdapter = new AeCepHostAdapter({
       tempDir,
@@ -1418,7 +1401,6 @@ describe("AeCepHostAdapter", () => {
     );
     await expect(fs.access(emptyTempPath)).rejects.toThrow();
 
-    // 4. Missing PNG failure rejects cleanly and leaves no temp file
     let missingTempPath = "";
     const missingAdapter = new AeCepHostAdapter({
       tempDir,
@@ -1515,7 +1497,6 @@ describe("AeCepHostAdapter", () => {
       },
     });
 
-    // 1. Single-frame transferMode="file"
     const singleFile = AeCaptureFrameResultSchema.parse(
       await adapter.execute(
         AE_METHODS.CAPTURE_FRAME,
@@ -1536,7 +1517,6 @@ describe("AeCepHostAdapter", () => {
     expect(createHash("sha256").update(diskSingleBytes).digest("hex")).toBe(singleFile.sha256);
     expect(diskSingleBytes.equals(opaquePngA)).toBe(true);
 
-    // 2. Multi-frame contact sheet transferMode="file"
     const sheetFile = AeCaptureFrameResultSchema.parse(
       await adapter.execute(
         AE_METHODS.CAPTURE_FRAME,
@@ -1557,7 +1537,6 @@ describe("AeCepHostAdapter", () => {
     expect(createHash("sha256").update(diskSheetBytes).digest("hex")).toBe(sheetFile.sha256);
     expect(diskSheetBytes.subarray(0, 8).equals(PNG_SIG)).toBe(true);
 
-    // 3. Default inline transferMode still returns base64 and omits framePath/sha256
     const inlineResult = AeCaptureFrameResultSchema.parse(
       await adapter.execute(AE_METHODS.CAPTURE_FRAME, { time: 1, scale: 1 }, defaultCtx),
     );
@@ -1565,7 +1544,6 @@ describe("AeCepHostAdapter", () => {
     expect(inlineResult.framePath).toBeUndefined();
     expect(inlineResult.sha256).toBeUndefined();
 
-    // All intermediate AE temp PNG files were unlinked
     for (const p of seenTempPaths) {
       await expect(fs.access(p)).rejects.toThrow();
     }
@@ -1904,7 +1882,6 @@ describe("ae.essential_graphics & MOGRT export host hardening", () => {
     vm.runInContext(bundle, vmCtx);
     const dispatch = vmCtx.__pulseAeDispatch as (payload: string) => string;
 
-    // 1. list
     const listRes = JSON.parse(
       dispatch(
         JSON.stringify({ method: AE_METHODS.ESSENTIAL_GRAPHICS, params: { action: "list" } }),
@@ -1921,7 +1898,6 @@ describe("ae.essential_graphics & MOGRT export host hardening", () => {
     });
     expect(state.undoEvents).toEqual([]);
 
-    // 2. set_template_name rejects unsafe path separators
     const badNameRes = JSON.parse(
       dispatch(
         JSON.stringify({
@@ -1933,7 +1909,6 @@ describe("ae.essential_graphics & MOGRT export host hardening", () => {
     expect(badNameRes.ok).toBe(false);
     expect(badNameRes.error.code).toBe("ERR_INVALID_PARAMS");
 
-    // 3. set_template_name valid
     const setNameRes = JSON.parse(
       dispatch(
         JSON.stringify({
@@ -1945,7 +1920,6 @@ describe("ae.essential_graphics & MOGRT export host hardening", () => {
     expect(setNameRes.ok).toBe(true);
     expect(setNameRes.data.templateName).toBe("Hero Card v2");
 
-    // 4. add_properties in reverse order + auto-drill Effect PropertyGroup + mediaReplacement + fallback rename without As
     const addRes = JSON.parse(
       dispatch(
         JSON.stringify({
@@ -1978,7 +1952,7 @@ describe("ae.essential_graphics & MOGRT export host hardening", () => {
       };
     };
     expect(addRes.ok).toBe(true);
-    // Reverse add order -> first item ends up at index 1!
+
     expect(addRes.data.controllers.map((c) => c.name)).toEqual([
       "Headline",
       "Amount",
@@ -1997,7 +1971,6 @@ describe("ae.essential_graphics & MOGRT export host hardening", () => {
       "as:Source Text:Headline",
     ]);
 
-    // 5. rename_controller
     const renameRes = JSON.parse(
       dispatch(
         JSON.stringify({
@@ -2009,7 +1982,6 @@ describe("ae.essential_graphics & MOGRT export host hardening", () => {
     expect(renameRes.ok).toBe(true);
     expect(renameRes.data.controllers[1]).toEqual({ index: 2, name: "Slider Value" });
 
-    // 6. canAddToMotionGraphicsTemplate=false when already present warns cleanly, when unsupported throws
     const dupRes = JSON.parse(
       dispatch(
         JSON.stringify({
@@ -2039,7 +2011,6 @@ describe("ae.essential_graphics & MOGRT export host hardening", () => {
     expect(unsupRes.ok).toBe(false);
     expect(unsupRes.error.code).toBe("ERR_HOST_EXECUTION");
 
-    // Balanced undo groups (every begin matched by end)
     const begins = (state.undoEvents as string[]).filter((e) => e.startsWith("begin:")).length;
     const ends = (state.undoEvents as string[]).filter((e) => e === "end").length;
     expect(begins).toBeGreaterThan(0);
@@ -2049,7 +2020,6 @@ describe("ae.essential_graphics & MOGRT export host hardening", () => {
   it("hardens export_mogrt: rejects unsaved project and 0 controllers, saves dirty project, passes directory not file path, suppresses dialogs in finally, survives Object is invalid, and tolerates AE 27 false-negative return", async () => {
     const bundle = await fs.readFile(hostBundlePath, "utf8");
 
-    // Case A: unsaved project rejected fast
     const unsavedEnv = createEgMockEnv({ initialControllers: ["Title"], projectFile: null });
     vm.runInContext(bundle, unsavedEnv.vmCtx);
     const unsavedRes = JSON.parse(
@@ -2064,7 +2034,6 @@ describe("ae.essential_graphics & MOGRT export host hardening", () => {
     expect(unsavedRes.error.code).toBe("ERR_HOST_EXECUTION");
     expect(unsavedRes.error.message).toMatch(/saved/i);
 
-    // Case B: 0 controllers rejected fast
     const emptyEgEnv = createEgMockEnv({ initialControllers: [] });
     vm.runInContext(bundle, emptyEgEnv.vmCtx);
     const emptyEgRes = JSON.parse(
@@ -2079,8 +2048,6 @@ describe("ae.essential_graphics & MOGRT export host hardening", () => {
     expect(emptyEgRes.error.code).toBe("ERR_HOST_EXECUTION");
     expect(emptyEgRes.error.message).toMatch(/0 Essential Graphics controllers/i);
 
-    // Case C: dirty project auto-saved, essentialProperties added before export, directory passed,
-    // comp invalidated after export ("Object is invalid"), AE 27 false-negative tolerated when fresh file exists
     const filesMap: Record<string, { exists: boolean; length: number; modified?: Date }> = {};
     const okEnv = createEgMockEnv({
       initialControllers: [],
@@ -2093,7 +2060,7 @@ describe("ae.essential_graphics & MOGRT export host hardening", () => {
           length: 4096,
           modified: new Date(),
         };
-        return false; // simulate AE 27.0 false-negative return
+        return false;
       },
     });
     vm.runInContext(bundle, okEnv.vmCtx);
@@ -2118,7 +2085,7 @@ describe("ae.essential_graphics & MOGRT export host hardening", () => {
     expect(okEnv.state.templateName).toBe("HeroBanner");
     expect(okEnv.state.exportCalls).toEqual([{ overwrite: true, dirPath: "D:\\Exports" }]);
     expect(okEnv.state.suppressEvents).toEqual(["begin", "end:false"]);
-    // Undo group for add_properties was closed cleanly before export ran
+
     expect(okEnv.state.undoEvents).toEqual(["begin:Pulse: ae.essential_graphics", "end"]);
     expect(okRes.data).toMatchObject({
       compName: "Hero Card",
@@ -2132,7 +2099,6 @@ describe("ae.essential_graphics & MOGRT export host hardening", () => {
     });
     expect((okRes.data.warnings as string[]).some((w) => /false/i.test(w))).toBe(true);
 
-    // Case D: throwing inside export still calls endSuppressDialogs(false)
     const throwEnv = createEgMockEnv({
       initialControllers: ["Title"],
       exportImpl: () => {
@@ -2170,7 +2136,6 @@ describe("ae.essential_graphics & MOGRT export host hardening", () => {
       },
     });
 
-    // Replace comp motionGraphicsTemplateName setter to simulate real AE marking project dirty on mutation
     const origSetDesc = Object.getOwnPropertyDescriptor(env.comp, "motionGraphicsTemplateName");
     Object.defineProperty(env.comp, "motionGraphicsTemplateName", {
       configurable: true,
@@ -2189,7 +2154,6 @@ describe("ae.essential_graphics & MOGRT export host hardening", () => {
       origSave();
     };
 
-    // Simulate ExtendScript File.name percent-encoding spaces while fsName stays unencoded
     function EncodedMockFile(this: Record<string, unknown>, rawPath: string) {
       this.fsName = rawPath;
       const parts = rawPath.split(/[\\/]/);
@@ -2227,7 +2191,6 @@ describe("ae.essential_graphics & MOGRT export host hardening", () => {
     expect(env.state.saveCalls).toBe(1);
     expect(callOrder).toEqual(["setTemplateName:Lower Third", "save", "export:dirty=false"]);
 
-    // Verify compiled ES3 bundle avoids left-associative chained ternaries around rawBase
     const rawBaseLines = bundle.split("\n").filter((line) => line.includes("rawBase"));
     expect(rawBaseLines.length).toBeGreaterThan(0);
     for (const line of rawBaseLines) {
@@ -2326,7 +2289,6 @@ describe("ae.essential_graphics & MOGRT export host hardening", () => {
     expect(noopRes.data.added).toEqual([]);
     expect(env.state.renamedLog).toEqual([]);
 
-    // Confirm the fallback still renames controller #1 when a new controller is actually added
     mediaLayer.addToMotionGraphicsTemplate = () => {
       (env.state.addLog as string[]).push("media-fallback:added");
       (env.state.controllers as string[]).unshift("Avatar");
@@ -3333,7 +3295,6 @@ describe("Task 1.5: AE Typography, TextAnimator, Expression, Keyframe & Matte Fi
       return { dispatch, tracked, animators, getRemovedCount: () => removedAnimators };
     };
 
-    // 1. Percentage mode (default)
     const pct = createTextLayerHarness({ text: "Hello world test" });
     const pctRes = JSON.parse(
       pct.dispatch(
@@ -3367,7 +3328,6 @@ describe("Task 1.5: AE Typography, TextAnimator, Expression, Keyframe & Matte Fi
     expect(pct.tracked["range:indexEnd"]!.writes).toEqual([]);
     expect(pct.tracked["range:indexOffset"]!.keyframes).toEqual([]);
 
-    // 2. Index mode (units: "index")
     const idx = createTextLayerHarness({ text: "Hello world test" });
     const idxRes = JSON.parse(
       idx.dispatch(
@@ -3397,7 +3357,6 @@ describe("Task 1.5: AE Typography, TextAnimator, Expression, Keyframe & Matte Fi
     expect(idx.tracked["range:percentEnd"]!.writes).toEqual([]);
     expect(idx.tracked["range:percentOffset"]!.keyframes).toEqual([]);
 
-    // 2b. Index mode fallback when text is empty
     const idxEmpty = createTextLayerHarness({ text: "" });
     const idxEmptyRes = JSON.parse(
       idxEmpty.dispatch(
@@ -3414,7 +3373,6 @@ describe("Task 1.5: AE Typography, TextAnimator, Expression, Keyframe & Matte Fi
       { time: 0.5, value: 100 },
     ]);
 
-    // 3. Wiggly selector writes Based On and Mode directly on selector group
     const wig = createTextLayerHarness();
     const wigRes = JSON.parse(
       wig.dispatch(
@@ -3435,7 +3393,6 @@ describe("Task 1.5: AE Typography, TextAnimator, Expression, Keyframe & Matte Fi
     expect(wig.tracked["wiggly:advBasedOn"]!.writes).toEqual([]);
     expect(wig.tracked["wiggly:advMode"]!.writes).toEqual([]);
 
-    // 3b. Expression selector writes Based On and Mode directly on selector group
     const expr = createTextLayerHarness();
     const exprRes = JSON.parse(
       expr.dispatch(
@@ -3456,7 +3413,6 @@ describe("Task 1.5: AE Typography, TextAnimator, Expression, Keyframe & Matte Fi
     expect(expr.tracked["expr:advBasedOn"]!.writes).toEqual([]);
     expect(expr.tracked["expr:advMode"]!.writes).toEqual([]);
 
-    // 3c. Fallback to Advanced when direct selector lookup returns null
     const wigFallback = createTextLayerHarness({ directSelectorProps: false });
     const wigFallbackRes = JSON.parse(
       wigFallback.dispatch(
@@ -3470,7 +3426,6 @@ describe("Task 1.5: AE Typography, TextAnimator, Expression, Keyframe & Matte Fi
     expect(wigFallback.tracked["wiggly:advBasedOn"]!.writes).toEqual([3]);
     expect(wigFallback.tracked["wiggly:advMode"]!.writes).toEqual([1]);
 
-    // 4. Rollback removes orphaned animator when sub-step throws
     const rb = createTextLayerHarness({ failOnProp: "ADBE Text Position 3D" });
     const rbRes = JSON.parse(
       rb.dispatch(
@@ -3484,7 +3439,6 @@ describe("Task 1.5: AE Typography, TextAnimator, Expression, Keyframe & Matte Fi
     expect(rb.getRemovedCount()).toBe(1);
     expect(rb.animators.numProperties).toBe(0);
 
-    // Every KeyframeEase constructed during text_animate has clamped influence
     expect(easeLog.length).toBeGreaterThan(0);
     for (const e of easeLog) {
       expect(e.influence).toBeGreaterThanOrEqual(0.1);
@@ -3496,7 +3450,6 @@ describe("Task 1.5: AE Typography, TextAnimator, Expression, Keyframe & Matte Fi
     const bundle = await fs.readFile(hostBundlePath, "utf8");
     const easeLog: Array<{ speed: number; influence: number }> = [];
 
-    // Property whose expressionError only populates after .value getter runs
     let evaluated = false;
     const exprProp: Record<string, unknown> = {
       name: "Opacity",
@@ -3603,7 +3556,6 @@ describe("Task 1.5: AE Typography, TextAnimator, Expression, Keyframe & Matte Fi
     vm.runInContext(bundle, vmCtx);
     const dispatch = vmCtx.__pulseAeDispatch as (p: string) => string;
 
-    // 1. Expression eval triggered before expressionError readback
     const exprRes = JSON.parse(
       dispatch(
         JSON.stringify({
@@ -3615,7 +3567,6 @@ describe("Task 1.5: AE Typography, TextAnimator, Expression, Keyframe & Matte Fi
     expect(exprRes.ok).toBe(true);
     expect(exprRes.data.expressionError).toBe("ReferenceError: boom is not defined");
 
-    // 2. Host-layer KeyframeEase clamping via batch_execute (bypasses Zod) + true arity
     const batchRes = JSON.parse(
       dispatch(
         JSON.stringify({
@@ -3668,7 +3619,6 @@ describe("Task 1.5: AE Typography, TextAnimator, Expression, Keyframe & Matte Fi
     expect(recordedEases[1]!.inEase[0]!.influence).toBe(0.1);
     expect(recordedEases[1]!.outEase[0]!.influence).toBe(100);
 
-    // 3. Self-healing propertyPath error message capped at 30 children
     const missingRes = JSON.parse(
       dispatch(
         JSON.stringify({
@@ -3743,7 +3693,6 @@ describe("Task 1.5: AE Typography, TextAnimator, Expression, Keyframe & Matte Fi
       };
     };
 
-    // Flips once on first setValue, persists on retry
     const retryOk = createStyleHarness(1);
     const okRes = JSON.parse(
       retryOk.dispatch(
@@ -3757,7 +3706,6 @@ describe("Task 1.5: AE Typography, TextAnimator, Expression, Keyframe & Matte Fi
     expect(retryOk.getWrites()).toBe(2);
     expect(retryOk.getJust()).toBe(ParagraphJustification.CENTER_JUSTIFY);
 
-    // Always flips -> throws ERR_HOST_EXECUTION
     const retryFail = createStyleHarness(5);
     const failRes = JSON.parse(
       retryFail.dispatch(
@@ -3788,7 +3736,6 @@ describe("Task 1.5: AE Typography, TextAnimator, Expression, Keyframe & Matte Fi
       numProperties: 0,
       property: () => null,
       removeTrackMatte: () => {
-        // Simulate AE clearing layer link while leaving trackMatteType stale
         removeCalled = true;
       },
     };
@@ -3891,7 +3838,6 @@ describe("Task 1.5: AE Typography, TextAnimator, Expression, Keyframe & Matte Fi
       return { dispatch: vmCtx.__pulseAeDispatch as (p: string) => string, repeatProp };
     };
 
-    // Text layer default -> 0
     const textDefault = createBlurHarness("text");
     const r1 = JSON.parse(
       textDefault.dispatch(
@@ -3904,7 +3850,6 @@ describe("Task 1.5: AE Typography, TextAnimator, Expression, Keyframe & Matte Fi
     expect(r1.ok).toBe(true);
     expect(textDefault.repeatProp.prop.value).toBe(0);
 
-    // Shape layer by displayName with fallback "Repeat Edge Pixels" lookup -> 0
     const shapeDefault = createBlurHarness("shape", true);
     const r2 = JSON.parse(
       shapeDefault.dispatch(
@@ -3917,7 +3862,6 @@ describe("Task 1.5: AE Typography, TextAnimator, Expression, Keyframe & Matte Fi
     expect(r2.ok).toBe(true);
     expect(shapeDefault.repeatProp.prop.value).toBe(0);
 
-    // Text layer explicit override by display name -> stays 1
     const textOverrideName = createBlurHarness("text");
     const r3 = JSON.parse(
       textOverrideName.dispatch(
@@ -3935,7 +3879,6 @@ describe("Task 1.5: AE Typography, TextAnimator, Expression, Keyframe & Matte Fi
     expect(r3.ok).toBe(true);
     expect(textOverrideName.repeatProp.prop.value).toBe(1);
 
-    // Text layer explicit override by matchName -> stays 1
     const textOverrideMatch = createBlurHarness("text");
     const r4 = JSON.parse(
       textOverrideMatch.dispatch(
@@ -3953,7 +3896,6 @@ describe("Task 1.5: AE Typography, TextAnimator, Expression, Keyframe & Matte Fi
     expect(r4.ok).toBe(true);
     expect(textOverrideMatch.repeatProp.prop.value).toBe(1);
 
-    // AV layer default -> stays 1 (untouched)
     const avDefault = createBlurHarness("av");
     const r5 = JSON.parse(
       avDefault.dispatch(
@@ -4049,17 +3991,17 @@ describe("Task 1.5: AE Typography, TextAnimator, Expression, Keyframe & Matte Fi
 
     const rqItems = [
       {
-        status: 3019, // DONE
+        status: 3019,
         numOutputModules: 1,
         outputModule: () => ({ file: { fsName: "D:\\Renders\\Hero.mov" } }),
       },
       {
-        status: 3015, // QUEUED
+        status: 3015,
         numOutputModules: 1,
         outputModule: () => ({ file: { fsName: "d:/renders/hero.mov" } }),
       },
       {
-        status: 3014, // UNQUEUED
+        status: 3014,
         numOutputModules: 1,
         outputModule: () => ({ file: { fsName: "D:\\Renders\\Other.mov" } }),
       },
@@ -4206,7 +4148,6 @@ describe("Task 2.0: Full .aep Deep Introspection (ae.get_comp_detail, ae.get_lay
       LUMA_INVERTED: 5016,
     };
 
-    // Layer 1: Top layer with legacy matte (no trackMatteLayer, index=1 -> matteLayerIndex: null) + Solid source
     const solidLayer = {
       index: 1,
       name: "BG Solid",
@@ -4229,7 +4170,6 @@ describe("Task 2.0: Full .aep Deep Introspection (ae.get_comp_detail, ae.get_lay
     };
     Object.setPrototypeOf(solidLayer, AVLayer.prototype);
 
-    // Layer 2: AE 23+ precomp layer with explicit non-adjacent trackMatteLayer (index 5)
     const precompLayer = {
       index: 2,
       name: "Hero Card",
@@ -4253,7 +4193,6 @@ describe("Task 2.0: Full .aep Deep Introspection (ae.get_comp_detail, ae.get_lay
     };
     Object.setPrototypeOf(precompLayer, AVLayer.prototype);
 
-    // Layer 3: Legacy AE (<23) track matte without trackMatteLayer -> falls back to layer.index - 1 = 2
     const legacyMatteLayer = {
       index: 3,
       name: "Legacy Luma Masked",
@@ -4270,7 +4209,6 @@ describe("Task 2.0: Full .aep Deep Introspection (ae.get_comp_detail, ae.get_lay
     };
     Object.setPrototypeOf(legacyMatteLayer, AVLayer.prototype);
 
-    // Layer 4: Camera layer with throwing source/blendingMode/trackMatteType getters
     const cameraLayer: Record<string, unknown> = {
       index: 4,
       name: "Main Camera",
@@ -4294,7 +4232,6 @@ describe("Task 2.0: Full .aep Deep Introspection (ae.get_comp_detail, ae.get_lay
     };
     Object.setPrototypeOf(cameraLayer, CameraLayer.prototype);
 
-    // Layer 5: Light layer with NO_TRACK_MATTE and null source
     const lightLayer = {
       index: 5,
       name: "Key Light",
@@ -4360,7 +4297,6 @@ describe("Task 2.0: Full .aep Deep Introspection (ae.get_comp_detail, ae.get_lay
     const parsed = AeCompDetailResultSchema.parse(res.data);
     expect(parsed.layers).toHaveLength(5);
 
-    // Layer 1: Solid, index 1 legacy matte -> matteLayerIndex null, no sourceCompId
     expect(parsed.layers[0]).toMatchObject({
       index: 1,
       layerType: "solid",
@@ -4377,7 +4313,6 @@ describe("Task 2.0: Full .aep Deep Introspection (ae.get_comp_detail, ae.get_lay
     });
     expect(parsed.layers[0]?.sourceCompId).toBeUndefined();
 
-    // Layer 2: Precomp with AE 23+ trackMatteLayer.index = 5
     expect(parsed.layers[1]).toMatchObject({
       index: 2,
       blendMode: "screen",
@@ -4393,7 +4328,6 @@ describe("Task 2.0: Full .aep Deep Introspection (ae.get_comp_detail, ae.get_lay
       sourceName: "Card Precomp",
     });
 
-    // Layer 3: Legacy matte fallback (index 3 -> 2), missing footage does not throw
     expect(parsed.layers[2]).toMatchObject({
       index: 3,
       blendMode: "add",
@@ -4403,7 +4337,6 @@ describe("Task 2.0: Full .aep Deep Introspection (ae.get_comp_detail, ae.get_lay
     });
     expect(parsed.layers[2]?.sourceCompId).toBeUndefined();
 
-    // Layer 4: Camera with throwing getters handled cleanly
     expect(parsed.layers[3]).toMatchObject({
       index: 4,
       layerType: "camera",
@@ -4414,7 +4347,6 @@ describe("Task 2.0: Full .aep Deep Introspection (ae.get_comp_detail, ae.get_lay
     expect(parsed.layers[3]?.sourceCompId).toBeUndefined();
     expect(parsed.layers[3]?.sourceName).toBeUndefined();
 
-    // Layer 5: Light with NO_TRACK_MATTE -> none / null
     expect(parsed.layers[4]).toMatchObject({
       index: 5,
       layerType: "light",
@@ -4462,7 +4394,6 @@ describe("Task 2.0: Full .aep Deep Introspection (ae.get_comp_detail, ae.get_lay
       FONT_SMALL_CAPS: 4,
     };
 
-    // Animated spatial Position with 5 keyframes (to test maxKeyframesPerProperty truncation + Hold ease throw)
     const positionProp = {
       name: "Position",
       matchName: "ADBE Position",
@@ -4482,13 +4413,13 @@ describe("Task 2.0: Full .aep Deep Introspection (ae.get_comp_detail, ae.get_lay
         if (k === 2) {
           throw new Error("Hold keyframe has no temporal ease");
         }
-        return [{ speed: 0, influence: 0.01 }]; // should clamp to 0.1
+        return [{ speed: 0, influence: 0.01 }];
       },
       keyOutTemporalEase: (k: number) => {
         if (k === 2) {
           throw new Error("Hold keyframe has no temporal ease");
         }
-        return [{ speed: 250, influence: 150 }]; // should clamp to 100
+        return [{ speed: 250, influence: 150 }];
       },
       keyInSpatialTangent: (k: number) => {
         if (k === 2) {
@@ -4499,7 +4430,6 @@ describe("Task 2.0: Full .aep Deep Introspection (ae.get_comp_detail, ae.get_lay
       keyOutSpatialTangent: () => [40, 0, 0],
     };
 
-    // Unmodified Opacity (should be pruned by nonDefaultOnly)
     const unmodifiedOpacity = {
       name: "Opacity",
       matchName: "ADBE Opacity",
@@ -4511,7 +4441,6 @@ describe("Task 2.0: Full .aep Deep Introspection (ae.get_comp_detail, ae.get_lay
       expressionEnabled: false,
     };
 
-    // Expression-bearing Rotation (not marked isModified, 0 keys, but expressionEnabled: true -> retained!)
     const exprRotation = {
       name: "Rotation",
       matchName: "ADBE Rotate Z",
@@ -4525,7 +4454,6 @@ describe("Task 2.0: Full .aep Deep Introspection (ae.get_comp_detail, ae.get_lay
       expression: "time * 30",
     };
 
-    // Non-spatial keyed Scale (isModified: false, expressionEnabled: false, numKeys: 1 -> retained, no spatial tangents!)
     const keyedScale = {
       name: "Scale",
       matchName: "ADBE Scale",
@@ -4539,7 +4467,7 @@ describe("Task 2.0: Full .aep Deep Introspection (ae.get_comp_detail, ae.get_lay
       keyValue: () => [100, 100],
       keyInInterpolationType: () => KeyframeInterpolationType.LINEAR,
       keyOutInterpolationType: () => KeyframeInterpolationType.LINEAR,
-      keyInSpatialTangent: () => [99, 99], // must NOT be emitted on TwoD (non-spatial)
+      keyInSpatialTangent: () => [99, 99],
       keyOutSpatialTangent: () => [99, 99],
     };
 
@@ -4561,7 +4489,6 @@ describe("Task 2.0: Full .aep Deep Introspection (ae.get_comp_detail, ae.get_lay
                 : null,
     };
 
-    // Unmodified group (all children unmodified -> pruned by nonDefaultOnly)
     const audioLevels = {
       name: "Audio Levels",
       matchName: "ADBE Audio Levels",
@@ -4581,7 +4508,6 @@ describe("Task 2.0: Full .aep Deep Introspection (ae.get_comp_detail, ae.get_lay
       property: (idx: number) => (idx === 1 ? audioLevels : null),
     };
 
-    // SHAPE path property (animated with 2 keys)
     const shapeProp = {
       name: "Path",
       matchName: "ADBE Vector Shape",
@@ -4630,7 +4556,6 @@ describe("Task 2.0: Full .aep Deep Introspection (ae.get_comp_detail, ae.get_lay
       property: (idx: number) => (idx === 1 ? shapeProp : null),
     };
 
-    // TEXT_DOCUMENT property where fillColor throws when applyFill === false
     const textDocObj = {
       text: "HELLO PULSE",
       font: "Inter-Bold",
@@ -4640,7 +4565,7 @@ describe("Task 2.0: Full .aep Deep Introspection (ae.get_comp_detail, ae.get_lay
         throw new Error("fillColor unreadable when applyFill is false");
       },
       applyStroke: true,
-      strokeColor: [1.5, -0.2, 0.5], // should clamp to [1, 0, 0.5]
+      strokeColor: [1.5, -0.2, 0.5],
       strokeWidth: 3,
       strokeOverFill: true,
       tracking: 25,
@@ -4747,7 +4672,6 @@ describe("Task 2.0: Full .aep Deep Introspection (ae.get_comp_detail, ae.get_lay
     vm.runInContext(bundle, vmCtx);
     const dispatch = vmCtx.__pulseAeDispatch as (payload: string) => string;
 
-    // 1. Default call: backward compatible — no keyframes, no shape value, no textDocument, all groups present
     const defaultRes = JSON.parse(
       dispatch(
         JSON.stringify({
@@ -4774,7 +4698,6 @@ describe("Task 2.0: Full .aep Deep Introspection (ae.get_comp_detail, ae.get_lay
     expect(defaultText?.value).toBe("HELLO PULSE");
     expect(defaultText?.textDocument).toBeUndefined();
 
-    // 2. Deep introspection call: includeKeyframes + includeShapePaths + nonDefaultOnly + maxKeyframesPerProperty: 3
     const deepRes = JSON.parse(
       dispatch(
         JSON.stringify({
@@ -4793,14 +4716,12 @@ describe("Task 2.0: Full .aep Deep Introspection (ae.get_comp_detail, ae.get_lay
     expect(deepRes.ok).toBe(true);
     const deepParsed = AeLayerPropertiesResultSchema.parse(deepRes.data);
 
-    // Audio group pruned because all children unmodified; Transform, Contents (SHAPE), Text retained
     expect(deepParsed.properties.map((p) => p.matchName)).toEqual([
       "ADBE Transform Group",
       "ADBE Root Vectors Group",
       "ADBE Text Properties",
     ]);
 
-    // Transform: Opacity pruned; Position (keyframed + modified), Rotation (expressionEnabled only), and Scale (keyed non-spatial) retained
     const transformChildren = deepParsed.properties[0]?.children ?? [];
     expect(transformChildren.map((c) => c.matchName)).toEqual([
       "ADBE Position",
@@ -4808,7 +4729,6 @@ describe("Task 2.0: Full .aep Deep Introspection (ae.get_comp_detail, ae.get_lay
       "ADBE Scale",
     ]);
 
-    // Non-spatial TwoD Scale must NOT include inSpatialTangent / outSpatialTangent
     const scaleNode = transformChildren[2];
     expect(scaleNode?.keyframes?.[0]?.inSpatialTangent).toBeUndefined();
     expect(scaleNode?.keyframes?.[0]?.outSpatialTangent).toBeUndefined();
@@ -4828,7 +4748,7 @@ describe("Task 2.0: Full .aep Deep Introspection (ae.get_comp_detail, ae.get_lay
       inSpatialTangent: [-40, 0, 0],
       outSpatialTangent: [40, 0, 0],
     });
-    // Keyframe 2: Hold keyframe whose ease + inSpatialTangent throw -> no crash, graceful omission
+
     expect(posNode?.keyframes?.[1]).toEqual({
       index: 2,
       time: 0.5,
@@ -4838,7 +4758,6 @@ describe("Task 2.0: Full .aep Deep Introspection (ae.get_comp_detail, ae.get_lay
       outSpatialTangent: [40, 0, 0],
     });
 
-    // Shape node: serialized value + 2 keyframes (not truncated)
     const shapeNode = deepParsed.properties[1]?.children?.[0];
     expect(shapeNode?.value).toEqual({
       vertices: [
@@ -4870,7 +4789,6 @@ describe("Task 2.0: Full .aep Deep Introspection (ae.get_comp_detail, ae.get_lay
       closed: false,
     });
 
-    // Text node: value stays string AND textDocument has typography (with throwing fillColor omitted, strokeColor clamped)
     const textNode = deepParsed.properties[2]?.children?.[0];
     expect(textNode?.value).toBe("HELLO PULSE");
     expect(textNode?.textDocument).toEqual({
@@ -4895,7 +4813,6 @@ describe("Task 2.0: Full .aep Deep Introspection (ae.get_comp_detail, ae.get_lay
       fauxItalic: true,
     });
 
-    // 3. Depth cap + nonDefaultOnly: at depth === maxDepth, keep modified group and prune unmodified group
     const shallowRes = JSON.parse(
       dispatch(
         JSON.stringify({
@@ -4910,7 +4827,7 @@ describe("Task 2.0: Full .aep Deep Introspection (ae.get_comp_detail, ae.get_lay
     ) as { ok: boolean; data: unknown };
     expect(shallowRes.ok).toBe(true);
     const shallowParsed = AeLayerPropertiesResultSchema.parse(shallowRes.data);
-    // Only transformGroup has isModified === true at depth 1 (audioGroup, shapeGroup, textGroup have isModified: false)
+
     expect(shallowParsed.properties.map((p) => p.matchName)).toEqual(["ADBE Transform Group"]);
   });
 });
@@ -5365,14 +5282,10 @@ describe("ae.layout host & dynamic permission tiers (Task 2.1)", () => {
 
     const parsed = AeLayoutResultSchema.parse(res.data);
     expect(parsed.bounds).toHaveLength(3);
-    // ParentNull fell back to zero-size origin with a warning
+
     expect(parsed.bounds?.[0]?.localRect.width).toBe(0);
     expect(parsed.warnings.length).toBeGreaterThanOrEqual(1);
 
-    // ChildBox: local [0..100, 0..50], anchor [50,25] => centered [-50..50, -25..25] at child pos [100,0]
-    // In parent local: x in [50..150], y in [-25..25]
-    // Parent M: sx=2, sy=1, rot=90deg (cos=0, sin=1) => a=0, b=2, c=-1, d=0, tx=500, ty=300
-    // x' = -y + 500 -> [475..525], y' = 2*x + 300 -> [400..600]
     const childBounds = parsed.bounds?.[1]?.compBounds;
     expect(childBounds?.left).toBeCloseTo(475, 5);
     expect(childBounds?.right).toBeCloseTo(525, 5);
@@ -5381,7 +5294,6 @@ describe("ae.layout host & dynamic permission tiers (Task 2.1)", () => {
     expect(childBounds?.centerX).toBeCloseTo(500, 5);
     expect(childBounds?.centerY).toBeCloseTo(500, 5);
 
-    // SourceFallback fell back to source.width / source.height
     expect(parsed.bounds?.[2]?.compBounds).toMatchObject({
       left: 10,
       top: 20,
@@ -5395,7 +5307,6 @@ describe("ae.layout host & dynamic permission tiers (Task 2.1)", () => {
   it("Review Focus #2 & #3: set_anchor applies exact per-keyframe 2D rotation+scale matrix, preserves 3D Z, and refuses keyframed anchorPoint before mutating", async () => {
     const bundle = await fs.readFile(hostBundlePath, "utf8");
 
-    // 1. Keyframed Anchor Point refusal (multi-layer: layer 1 static, layer 2 keyed -> NEITHER mutated)
     const keyedEnv = createLayoutVmHarness(bundle, [
       {
         index: 1,
@@ -5424,10 +5335,6 @@ describe("ae.layout host & dynamic permission tiers (Task 2.1)", () => {
     expect(keyedEnv.propsByIndex.get(1)!.position.value).toEqual([400, 300]);
     expect(keyedEnv.undoEvents).toEqual([]);
 
-    // 2. Per-keyframe 2D rotation + scale matrix compensation preserving 3D Z
-    // Rect [0..200, 0..100], old anchor [0, 0] -> new center anchor [100, 50] => dax=100, day=50
-    // At t=0: rot=90deg (cos=0, sin=1), scale=[200, 50] => dx = 0 - 0.5*50 = -25, dy = 2*100 + 0 = 200
-    // At t=1: rot=0deg (cos=1, sin=0), scale=[150, 200] => dx = 1.5*100 = 150, dy = 2*50 = 100
     const kfEnv = createLayoutVmHarness(bundle, [
       {
         index: 1,
@@ -5512,7 +5419,6 @@ describe("ae.layout host & dynamic permission tiers (Task 2.1)", () => {
       },
     ]);
 
-    // set_anchor on separated keyframed layer: dax=50, day=25, sx=2, sy=1 => dx=100, dy=25
     const anchorRes = env.dispatch(AE_METHODS.LAYOUT, {
       action: "set_anchor",
       layerIndex: 1,
@@ -5526,7 +5432,6 @@ describe("ae.layout host & dynamic permission tiers (Task 2.1)", () => {
     expect(p1.posY.keyValue(1)).toBeCloseTo(125, 5);
     expect(p1.posY.keyValue(2)).toBeCloseTo(325, 5);
 
-    // align_layers on separated static layer to left of comp with marginPx=40
     const alignRes = env.dispatch(AE_METHODS.LAYOUT, {
       action: "align_layers",
       layerIndex: 2,
@@ -5572,7 +5477,6 @@ describe("ae.layout host & dynamic permission tiers (Task 2.1)", () => {
     ]);
     env.layersByIndex.get(2)!.parent = env.layersByIndex.get(1)!;
 
-    // Align parented ChildCard to comp center (960, 540)
     const alignChild = env.dispatch(AE_METHODS.LAYOUT, {
       action: "align_layers",
       layerIndex: 2,
@@ -5581,7 +5485,6 @@ describe("ae.layout host & dynamic permission tiers (Task 2.1)", () => {
     });
     expect(alignChild.ok).toBe(true);
 
-    // Verify ChildCard compBounds center is now (960, 540)!
     const verifyBounds = env.dispatch(AE_METHODS.LAYOUT, {
       action: "get_bounds",
       layerIndex: 2,
@@ -5590,7 +5493,6 @@ describe("ae.layout host & dynamic permission tiers (Task 2.1)", () => {
     expect(parsedBounds.bounds?.[0]?.compBounds.centerX).toBeCloseTo(960, 4);
     expect(parsedBounds.bounds?.[0]?.compBounds.centerY).toBeCloseTo(540, 4);
 
-    // Align Standalone to safe_title left with marginPx=20 -> safe_title.left = 192, +20 = 212
     const alignSafe = env.dispatch(AE_METHODS.LAYOUT, {
       action: "align_layers",
       layerIndex: 3,
@@ -5601,7 +5503,6 @@ describe("ae.layout host & dynamic permission tiers (Task 2.1)", () => {
     expect(alignSafe.ok).toBe(true);
     expect((env.propsByIndex.get(3)!.position.value as number[])[0]).toBeCloseTo(212, 4);
 
-    // Singular 0% parent scale -> must fail cleanly with ERR_HOST_EXECUTION without writing NaN/Infinity
     const singularEnv = createLayoutVmHarness(bundle, [
       {
         index: 1,
@@ -5636,7 +5537,6 @@ describe("ae.layout host & dynamic permission tiers (Task 2.1)", () => {
   it("supports distribute_layers (even gaps/centers and fixed spacingPx) and resize_comp (none/fit/fill + locked warning)", async () => {
     const bundle = await fs.readFile(hostBundlePath, "utf8");
 
-    // 1. distribute_layers even gaps across 3 layers (sorted by centerX)
     const distEnv = createLayoutVmHarness(bundle, [
       {
         index: 1,
@@ -5657,7 +5557,7 @@ describe("ae.layout host & dynamic permission tiers (Task 2.1)", () => {
         rect: { left: 0, top: 0, width: 100, height: 50 },
       },
     ]);
-    // totalSpan = 600 - 0 = 600, sumSizes = 100+200+100 = 400, gap = 100 => B.left = 200
+
     const distGaps = distEnv.dispatch(AE_METHODS.LAYOUT, {
       action: "distribute_layers",
       layerIndices: [3, 1, 2],
@@ -5667,7 +5567,6 @@ describe("ae.layout host & dynamic permission tiers (Task 2.1)", () => {
     expect(distGaps.ok).toBe(true);
     expect((distEnv.propsByIndex.get(2)!.position.value as number[])[0]).toBeCloseTo(200, 5);
 
-    // Fixed spacingPx=25 in gaps mode for 2 layers: A=[0..100], B placed at 125
     const distFixed = distEnv.dispatch(AE_METHODS.LAYOUT, {
       action: "distribute_layers",
       layerIndices: [1, 2],
@@ -5678,7 +5577,6 @@ describe("ae.layout host & dynamic permission tiers (Task 2.1)", () => {
     expect(distFixed.ok).toBe(true);
     expect((distEnv.propsByIndex.get(2)!.position.value as number[])[0]).toBeCloseTo(125, 5);
 
-    // 2. resize_comp with scaleLayers: "fit", anchorPin: "center", locked layer warning, parented layer skipped, separated pos supported
     const resizeEnv = createLayoutVmHarness(
       bundle,
       [
@@ -5717,10 +5615,6 @@ describe("ae.layout host & dynamic permission tiers (Task 2.1)", () => {
     );
     resizeEnv.layersByIndex.get(2)!.parent = resizeEnv.layersByIndex.get(1)!;
 
-    // 1920x1080 -> 1080x1920, fit => k = min(1080/1920, 1920/1080) = 0.5625
-    // anchorOld = [960, 540], anchorNew = [540, 960]
-    // RootLayer [1920, 540] -> [540 + 960*0.5625, 960 + 0] = [1080, 960], scale -> [56.25, 56.25, 100]
-    // SeparatedRoot [960, 1080] -> [540, 960 + 540*0.5625] = [540, 1263.75]
     const resizeRes = resizeEnv.dispatch(AE_METHODS.LAYOUT, {
       action: "resize_comp",
       width: 1080,
@@ -5739,11 +5633,11 @@ describe("ae.layout host & dynamic permission tiers (Task 2.1)", () => {
     expect((resizeEnv.propsByIndex.get(1)!.position.value as number[])[0]).toBeCloseTo(1080, 4);
     expect((resizeEnv.propsByIndex.get(1)!.position.value as number[])[1]).toBeCloseTo(960, 4);
     expect(resizeEnv.propsByIndex.get(1)!.scale.value).toEqual([56.25, 56.25, 100]);
-    // Child layer untouched by resize_comp (inherits parent transform)
+
     expect(resizeEnv.propsByIndex.get(2)!.position.value).toEqual([50, 50]);
-    // Locked layer untouched
+
     expect(resizeEnv.propsByIndex.get(3)!.position.value).toEqual([960, 540]);
-    // Separated root layer updated via Position_0 / Position_1
+
     expect(resizeEnv.propsByIndex.get(4)!.posX.value).toBeCloseTo(540, 4);
     expect(resizeEnv.propsByIndex.get(4)!.posY.value).toBeCloseTo(1263.75, 4);
   });
@@ -5784,7 +5678,6 @@ describe("ae.layout host & dynamic permission tiers (Task 2.1)", () => {
   it("handles parent cycle guard, multi-level parent chain, selection/safe_action alignment, centers distribution, selectedLayers fallback, and preserveVisualPosition:false", async () => {
     const bundle = await fs.readFile(hostBundlePath, "utf8");
 
-    // 1. Cycle guard: cyclic parent chain does not hang
     const cycleEnv = createLayoutVmHarness(bundle, [
       {
         index: 1,
@@ -5807,7 +5700,6 @@ describe("ae.layout host & dynamic permission tiers (Task 2.1)", () => {
     });
     expect(cycleRes.ok).toBe(true);
 
-    // 2. selectedLayers fallback + error when none specified & none selected
     const selEnv = createLayoutVmHarness(bundle, [
       {
         index: 1,
@@ -5824,7 +5716,7 @@ describe("ae.layout host & dynamic permission tiers (Task 2.1)", () => {
         selected: true,
       },
     ]);
-    // Align selectedLayers to selection right -> both right edges become 400
+
     const alignSel = selEnv.dispatch(AE_METHODS.LAYOUT, {
       action: "align_layers",
       align: "right",
@@ -5834,13 +5726,11 @@ describe("ae.layout host & dynamic permission tiers (Task 2.1)", () => {
     expect((selEnv.propsByIndex.get(1)!.position.value as number[])[0]).toBeCloseTo(300, 5);
     expect((selEnv.propsByIndex.get(2)!.position.value as number[])[0]).toBeCloseTo(300, 5);
 
-    // No target layers and empty selectedLayers -> ERR_HOST_EXECUTION
     selEnv.comp.selectedLayers.length = 0;
     const noTargetErr = selEnv.dispatch(AE_METHODS.LAYOUT, { action: "get_bounds" });
     expect(noTargetErr.ok).toBe(false);
     expect(noTargetErr.error?.code).toBe("ERR_HOST_EXECUTION");
 
-    // 3. set_anchor with explicit anchorPoint and preserveVisualPosition: false
     const anchorNoPreserve = selEnv.dispatch(AE_METHODS.LAYOUT, {
       action: "set_anchor",
       layerIndex: 1,
@@ -5851,7 +5741,6 @@ describe("ae.layout host & dynamic permission tiers (Task 2.1)", () => {
     expect(selEnv.propsByIndex.get(1)!.anchor.value).toEqual([25, 15]);
     expect((selEnv.propsByIndex.get(1)!.position.value as number[])[0]).toBeCloseTo(300, 5);
 
-    // 4. distribute_layers vertical centers (even across 3 layers + error for 2 layers without spacingPx)
     const distVertEnv = createLayoutVmHarness(bundle, [
       {
         index: 1,
@@ -5872,7 +5761,7 @@ describe("ae.layout host & dynamic permission tiers (Task 2.1)", () => {
         rect: { left: 0, top: 0, width: 100, height: 100 },
       },
     ]);
-    // Centers: Top=50, Bot=450 -> Mid target center = 250 -> Mid top = 230
+
     const distCenters = distVertEnv.dispatch(AE_METHODS.LAYOUT, {
       action: "distribute_layers",
       layerIndices: [1, 2, 3],
@@ -5890,7 +5779,6 @@ describe("ae.layout host & dynamic permission tiers (Task 2.1)", () => {
     expect(tooFewErr.ok).toBe(false);
     expect(tooFewErr.error?.code).toBe("ERR_INVALID_PARAMS");
 
-    // 5. resize_comp with scaleLayers: "fill", keyframed Position & Scale
     const fillEnv = createLayoutVmHarness(
       bundle,
       [
@@ -5912,7 +5800,7 @@ describe("ae.layout host & dynamic permission tiers (Task 2.1)", () => {
       ],
       { width: 1920, height: 1080 },
     );
-    // 1920x1080 -> 3840x1080, anchorPin: top_left (0,0), fill => k = max(2, 1) = 2
+
     const fillRes = fillEnv.dispatch(AE_METHODS.LAYOUT, {
       action: "resize_comp",
       width: 3840,
@@ -6612,7 +6500,7 @@ describe("ae.shape_ops host, operators, conversion, layer styles, and batching (
     expect(backGroup?.name).toBe("BackLayer");
 
     const frontContents = frontGroup?.property?.("ADBE Vectors Group");
-    // 5 primitives + 1 fill + 1 stroke + 1 operator = 8 items
+
     expect(frontContents?.numProperties).toBe(8);
     expect(frontContents?.property?.(1)?.property?.("ADBE Vector Rect Roundness")?.value).toBe(20);
     expect(frontContents?.property?.(3)?.property?.("ADBE Vector Star Type")?.value).toBe(1);
@@ -6663,7 +6551,6 @@ describe("ae.shape_ops host, operators, conversion, layer styles, and batching (
     const env = createShapeOpsVmHarness(bundle);
     const shapeLayer = env.addExistingLayer("shape", "AllOps");
 
-    // Add a group first
     const grpRes = env.dispatch(AE_METHODS.SHAPE_OPS, {
       action: "add_group",
       layerIndex: 1,
@@ -6790,7 +6677,6 @@ describe("ae.shape_ops host, operators, conversion, layer styles, and batching (
     expect(zig?.property?.("ADBE Vector Zigzag Detail")?.value).toBe(9);
     expect(zig?.property?.("ADBE Vector Zigzag Points")?.value).toBe(2);
 
-    // Root-targeted operator when neither groupName nor groupIndex is provided
     const rootOpRes = env.dispatch(AE_METHODS.SHAPE_OPS, {
       action: "add_operator",
       layerIndex: 1,
@@ -6805,7 +6691,6 @@ describe("ae.shape_ops host, operators, conversion, layer styles, and batching (
     const env = createShapeOpsVmHarness(bundle);
     const shapeLayer = env.addExistingLayer("shape", "Stroked");
 
-    // Group without stroke -> set_stroke_style must fail with ERR_HOST_EXECUTION
     env.dispatch(AE_METHODS.SHAPE_OPS, {
       action: "add_group",
       layerIndex: 1,
@@ -6820,7 +6705,6 @@ describe("ae.shape_ops host, operators, conversion, layer styles, and batching (
     expect(noStrokeErr.ok).toBe(false);
     expect(noStrokeErr.error?.code).toBe("ERR_HOST_EXECUTION");
 
-    // Group with initial stroke & dashes -> update style and replace dashes
     env.dispatch(AE_METHODS.SHAPE_OPS, {
       action: "add_group",
       layerIndex: 1,
@@ -6915,7 +6799,6 @@ describe("ae.shape_ops host, operators, conversion, layer styles, and batching (
   it("Review Focus #2: isolates & restores selection on create_from_text (3781), create_from_vector (3973), and apply_layer_style (9000-9008), rejects wrong layer types, checks numLayers, and emits 3D/track-matte warnings", async () => {
     const bundle = await fs.readFile(hostBundlePath, "utf8");
 
-    // 1. Incompatible layer type rejected BEFORE touching selection or calling executeCommand
     const typeEnv = createShapeOpsVmHarness(bundle);
     const textLayer = typeEnv.addExistingLayer("text", "Title", { selected: true });
     const shapeLayer = typeEnv.addExistingLayer("shape", "Box", { selected: false });
@@ -6951,7 +6834,6 @@ describe("ae.shape_ops host, operators, conversion, layer styles, and batching (
     expect(camLayer.selected).toBe(false);
     expect(nullLayer.selected).toBe(false);
 
-    // 2. Valid create_from_text (3781) isolates selection, opens viewer, verifies numLayers increased, restores selection
     const textConv = typeEnv.dispatch(AE_METHODS.SHAPE_OPS, {
       action: "create_from_text",
       layerName: "Title",
@@ -6962,12 +6844,11 @@ describe("ae.shape_ops host, operators, conversion, layer styles, and batching (
     const parsedTextConv = AeShapeOpsResultSchema.parse(textConv.data);
     expect(parsedTextConv.layer.layerType).toBe("shape");
     expect(parsedTextConv.layer.name).toBe("Title Outlines");
-    // Original layers' selection restored!
+
     expect(textLayer.selected).toBe(true);
     expect(solidLayer.selected).toBe(true);
     expect(vectorLayer.selected).toBe(false);
 
-    // 3. Valid create_from_vector (3973)
     const vecConv = typeEnv.dispatch(AE_METHODS.SHAPE_OPS, {
       action: "create_from_vector",
       layerName: "Logo.ai",
@@ -6978,11 +6859,8 @@ describe("ae.shape_ops host, operators, conversion, layer styles, and batching (
     expect(solidLayer.selected).toBe(true);
     expect(vectorLayer.selected).toBe(false);
 
-    // 4. executeCommand fails to add a layer -> throws ERR_HOST_EXECUTION AND still restores selection
     const noOpEnv = createShapeOpsVmHarness(bundle, {
-      onExecuteCommand: () => {
-        // Does nothing — numLayers does not increase!
-      },
+      onExecuteCommand: () => {},
     });
     const t1 = noOpEnv.addExistingLayer("text", "Title", { selected: false });
     const s1 = noOpEnv.addExistingLayer("solid", "BG", { selected: true });
@@ -6995,7 +6873,6 @@ describe("ae.shape_ops host, operators, conversion, layer styles, and batching (
     expect(t1.selected).toBe(false);
     expect(s1.selected).toBe(true);
 
-    // 5. apply_layer_style (9000..9008): sets styleParams, emits 3D + Track Matte warnings, restores selection, rejects unknown styleParam
     const styleEnv = createShapeOpsVmHarness(bundle);
     const hero = styleEnv.addExistingLayer("shape", "Hero3DMatte", {
       selected: false,
@@ -7027,7 +6904,6 @@ describe("ae.shape_ops host, operators, conversion, layer styles, and batching (
     expect(dropShadowGrp?.property?.("dropShadow/opacity")?.value).toBe(55);
     expect(dropShadowGrp?.property?.("dropShadow/distance")?.value).toBe(14);
 
-    // Unknown styleParam throws ERR_INVALID_PARAMS and restores selection
     const badParamRes = styleEnv.dispatch(AE_METHODS.SHAPE_OPS, {
       action: "apply_layer_style",
       layerName: "Hero3DMatte",
@@ -7448,7 +7324,6 @@ function createScene3dVmHarness(
         return currentParent;
       },
       set parent(nextParent: MockScene3dLayer | null) {
-        // Mirror After Effects parent coordinate-space conversion (preserve world position)
         const worldBefore = getWorldPos(layer);
         currentParent = nextParent;
         const posP = transform.property("ADBE Position");
@@ -7700,7 +7575,6 @@ describe("ae.scene_3d host, camera rigs, lights, and comp 3D renderer (Task 2.3)
     const parsedOk = AeScene3dResultSchema.parse(okRes.data);
     expect(parsedOk.renderer).toBe("ADBE Ernst");
 
-    // Unsupported advanced_3d not in comp.renderers
     const errRes = env.dispatch(AE_METHODS.SCENE_3D, {
       action: "set_comp_renderer",
       renderer: "advanced_3d",
@@ -7709,7 +7583,7 @@ describe("ae.scene_3d host, camera rigs, lights, and comp 3D renderer (Task 2.3)
     expect(errRes.error?.code).toBe("ERR_HOST_EXECUTION");
     expect(errRes.error?.message).toContain("ADBE Advanced 3d");
     expect(errRes.error?.message).toContain("ADBE Ernst");
-    // Must not mutate comp.renderer or open another undo group
+
     expect(env.comp.renderer).toBe("ADBE Ernst");
     expect(env.undoEvents).toEqual(["begin:Pulse: ae.scene_3d", "end"]);
   });
@@ -7717,7 +7591,6 @@ describe("ae.scene_3d host, camera rigs, lights, and comp 3D renderer (Task 2.3)
   it("Task 3.0: set_comp_renderer('advanced_3d') picks ADBE Calder in AE 25.6+, falls back to ADBE Picasso when only Picasso is present, and defaults to ADBE Calder when comp.renderers is empty/missing", async () => {
     const bundle = await fs.readFile(hostBundlePath, "utf8");
 
-    // Case A: AE 25.6 live renderers list (ADBE Calder present)
     const calderEnv = createScene3dVmHarness(bundle, {
       renderer: "ADBE Advanced 3d",
       renderers: ["ADBE Advanced 3d", "ADBE Calder", "ADBE Ernst"],
@@ -7730,7 +7603,6 @@ describe("ae.scene_3d host, camera rigs, lights, and comp 3D renderer (Task 2.3)
     expect(calderEnv.comp.renderer).toBe("ADBE Calder");
     expect(AeScene3dResultSchema.parse(calderRes.data).renderer).toBe("ADBE Calder");
 
-    // Case B: Legacy AE beta renderers list (only ADBE Picasso present)
     const picassoEnv = createScene3dVmHarness(bundle, {
       renderer: "ADBE Advanced 3d",
       renderers: ["ADBE Advanced 3d", "ADBE Ernst", "ADBE Picasso"],
@@ -7743,7 +7615,6 @@ describe("ae.scene_3d host, camera rigs, lights, and comp 3D renderer (Task 2.3)
     expect(picassoEnv.comp.renderer).toBe("ADBE Picasso");
     expect(AeScene3dResultSchema.parse(picassoRes.data).renderer).toBe("ADBE Picasso");
 
-    // Case C: comp.renderers unavailable / empty -> defaults to ADBE Calder
     const emptyEnv = createScene3dVmHarness(bundle, {
       renderer: "ADBE Advanced 3d",
       renderers: [],
@@ -7774,7 +7645,6 @@ describe("ae.scene_3d host, camera rigs, lights, and comp 3D renderer (Task 2.3)
     const trickyName = 'Hero "Title" \\ 1';
     env.addExistingLayer("text", trickyName, { threeDLayer: true, position: [960, 540, 200] });
 
-    // Two-node camera with focalLength, DOF, focusOnLayerName, and lookAtLayerName
     const twoNodeRes = env.dispatch(AE_METHODS.SCENE_3D, {
       action: "setup_camera",
       createLayer: true,
@@ -7809,7 +7679,6 @@ describe("ae.scene_3d host, camera rigs, lights, and comp 3D renderer (Task 2.3)
     expect(poiExpr).toContain(`thisComp.layer(${expectedQuoted})`);
     expect(poiExpr).toContain("_t.toWorld(_t.anchorPoint);");
 
-    // One-node camera with fovDegrees, lookAtLayerName -> Orientation lookAt(), and pointOfInterest -> warning
     const oneNodeRes = env.dispatch(AE_METHODS.SCENE_3D, {
       action: "setup_camera",
       createLayer: true,
@@ -7841,7 +7710,6 @@ describe("ae.scene_3d host, camera rigs, lights, and comp 3D renderer (Task 2.3)
     const env = createScene3dVmHarness(bundle);
     const cam = env.addExistingLayer("camera", "Move Cam", { position: [960, 540, -1500] });
 
-    // Dolly +300 with lockPointOfInterest: false shifts both Position and POI
     const dollyRes = env.dispatch(AE_METHODS.SCENE_3D, {
       action: "camera_move",
       layerName: "Move Cam",
@@ -7874,7 +7742,6 @@ describe("ae.scene_3d host, camera rigs, lights, and comp 3D renderer (Task 2.3)
       expect(k.inEase?.[0]?.influence).toBeCloseTo(66.67, 2);
     }
 
-    // Truck with lockPointOfInterest: true leaves POI untouched
     const cam2 = env.addExistingLayer("camera", "Locked Cam", { position: [960, 540, -1500] });
     const truckRes = env.dispatch(AE_METHODS.SCENE_3D, {
       action: "camera_move",
@@ -7901,7 +7768,6 @@ describe("ae.scene_3d host, camera rigs, lights, and comp 3D renderer (Task 2.3)
     expect(pos2.keys[0]?.inInterp).toBe(env.KeyframeInterpolationTypeConst.LINEAR);
     expect(poi2.keys).toHaveLength(0);
 
-    // Waypoints with 3 spatial stops + optional zoom & focusDistance
     const cam3 = env.addExistingLayer("camera", "Waypoints Cam");
     const wpRes = env.dispatch(AE_METHODS.SCENE_3D, {
       action: "camera_move",
@@ -7970,8 +7836,6 @@ describe("ae.scene_3d host, camera rigs, lights, and comp 3D renderer (Task 2.3)
     expect(shakeNull.parent).toBe(pitchNull);
     expect(cam.parent).toBe(shakeNull);
 
-    // Verify shakeNull was parented to pitchNull BEFORE its local Position was written
-    // (preserving world pivot at cam [960, 540, -1500] relative to orbitCenter [960, 540, 100])
     expect(shakeNull._parentAtLastPosSet).toBe(pitchNull);
     expect(shakeNull._transform.property("ADBE Position")?.value).toEqual([0, 0, -1600]);
     expect(cam._transform.property("ADBE Position")?.value).toEqual([0, 0, 0]);
@@ -7984,7 +7848,6 @@ describe("ae.scene_3d host, camera rigs, lights, and comp 3D renderer (Task 2.3)
     expect(shakeNull._transform.property("ADBE Position")?.expression).toBe("wiggle(1.5, 10);");
     expect(shakeNull._transform.property("ADBE Rotate Z")?.expression).toBe("wiggle(1.5, 0.5);");
 
-    // Rack focus between two 3D layers
     env.addExistingLayer("text", "Near Layer", { threeDLayer: true, position: [960, 540, -500] });
     env.addExistingLayer("text", "Far Layer", { threeDLayer: true, position: [960, 540, 500] });
     const rackCam = env.addExistingLayer("camera", "Rack Cam", { position: [960, 540, -1500] });
@@ -8011,7 +7874,6 @@ describe("ae.scene_3d host, camera rigs, lights, and comp 3D renderer (Task 2.3)
     const bundle = await fs.readFile(hostBundlePath, "utf8");
     const env = createScene3dVmHarness(bundle);
 
-    // Full spot light
     const spotRes = env.dispatch(AE_METHODS.SCENE_3D, {
       action: "setup_light",
       createLayer: true,
@@ -8045,7 +7907,6 @@ describe("ae.scene_3d host, camera rigs, lights, and comp 3D renderer (Task 2.3)
     expect(spot._lightOpts?.property("ADBE Light falloffStart")?.value).toBe(400);
     expect(spot._lightOpts?.property("ADBE Light falloffDistance")?.value).toBe(1200);
 
-    // Ambient light: skips shadows, cone, falloff, radius, falloffDistance, pointOfInterest with warnings
     const ambRes = env.dispatch(AE_METHODS.SCENE_3D, {
       action: "setup_light",
       createLayer: true,
@@ -8069,12 +7930,11 @@ describe("ae.scene_3d host, camera rigs, lights, and comp 3D renderer (Task 2.3)
     const amb = env.layers.find((l) => l.name === "Ambient Fill")!;
     expect(amb.lightType).toBe(env.LightTypeConst.AMBIENT);
     expect(amb._lightOpts?.property("ADBE Light Intensity")?.value).toBe(35);
-    // Must not have mutated shadow/cone/falloff on ambient light
+
     expect(amb._lightOpts?.property("ADBE Casts Shadows")?.value).toBe(0);
     expect(amb._lightOpts?.property("ADBE Light Cone Angle")?.value).toBe(90);
     expect(amb._lightOpts?.property("ADBE Light falloffType")?.value).toBe(1);
 
-    // Point light: supports shadows & falloff, skips coneAngle/coneFeather/pointOfInterest with warnings
     const ptRes = env.dispatch(AE_METHODS.SCENE_3D, {
       action: "setup_light",
       createLayer: true,
@@ -8100,7 +7960,6 @@ describe("ae.scene_3d host, camera rigs, lights, and comp 3D renderer (Task 2.3)
     const bundle = await fs.readFile(hostBundlePath, "utf8");
     const env = createScene3dVmHarness(bundle);
 
-    // 1. Creating a parallel light with falloff, radius, and falloffDistance
     const createRes = env.dispatch(AE_METHODS.SCENE_3D, {
       action: "setup_light",
       createLayer: true,
@@ -8134,7 +7993,6 @@ describe("ae.scene_3d host, camera rigs, lights, and comp 3D renderer (Task 2.3)
     expect(parallel._lightOpts?.property("ADBE Light falloffStart")?.value).toBe(500);
     expect(parallel._lightOpts?.property("ADBE Light falloffDistance")?.value).toBe(500);
 
-    // 2. Existing parallel light where writing hidden falloff properties throws -> must never call setValue
     for (const matchName of [
       "ADBE Light falloffType",
       "ADBE Light falloffStart",
@@ -8489,7 +8347,7 @@ describe("AE rich text characterRanges, ae.list_fonts, and ae.sample_comp (Task 
           technology: "TRUETYPE",
           isSubstitute: false,
         },
-        // Duplicate postScriptName should be deduplicated
+
         {
           postScriptName: "Inter-Bold",
           familyName: "Inter",
@@ -8607,7 +8465,6 @@ describe("AE rich text characterRanges, ae.list_fonts, and ae.sample_comp (Task 
   it("Review Focus #1: ae.style_text applies characterRanges (index & substring+occurrence) and guards AE < 24.3 & bounds before setValue", async () => {
     const bundle = await fs.readFile(hostBundlePath, "utf8");
 
-    // 1. Happy path: base styles + index range + substring occurrence 2
     const env = createRichTextAndSampleHarness(bundle);
     const res = env.dispatch(AE_METHODS.STYLE_TEXT, {
       layerIndex: 1,
@@ -8663,7 +8520,7 @@ describe("AE rich text characterRanges, ae.list_fonts, and ae.sample_comp (Task 
       horizontalScale: 110,
       verticalScale: 95,
     });
-    // "Hello Pulse Studio Pulse" -> 2nd "Pulse" starts at index 19, ends at 24
+
     expect(env.createdRanges[1]).toMatchObject({
       startIndex: 19,
       endIndex: 24,
@@ -8672,7 +8529,6 @@ describe("AE rich text characterRanges, ae.list_fonts, and ae.sample_comp (Task 
       smallCaps: true,
     });
 
-    // 2. characterRanges alone (no top-level styles)
     const rangesOnlyEnv = createRichTextAndSampleHarness(bundle);
     const rangesOnlyRes = rangesOnlyEnv.dispatch(AE_METHODS.STYLE_TEXT, {
       layerIndex: 1,
@@ -8682,7 +8538,6 @@ describe("AE rich text characterRanges, ae.list_fonts, and ae.sample_comp (Task 
     expect(AeStyleTextResultSchema.parse(rangesOnlyRes.data).characterRangesApplied).toBe(1);
     expect(rangesOnlyEnv.getSetValueCalls()).toBe(1);
 
-    // 3. AE < 24.3 (missing doc.characterRange) -> ERR_HOST_EXECUTION without mutating sourceTextProp
     const legacyEnv = createRichTextAndSampleHarness(bundle, { supportsCharacterRange: false });
     const legacyRes = legacyEnv.dispatch(AE_METHODS.STYLE_TEXT, {
       layerIndex: 1,
@@ -8694,7 +8549,6 @@ describe("AE rich text characterRanges, ae.list_fonts, and ae.sample_comp (Task 
     expect(legacyEnv.getSetValueCalls()).toBe(0);
     expect(legacyEnv.undoEvents).toEqual(["begin:Pulse: ae.style_text", "end"]);
 
-    // 4. Out-of-bounds indices -> ERR_INVALID_PARAMS BEFORE setValue
     const oobEnv = createRichTextAndSampleHarness(bundle, { initialText: "Short" });
     const oobRes = oobEnv.dispatch(AE_METHODS.STYLE_TEXT, {
       layerIndex: 1,
@@ -8705,7 +8559,6 @@ describe("AE rich text characterRanges, ae.list_fonts, and ae.sample_comp (Task 
     expect(oobRes.error?.code).toBe("ERR_INVALID_PARAMS");
     expect(oobEnv.getSetValueCalls()).toBe(0);
 
-    // 5. Unmatched substring or occurrence out of range -> ERR_INVALID_PARAMS BEFORE setValue
     const unmatchedEnv = createRichTextAndSampleHarness(bundle, { initialText: "Hello Pulse" });
     const unmatchedRes = unmatchedEnv.dispatch(AE_METHODS.STYLE_TEXT, {
       layerIndex: 1,
@@ -8727,7 +8580,6 @@ describe("AE rich text characterRanges, ae.list_fonts, and ae.sample_comp (Task 
   it("Review Focus #2: ae.list_fonts flattens 2D allFonts, deduplicates by postScriptName, filters substitutes/search/family, paginates, and degrades gracefully", async () => {
     const bundle = await fs.readFile(hostBundlePath, "utf8");
 
-    // 2D nested array, default exclude substitutes, deduplicate Inter-Bold
     const env2d = createRichTextAndSampleHarness(bundle, { fontsMode: "nested2d" });
     const resDefault = env2d.dispatch(AE_METHODS.LIST_FONTS, {});
     expect(resDefault.ok).toBe(true);
@@ -8742,14 +8594,12 @@ describe("AE rich text characterRanges, ae.list_fonts, and ae.sample_comp (Task 
     expect(parsedDefault.nextOffset).toBeNull();
     expect(env2d.undoEvents).toEqual([]);
 
-    // includeSubstitutes: true
     const resWithSubs = env2d.dispatch(AE_METHODS.LIST_FONTS, { includeSubstitutes: true });
     expect(resWithSubs.ok).toBe(true);
     const parsedSubs = AeListFontsResultSchema.parse(resWithSubs.data);
     expect(parsedSubs.totalCount).toBe(4);
     expect(parsedSubs.fonts.some((f) => f.postScriptName === "MissingFont-Sub")).toBe(true);
 
-    // family + search + pagination
     const resFamily = env2d.dispatch(AE_METHODS.LIST_FONTS, {
       family: "inter",
       offset: 0,
@@ -8767,13 +8617,11 @@ describe("AE rich text characterRanges, ae.list_fonts, and ae.sample_comp (Task 
       AeListFontsResultSchema.parse(resSearch.data).fonts.map((f) => f.postScriptName),
     ).toEqual(["Roboto-Medium"]);
 
-    // Flat array tolerance
     const envFlat = createRichTextAndSampleHarness(bundle, { fontsMode: "flat" });
     const resFlat = envFlat.dispatch(AE_METHODS.LIST_FONTS, {});
     expect(resFlat.ok).toBe(true);
     expect(AeListFontsResultSchema.parse(resFlat.data).totalCount).toBe(3);
 
-    // Unavailable app.fonts graceful fallback
     const envMissing = createRichTextAndSampleHarness(bundle, { fontsMode: "missing" });
     const resMissing = envMissing.dispatch(AE_METHODS.LIST_FONTS, {});
     expect(resMissing.ok).toBe(true);
@@ -8805,12 +8653,12 @@ describe("AE rich text characterRanges, ae.list_fonts, and ae.sample_comp (Task 
     expect(parsed.compName).toBe("RichComp");
     expect(parsed.times).toEqual([0, 2, 5]);
     expect(parsed.samples).toHaveLength(3);
-    // Default collects enabled layers only (layers 1 & 2, excluding disabled layer 3)
+
     expect(parsed.samples[0]!.layers.map((l) => l.layerIndex)).toEqual([1, 2]);
-    // At t=0: layer 1 active (0..5), layer 2 inactive (1..4)
+
     expect(parsed.samples[0]!.layers[0]!.active).toBe(true);
     expect(parsed.samples[0]!.layers[1]!.active).toBe(false);
-    // At t=2: both active; layer 1 Position = [300, 200], Opacity = 100
+
     expect(parsed.samples[1]!.layers[0]!.active).toBe(true);
     expect(parsed.samples[1]!.layers[1]!.active).toBe(true);
     expect(parsed.samples[1]!.layers[0]!.properties[0]).toEqual({
@@ -8821,14 +8669,13 @@ describe("AE rich text characterRanges, ae.list_fonts, and ae.sample_comp (Task 
       path: ["ADBE Effect Parade", "NonExistent"],
       missing: true,
     });
-    // Child layer compBounds at t=2 reflects parent transform (parent at [300,200], scale [120,120] -> child local [50,80] becomes [300+60, 200+96] = [360, 296])
+
     expect(parsed.samples[1]!.layers[1]!.compBounds?.left).toBeCloseTo(360, 4);
     expect(parsed.samples[1]!.layers[1]!.compBounds?.top).toBeCloseTo(296, 4);
-    // At t=5: layer 1 inactive because t < outPoint is strict (5 < 5 is false)
+
     expect(parsed.samples[2]!.layers[0]!.active).toBe(false);
     expect(env.undoEvents).toEqual([]);
 
-    // preExpression: true evaluates pre-expression value ([100 + 2*50, 200] = [200, 200])
     const preRes = env.dispatch(AE_METHODS.SAMPLE_COMP, {
       times: [2],
       layerIndices: [1],
@@ -8839,7 +8686,6 @@ describe("AE rich text characterRanges, ae.list_fonts, and ae.sample_comp (Task 
     const parsedPre = AeSampleCompResultSchema.parse(preRes.data);
     expect(parsedPre.samples[0]!.layers[0]!.properties[0]?.value).toEqual([200, 200]);
 
-    // Out-of-range explicit layerIndex throws ERR_HOST_EXECUTION
     const badIdxRes = env.dispatch(AE_METHODS.SAMPLE_COMP, {
       times: [0],
       layerIndices: [99],
@@ -8847,7 +8693,6 @@ describe("AE rich text characterRanges, ae.list_fonts, and ae.sample_comp (Task 
     expect(badIdxRes.ok).toBe(false);
     expect(badIdxRes.error?.code).toBe("ERR_HOST_EXECUTION");
 
-    // > 50 enabled layers truncates to 50 with a warning
     const bigEnv = createRichTextAndSampleHarness(bundle, { extraEnabledLayers: 52 });
     const bigRes = bigEnv.dispatch(AE_METHODS.SAMPLE_COMP, {
       times: [0],
@@ -9415,13 +9260,13 @@ describe("AE Expanded Deterministic Motion Proofing (Task 2.5)", () => {
           left: 0,
           top: 0,
           width: 200,
-          // Layers #11 and #12 have small visual height (< 23.76px) to verify sourceRectAtTime fallback!
+
           height: isBeyondCap ? 16 : 60,
         },
         textDoc: {
           text:
             i === 2 ? "This sentence has way too many characters for a tiny visible window!" : "Hi",
-          // Layer #1 has small fontSize (< 23.76px) caught via single-shot doc read
+
           fontSize: i === 1 ? 18 : 48,
         },
       });
@@ -9451,7 +9296,6 @@ describe("AE Expanded Deterministic Motion Proofing (Task 2.5)", () => {
     expect(env.textDocReadCounts.get(12)).toBe(0);
     expect(totalValueAtTimeCalls).toBe(0);
 
-    // Layers #1, #11, and #12 all emit small_text (#1 via fontSize, #11 & #12 via sourceRectAtTime!)
     const smallTextLayers = batchResult.reviewFindings
       .filter((f) => f.code === "small_text")
       .map((f) => f.layerIndex);
@@ -9464,7 +9308,6 @@ describe("AE Expanded Deterministic Motion Proofing (Task 2.5)", () => {
   it("Review Focus #5: preserves all 5 legacy reviewMotion checks and uses shared 2D affine computeLayerCompBounds for rotated/scaled/parented bbox_clipping and bbox_overlap", async () => {
     const bundle = await fs.readFile(hostBundlePath, "utf8");
 
-    // 1. Legacy 5 checks parity
     const legacyEnv = createProofingVmHarness(
       bundle,
       [
@@ -9519,18 +9362,16 @@ describe("AE Expanded Deterministic Motion Proofing (Task 2.5)", () => {
     expect(legacyCodes).toContain("linear_only_keyframes");
     expect(legacyCodes).toContain("expression_error");
     expect(legacyCodes).toContain("unison_start_times");
-    // Unparented off-screen solid should NOT double-emit bbox_clipping
+
     expect(
       legacyResult.reviewFindings.filter(
         (f) => f.code === "bbox_clipping" && f.layerName === "Offscreen",
       ),
     ).toHaveLength(0);
 
-    // 2. Rotated/scaled/parented bbox_clipping + bbox_overlap via shared computeLayerCompBounds
     const affineEnv = createProofingVmHarness(
       bundle,
       [
-        // Layer 1: Rotated 45° + scaled 200% shape near right edge (position inside comp [1800, 540], bounds extend > 1920!)
         {
           index: 1,
           name: "RotatedEdgeShape",
@@ -9544,7 +9385,7 @@ describe("AE Expanded Deterministic Motion Proofing (Task 2.5)", () => {
           collapseTransformation: true,
           localRect: { left: 0, top: 0, width: 120, height: 80 },
         },
-        // Layer 2: Parent null at [500, 400] rotated 90° and scaled 200%
+
         {
           index: 2,
           name: "RigNull",
@@ -9555,7 +9396,7 @@ describe("AE Expanded Deterministic Motion Proofing (Task 2.5)", () => {
           scale: { value: [200, 200] },
           rotation: { value: 90 },
         },
-        // Layer 3: Parented text (local pos [50, 0] -> rotated 90° & scaled 2x around [500,400] => comp [500, 500], rect extends to y=500..700, x=380..500)
+
         {
           index: 3,
           name: "ParentedTextA",
@@ -9568,7 +9409,7 @@ describe("AE Expanded Deterministic Motion Proofing (Task 2.5)", () => {
           localRect: { left: 0, top: 0, width: 100, height: 60 },
           textDoc: { text: "Title A", fontSize: 48 },
         },
-        // Layer 4: Static text sitting directly over ParentedTextA's transformed comp bounds ([380..500, 500..700])
+
         {
           index: 4,
           name: "StaticTextB",
@@ -9580,7 +9421,7 @@ describe("AE Expanded Deterministic Motion Proofing (Task 2.5)", () => {
           localRect: { left: 0, top: 0, width: 100, height: 120 },
           textDoc: { text: "Title B", fontSize: 48 },
         },
-        // Layer 5: Non-overlapping time text at exact same position as StaticTextB (must NOT trigger bbox_overlap)
+
         {
           index: 5,
           name: "LaterTextC",
@@ -9592,7 +9433,7 @@ describe("AE Expanded Deterministic Motion Proofing (Task 2.5)", () => {
           localRect: { left: 0, top: 0, width: 100, height: 120 },
           textDoc: { text: "Title C", fontSize: 48 },
         },
-        // Layer 6: Zero-opacity text over StaticTextB (must NOT trigger bbox_overlap)
+
         {
           index: 6,
           name: "HiddenOpacityTextD",
@@ -9605,7 +9446,7 @@ describe("AE Expanded Deterministic Motion Proofing (Task 2.5)", () => {
           localRect: { left: 0, top: 0, width: 100, height: 120 },
           textDoc: { text: "Title D", fontSize: 48 },
         },
-        // Layer 7: Parent null near left edge pushing parented child past left=-1
+
         {
           index: 7,
           name: "LeftEdgeParent",
@@ -9614,7 +9455,7 @@ describe("AE Expanded Deterministic Motion Proofing (Task 2.5)", () => {
           outPoint: 5,
           position: { value: [20, 300] },
         },
-        // Layer 8: Parented text whose local pos [10, 0] is positive, rotated 180° so rect extends to x = -70 (< -1)
+
         {
           index: 8,
           name: "ParentedClippedText",
@@ -9649,8 +9490,6 @@ describe("AE Expanded Deterministic Motion Proofing (Task 2.5)", () => {
   it("detects all remaining expanded proofing checks: layer_flag_left_on, motion_blur_mismatch, upscaled_vector_no_collapse, insufficient_read_time, empty_boundary_frame, and dead_air_hold", async () => {
     const bundle = await fs.readFile(hostBundlePath, "utf8");
 
-    // A. Flags (including disabled shy/locked), motionBlur mismatch (compBlur=false), upscaled vector no collapse,
-    // insufficient_read_time, empty_boundary_frame (both first and last frame), dead_air_hold
     const envA = createProofingVmHarness(
       bundle,
       [
@@ -9737,8 +9576,6 @@ describe("AE Expanded Deterministic Motion Proofing (Task 2.5)", () => {
     expect(deadAir.length).toBeGreaterThanOrEqual(1);
     expect(deadAir[0]!.severity).toBe("info");
 
-    // B. comp.motionBlur = true + animated layer with motionBlur = false -> motion_blur_mismatch;
-    // expressionEnabled across full comp -> NO dead_air_hold; full coverage -> NO empty_boundary_frame
     const envB = createProofingVmHarness(
       bundle,
       [
@@ -9918,7 +9755,6 @@ describe("Task 3.0 AE 25.6 live-verified reliability host fixes", () => {
     vm.runInContext(bundle, vmCtx);
     const dispatch = vmCtx.__pulseAeDispatch as (payload: string) => string;
 
-    // 1. Safe no-op when canSetCollapseTransformation === false and requested value matches current (true === true)
     const noopRes = JSON.parse(
       dispatch(
         JSON.stringify({
@@ -9936,7 +9772,6 @@ describe("Task 3.0 AE 25.6 live-verified reliability host fixes", () => {
     expect(noopRes.data?.warnings?.length).toBeGreaterThan(0);
     expect(undoEvents).toEqual(["begin:Pulse: ae.modify_layer", "end"]);
 
-    // 2. Throws clear ERR_HOST_EXECUTION when canSetCollapseTransformation === false and requested value differs (false !== true)
     const mismatchRes = JSON.parse(
       dispatch(
         JSON.stringify({
@@ -9959,7 +9794,6 @@ describe("Task 3.0 AE 25.6 live-verified reliability host fixes", () => {
       "end",
     ]);
 
-    // 3. Normal toggle succeeds when canSetCollapseTransformation === true
     const okRes = JSON.parse(
       dispatch(
         JSON.stringify({
@@ -10115,7 +9949,6 @@ describe("Task 3.0 AE 25.6 live-verified reliability host fixes", () => {
     vm.runInContext(bundle, vmCtx);
     const dispatch = vmCtx.__pulseAeDispatch as (payload: string) => string;
 
-    // 1. Default replaceKeyframes: false preserves existing keyframes (appends 2.0s)
     const preserveRes = JSON.parse(
       dispatch(
         JSON.stringify({
@@ -10133,7 +9966,6 @@ describe("Task 3.0 AE 25.6 live-verified reliability host fixes", () => {
     expect(keyframes).toHaveLength(4);
     expect(preserveRes.data?.applied.keyframesRemoved).toBeUndefined();
 
-    // 2. replaceKeyframes: true removes all 4 existing keys highest-index-first (4, 3, 2, 1) before writing 2 new keys
     const replaceRes = JSON.parse(
       dispatch(
         JSON.stringify({
@@ -10159,7 +9991,6 @@ describe("Task 3.0 AE 25.6 live-verified reliability host fixes", () => {
     expect(replaceRes.data?.applied.keyframesSet).toBe(2);
     expect(replaceRes.data?.applied.keyframesRemoved).toBe(4);
 
-    // 3. replaceKeyframes: true with static value clears remaining 2 keys and writes static value
     removedOrder.length = 0;
     const clearToStaticRes = JSON.parse(
       dispatch(

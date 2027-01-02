@@ -747,7 +747,6 @@ export function handleShapeOps(
   params: Record<string, unknown>,
   options?: UndoGroupOptions,
 ): Record<string, unknown> {
-  // Review Focus #1: refuse unscriptable gradient vector fills/strokes BEFORE any comp resolution, mutation, or undo group
   assertNoUnscriptableGradient(params);
 
   var action = typeof params.action === "string" ? params.action : "";
@@ -994,7 +993,6 @@ export function handleShapeOps(
     var srcLayer = resolveLayer(comp, params as LayerSelector);
     var srcType = detectLayerType(srcLayer);
 
-    // Review Focus #2: reject incompatible layer types BEFORE touching selection or opening undo group
     if (action === "create_from_text" && srcType !== "text") {
       throw makeHostError(
         "ERR_INVALID_PARAMS",

@@ -240,11 +240,6 @@ function extractUndoStackIndex(result: unknown): number | null {
   return null;
 }
 
-/**
- * Coordinates the Premiere Pro `PulsePanelServer` (`127.0.0.1:19421`), DPAPI/injected
- * secret store, pairing lifecycle, Confirm Mode approval queue, guarded undo stack
- * tracking, and immutable UI snapshots for React.
- */
 export class PremierePanelRuntime {
   private readonly adapter: HostAdapter;
   private readonly secretStore: SecretStore;
@@ -358,9 +353,7 @@ export class PremierePanelRuntime {
     for (const listener of this.listeners) {
       try {
         listener();
-      } catch {
-        // Isolate subscriber errors from runtime state updates.
-      }
+      } catch {}
     }
   }
 
@@ -890,10 +883,6 @@ export class PremierePanelRuntime {
     }
   }
 
-  /**
-   * Enumerates Premiere Pro QE effects/transitions plus local `.mogrt` templates, Lumetri LUTs,
-   * and read-only `.prfpset` presets and projects them onto `AeEffectInfo[]` for the Plugins tab.
-   */
   async rescanEffects(): Promise<AeEffectInfo[]> {
     const epoch = this.lifecycleEpoch;
     this.updateSnapshot({ isScanningEffects: true });
@@ -1021,9 +1010,7 @@ export class PremierePanelRuntime {
         if (freshIndex !== null) {
           expectedUndoStackIndex = freshIndex;
         }
-      } catch {
-        // Fall back to lastKnownUndoStackIndex if timeline state query fails.
-      }
+      } catch {}
 
       if (expectedUndoStackIndex === null) {
         throw new PulseError(

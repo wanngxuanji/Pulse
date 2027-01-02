@@ -143,11 +143,6 @@ async function resolveRealpathOrNearestAncestor(targetPath: string): Promise<str
   }
 }
 
-/**
- * Verifies that a project-scope MCP config path (and its `.bak` sibling) stays
- * strictly inside `projectDir` both lexically and after resolving symlinks/junctions
- * on any existing parent directory or leaf file.
- */
 async function assertProjectMcpConfigContainment(
   candidatePath: string,
   projectDir: string,
@@ -208,13 +203,6 @@ async function assertProjectMcpConfigContainment(
   }
 }
 
-/**
- * Orchestrates Pulse setup: CEP deployment, Windows/macOS CSXS debug flags, safe atomic
- * MCP config merges, and Pulse skill installation.
- *
- * Defaults strictly to `scope: "project"` so user-global agent configs are never
- * modified unless `--scope user` is explicitly requested.
- */
 export async function runSetup(options: SetupOptions = {}): Promise<SetupResult> {
   const parsedRuntime = PremiereRuntimeSchema.safeParse(options.runtime ?? "cep");
   if (!parsedRuntime.success) {
@@ -355,9 +343,6 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
       configPath: resolveMcpConfigPath(client, scope, paths.projectDir, paths.homeDir),
     }));
 
-    // Fail-closed isolation invariant: in project scope, verify ALL target paths
-    // (including parent-directory symlinks/junctions and leaf/backup symlinks) stay
-    // strictly inside projectDir BEFORE writing any config file.
     if (scope === "project") {
       const realProjectDir = await resolveRealpathOrNearestAncestor(paths.projectDir);
       for (const { configPath } of clientTargets) {
@@ -411,7 +396,6 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
   };
 }
 
-/** Formats a human-readable summary of `runSetup`. */
 export function formatSetupResult(result: SetupResult): string {
   const lines: string[] = [];
   lines.push(

@@ -60,20 +60,9 @@ async function statRegularFileSize(filePath: string): Promise<number | null> {
 }
 
 async function cleanupBatchFiles(filePaths: readonly string[]): Promise<void> {
-  await Promise.all(
-    filePaths.map((target) =>
-      fs.rm(target, { force: true }).catch(() => {
-        // Ignore cleanup errors so primary failure is preserved
-      }),
-    ),
-  );
+  await Promise.all(filePaths.map((target) => fs.rm(target, { force: true }).catch(() => {})));
 }
 
-/**
- * Captures multiple video keyframes in a single multi-`-ss` FFmpeg invocation,
- * falling back to per-frame captures ONLY for missing/empty frames and enforcing
- * strict per-frame and total byte-size caps with fail-closed cleanup.
- */
 export async function captureKeyframesBatch(
   runner: FfmpegRunner,
   filePath: string,
@@ -157,7 +146,6 @@ export async function captureKeyframesBatch(
     path.join(resolvedOutputDir, `${filenamePrefix}_${String(i).padStart(3, "0")}.png`),
   );
 
-  // Remove any pre-existing files at target paths so stale data cannot masquerade as fresh output
   await cleanupBatchFiles(outputPaths);
 
   const runOpts: RunOptions = {
@@ -165,8 +153,6 @@ export async function captureKeyframesBatch(
     ...(opts?.signal !== undefined ? { signal: opts.signal } : {}),
   };
 
-  // Single-call multi--ss FFmpeg invocation:
-  // ["-y", "-ss", t0, "-i", filePath, ..., "-map", "0:v:0", "-frames:v", "1", ...scaleArgs, out0, ...]
   const batchArgs: string[] = ["-y"];
   for (let i = 0; i < sanitizedTimes.length; i += 1) {
     batchArgs.push("-ss", sanitizedTimes[i]!, "-i", filePath);
@@ -181,7 +167,6 @@ export async function captureKeyframesBatch(
   try {
     await runner.runFfmpeg(batchArgs, runOpts);
   } catch (err) {
-    // Discard any partial/truncated files written before a failed batch exit
     await cleanupBatchFiles(outputPaths);
     if (opts?.signal?.aborted || isFatalRunnerError(err)) {
       throw err;
@@ -193,7 +178,6 @@ export async function captureKeyframesBatch(
     );
   }
 
-  // Inspect outputs and run per-frame fallback ONLY for missing or zero-byte frames
   const missingIndices: number[] = [];
   for (let i = 0; i < outputPaths.length; i += 1) {
     const size = await statRegularFileSize(outputPaths[i]!);
@@ -275,7 +259,6 @@ export async function captureKeyframesBatch(
     }
   }
 
-  // Verify every frame exists, is non-empty, and satisfies per-frame and total byte caps
   const frames: CapturedKeyframeEntry[] = [];
   let totalBytes = 0;
 

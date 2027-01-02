@@ -315,22 +315,18 @@ describe("@pulse/protocol M3 Premiere discovery/co-editor contracts", () => {
     expect(batch.autoCheckpoint).toBe(false);
     expect(batch.stopOnError).toBe(true);
 
-    // Reject empty steps
     expect(() => PremiereBatchExecuteParamsSchema.parse({ steps: [] })).toThrow();
 
-    // Reject > 50 steps
     const steps51 = Array.from({ length: 51 }, (_, i) => ({
       method: "premiere.razor_timeline",
       params: { timeSec: i + 1 },
     }));
     expect(() => PremiereBatchExecuteParamsSchema.parse({ steps: steps51 })).toThrow();
 
-    // Accept exactly 50 steps
     expect(
       PremiereBatchExecuteParamsSchema.parse({ steps: steps51.slice(0, 50) }).steps,
     ).toHaveLength(50);
 
-    // Reject nested premiere.batch_execute
     expect(() =>
       PremiereBatchStepSchema.parse({
         method: "premiere.batch_execute",
@@ -338,7 +334,6 @@ describe("@pulse/protocol M3 Premiere discovery/co-editor contracts", () => {
       }),
     ).toThrow();
 
-    // Reject non-premiere method
     expect(() =>
       PremiereBatchStepSchema.parse({
         method: "ae.add_layer",
@@ -379,7 +374,6 @@ describe("@pulse/protocol M3 After Effects Pro Motion contracts", () => {
   });
 
   it("upgrades AeAddLayerParamsSchema while preserving M1 backward compatibility", () => {
-    // M1 backward-compatible payload
     const m1Text = AeAddLayerParamsSchema.parse({
       kind: "text",
       name: "Hero Title",
@@ -387,7 +381,6 @@ describe("@pulse/protocol M3 After Effects Pro Motion contracts", () => {
     });
     expect(m1Text.kind).toBe("text");
 
-    // New M3 layer kinds and options
     const camera = AeAddLayerParamsSchema.parse({
       kind: "camera",
       name: "Main Cam",
@@ -465,7 +458,6 @@ describe("@pulse/protocol M3 After Effects Pro Motion contracts", () => {
     expect(springParams.propertyPath[0]).toBe(1);
     expect(springParams.interp).toBe("spring");
 
-    // Reject 0 or negative or float indices in propertyPath
     expect(() =>
       AeSetPropertyParamsSchema.parse({
         propertyPath: [0, "ADBE Opacity"],
@@ -502,18 +494,15 @@ describe("@pulse/protocol M3 After Effects Pro Motion contracts", () => {
   });
 
   it("upgrades AeApplyEffectParamsSchema for actions, inline params, and .ffx presets", () => {
-    // M1 backward compat: add with matchName
     const m1Add = AeApplyEffectParamsSchema.parse({ matchName: "ADBE Glow2" });
     expect(m1Add.action).toBe("add");
 
-    // Preset .ffx (case-insensitive)
     const presetAdd = AeApplyEffectParamsSchema.parse({
       layerIndex: 1,
       presetPath: "C:/Presets/FadeIn.FFX",
     });
     expect(presetAdd.action).toBe("add");
 
-    // Reject non-.ffx presetPath
     expect(() =>
       AeApplyEffectParamsSchema.parse({
         layerIndex: 1,
@@ -521,7 +510,6 @@ describe("@pulse/protocol M3 After Effects Pro Motion contracts", () => {
       }),
     ).toThrow();
 
-    // Non-add actions with effectIndex
     expect(
       AeApplyEffectParamsSchema.parse({
         layerIndex: 1,
@@ -539,7 +527,6 @@ describe("@pulse/protocol M3 After Effects Pro Motion contracts", () => {
       }).params,
     ).toEqual({ Blurriness: 18 });
 
-    // Reject set without params
     expect(() =>
       AeApplyEffectParamsSchema.parse({
         layerIndex: 1,
@@ -548,10 +535,8 @@ describe("@pulse/protocol M3 After Effects Pro Motion contracts", () => {
       }),
     ).toThrow();
 
-    // Reject add with nothing identifying effect or preset
     expect(() => AeApplyEffectParamsSchema.parse({ layerIndex: 1 })).toThrow();
 
-    // Reject remove without effectIndex / matchName / displayName
     expect(() => AeApplyEffectParamsSchema.parse({ layerIndex: 1, action: "remove" })).toThrow();
 
     const res = AeApplyEffectResultSchema.parse({
@@ -574,13 +559,11 @@ describe("@pulse/protocol M3 After Effects Pro Motion contracts", () => {
     expect(sheet.times).toEqual([0, 1, 2, 3]);
     expect(sheet.columns).toBe(2);
 
-    // Reject empty times and > 9 times
     expect(() => AeCaptureFrameParamsSchema.parse({ times: [] })).toThrow();
     expect(() =>
       AeCaptureFrameParamsSchema.parse({ times: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] }),
     ).toThrow();
 
-    // Reject invalid columns
     expect(() => AeCaptureFrameParamsSchema.parse({ times: [0, 1], columns: 0 })).toThrow();
     expect(() => AeCaptureFrameParamsSchema.parse({ times: [0, 1], columns: 5 })).toThrow();
 
@@ -878,7 +861,6 @@ describe("@pulse/protocol M3 Skills & Learning contracts", () => {
     expect(refBreakdown.schemaVersion).toBe(1);
     expect(refBreakdown.warnings).toEqual([]);
 
-    // Reject invalid provenance fingerprint
     expect(() =>
       ReferenceBreakdownTelemetrySchema.parse({
         ...refBreakdown,
@@ -886,7 +868,6 @@ describe("@pulse/protocol M3 Skills & Learning contracts", () => {
       }),
     ).toThrow();
 
-    // Reject unknown field (.strict())
     expect(() =>
       ReferenceBreakdownTelemetrySchema.parse({
         ...refBreakdown,

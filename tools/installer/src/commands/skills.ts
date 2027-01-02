@@ -35,7 +35,6 @@ export interface SkillsInstallCommandOptions {
   dryRun?: boolean;
 }
 
-/** Lists available Pulse skills from the local skills catalog. */
 export async function runSkillsList(options: SkillsListOptions = {}): Promise<SkillsListResult> {
   const paths = resolvePulsePaths({ repoRoot: options.repoRoot });
   const skillsRoot = options.skillsRoot ? path.resolve(options.skillsRoot) : paths.skillsRoot;
@@ -43,11 +42,6 @@ export async function runSkillsList(options: SkillsListOptions = {}): Promise<Sk
   return { skillsRoot, skills };
 }
 
-/**
- * Installs Pulse skills into target agent directories via `@pulse/skill-manager`.
- * Defaults strictly to `scope: "project"` so user-global directories are untouched
- * unless `scope: "user"` is explicitly specified.
- */
 export async function runSkillsInstall(
   options: SkillsInstallCommandOptions = {},
 ): Promise<SkillInstallResult> {
@@ -91,7 +85,6 @@ export async function runSkillsInstall(
   });
 }
 
-/** Formats a human-readable skill catalog list. */
 export function formatSkillsList(result: SkillsListResult): string {
   if (result.skills.length === 0) {
     return `No skills found in ${result.skillsRoot}\n`;
@@ -104,7 +97,6 @@ export function formatSkillsList(result: SkillsListResult): string {
   return `${lines.join("\n")}\n`;
 }
 
-/** Formats a human-readable summary of `runSkillsInstall`. */
 export function formatSkillsInstall(result: SkillInstallResult): string {
   const lines: string[] = [
     `Pulse skills install ${result.dryRun ? "(dry-run) " : ""}complete [scope=${result.scope}]:`,

@@ -301,8 +301,8 @@ function encodeOpaqueRgbaPng(width: number, height: number, rgba: Buffer): Buffe
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(width, 0);
   ihdr.writeUInt32BE(height, 4);
-  ihdr[8] = 8; // bit depth
-  ihdr[9] = 6; // RGBA
+  ihdr[8] = 8;
+  ihdr[9] = 6;
   ihdr[10] = 0;
   ihdr[11] = 0;
   ihdr[12] = 0;
@@ -315,12 +315,6 @@ function encodeOpaqueRgbaPng(width: number, height: number, rgba: Buffer): Buffe
   ]);
 }
 
-/**
- * Pure-JS PNG filmstrip stitcher built solely on Node's built-in `node:zlib`.
- * Decodes each PNG frame (with bounded `inflateSync` and CRC32 verification),
- * box-downsamples to `maxTileWidth`, tiles into a grid with dark separator borders,
- * and encodes a spec-compliant opaque RGBA PNG.
- */
 export function stitchPngFilmstrip(
   frames: Array<{ png: Buffer; timeSec: number }>,
   options?: { columns?: number; maxTileWidth?: number },

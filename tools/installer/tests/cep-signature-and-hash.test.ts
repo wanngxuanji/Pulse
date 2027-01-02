@@ -38,10 +38,6 @@ afterEach(async () => {
   );
 });
 
-// ---------------------------------------------------------------------------
-// Minimal pure-Node ASN.1 DER + self-signed RSA-SHA256 X.509 cert generator
-// ---------------------------------------------------------------------------
-
 function derLength(len: number): Buffer {
   if (len < 0x80) {
     return Buffer.from([len]);
@@ -115,12 +111,11 @@ function createSelfSignedRsaCert(commonName = "Pulse Test Signer"): TestSigningI
   const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const spkiDer = publicKey.export({ type: "spki", format: "der" }) as Buffer;
 
-  // sha256WithRSAEncryption = 1.2.840.113549.1.1.11
   const algId = derSequence([derOid("1.2.840.113549.1.1.11"), derNull()]);
-  // CN = 2.5.4.3
+
   const name = derSequence([derSet([derSequence([derOid("2.5.4.3"), derUtf8String(commonName)])])]);
   const validity = derSequence([derUtcTime("250101000000Z"), derUtcTime("350101000000Z")]);
-  const version = derTag(0xa0, derInteger(Buffer.from([2]))); // v3
+  const version = derTag(0xa0, derInteger(Buffer.from([2])));
   const serial = derInteger(Buffer.from([0x01, 0x23, 0x45, 0x67]));
 
   const tbsCertificate = derSequence([version, serial, algId, name, validity, name, spkiDer]);
@@ -140,7 +135,6 @@ function createSelfSignedEcCert(commonName = "Pulse EC Test Signer"): TestSignin
   const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
   const spkiDer = publicKey.export({ type: "spki", format: "der" }) as Buffer;
 
-  // ecdsa-with-SHA256 = 1.2.840.10045.4.3.2 (no parameters per RFC 5758)
   const algId = derSequence([derOid("1.2.840.10045.4.3.2")]);
   const name = derSequence([derSet([derSequence([derOid("2.5.4.3"), derUtf8String(commonName)])])]);
   const validity = derSequence([derUtcTime("250101000000Z"), derUtcTime("350101000000Z")]);
@@ -159,10 +153,6 @@ function createSelfSignedEcCert(commonName = "Pulse EC Test Signer"): TestSignin
     kind: "ec",
   };
 }
-
-// ---------------------------------------------------------------------------
-// Minimal pure-Node ZIP/ZXP builder (Store + Deflate) for test fixtures
-// ---------------------------------------------------------------------------
 
 const CRC32_TABLE = (() => {
   const table = new Uint32Array(256);
@@ -271,7 +261,7 @@ async function packDirectoryToZxp(
         entries.push({
           name: rel,
           data: await fs.readFile(full),
-          method: forceMethod ?? (entries.length % 2 === 0 ? 8 : 0), // Exercise both Deflate & Store
+          method: forceMethod ?? (entries.length % 2 === 0 ? 8 : 0),
         });
       }
     }
@@ -279,10 +269,6 @@ async function packDirectoryToZxp(
   await walk(dirPath, "");
   await fs.writeFile(outZxpPath, buildZipBuffer(entries));
 }
-
-// ---------------------------------------------------------------------------
-// Real XMLDSig + SHA-256 signed CEP bundle fixture builder
-// ---------------------------------------------------------------------------
 
 async function createCepBundle(
   bundleDir: string,
@@ -343,7 +329,6 @@ async function createCepBundle(
     })
     .join("");
 
-  // Canonicalized <Manifest> with exclusive C14N (explicit xmlns="http://www.w3.org/2000/09/xmldsig#")
   const manifestC14n = `<Manifest xmlns="http://www.w3.org/2000/09/xmldsig#" Id="packageContents">${manifestRefsXml}</Manifest>`;
   const manifestDigest = createHash("sha256")
     .update(Buffer.from(manifestC14n, "utf8"))
@@ -370,8 +355,6 @@ async function createCepBundle(
     signKey,
   ).toString("base64");
 
-  // Author XML with realistic formatting, self-closing tags, and inherited xmlns on <Signature>
-  // to verify our C14N engine properly expands self-closing tags & propagates default xmlns!
   const manifestInnerForDoc = sortedRelPaths
     .map((relPath) => {
       const digest = createHash("sha256")
@@ -431,10 +414,6 @@ function runVerifyCli(args: string[]): { exitCode: number; stdout: string; stder
   }
 }
 
-// ---------------------------------------------------------------------------
-// Test Suites
-// ---------------------------------------------------------------------------
-
 describe("Pure-Node CEP signature, SHA-256 manifest, and ZIP/ZXP verifier", () => {
   it("parses ExtensionBundleVersion from CSXS/manifest.xml and ignores comments", () => {
     expect(
@@ -474,7 +453,6 @@ describe("Pure-Node CEP signature, SHA-256 manifest, and ZIP/ZXP verifier", () =
     expect(zxpResult.certificateSubject).toContain("Pulse Test Signer");
     expect(zxpResult.errors).toEqual([]);
 
-    // Deterministic content hash must match identically between unpacked dir and .zxp archive
     const dirHash = await computeBundleContentHash(bundleDir);
     const zxpHash = await computeBundleContentHash(zxpPath);
     expect(dirHash).toMatch(/^[0-9a-f]{64}$/);
@@ -484,7 +462,6 @@ describe("Pure-Node CEP signature, SHA-256 manifest, and ZIP/ZXP verifier", () =
   it("detects tampered file bytes, missing referenced files, and unlisted injected files outside META-INF/", async () => {
     const root = await makeTempDir("pulse-cep-sig-tamper-");
 
-    // 1. Tampered file content
     const tamperedDir = path.join(root, "tampered");
     await createCepBundle(tamperedDir, "premiere", { signed: true });
     await fs.appendFile(path.join(tamperedDir, "panel-runtime.cjs"), "\n// tampered\n", "utf8");
@@ -492,7 +469,6 @@ describe("Pure-Node CEP signature, SHA-256 manifest, and ZIP/ZXP verifier", () =
     expect(tamperRes.valid).toBe(false);
     expect(tamperRes.mismatchedFiles).toContain("panel-runtime.cjs");
 
-    // 2. Missing referenced file
     const missingDir = path.join(root, "missing");
     await createCepBundle(missingDir, "after-effects", { signed: true });
     await fs.unlink(path.join(missingDir, "host", "pulse-ae-host.jsx"));
@@ -500,7 +476,6 @@ describe("Pure-Node CEP signature, SHA-256 manifest, and ZIP/ZXP verifier", () =
     expect(missingRes.valid).toBe(false);
     expect(missingRes.missingFiles).toContain("host/pulse-ae-host.jsx");
 
-    // 3. Unlisted extra/injected file outside META-INF/
     const extraDir = path.join(root, "extra");
     await createCepBundle(extraDir, "premiere", { signed: true });
     await fs.writeFile(path.join(extraDir, "injected-marker.json"), '{"bad":true}', "utf8");
@@ -512,7 +487,6 @@ describe("Pure-Node CEP signature, SHA-256 manifest, and ZIP/ZXP verifier", () =
   it("detects forged XMLDSig SignatureValue, unsigned Manifest edits, and weak SHA-1 algorithms", async () => {
     const root = await makeTempDir("pulse-cep-sig-crypto-");
 
-    // 1. Flipped bit in SignatureValue
     const badSigDir = path.join(root, "bad-sig");
     await createCepBundle(badSigDir, "premiere", { signed: true });
     const sigXmlPath = path.join(badSigDir, "META-INF", "signatures.xml");
@@ -530,7 +504,6 @@ describe("Pure-Node CEP signature, SHA-256 manifest, and ZIP/ZXP verifier", () =
     expect(badSigRes.valid).toBe(false);
     expect(badSigRes.xmlDsigValid).toBe(false);
 
-    // 2. Attacker modifies file AND updates <Manifest> digest without holding signing key
     const forgedManifestDir = path.join(root, "forged-manifest");
     await createCepBundle(forgedManifestDir, "premiere", { signed: true });
     const newRuntime = "// attacker payload\n";
@@ -546,9 +519,8 @@ describe("Pure-Node CEP signature, SHA-256 manifest, and ZIP/ZXP verifier", () =
     const forgedRes = await verifyCepSignature(forgedManifestDir);
     expect(forgedRes.valid).toBe(false);
     expect(forgedRes.xmlDsigValid).toBe(false);
-    expect(forgedRes.mismatchedFiles).toEqual([]); // File matched forged manifest, but XMLDSig caught it!
+    expect(forgedRes.mismatchedFiles).toEqual([]);
 
-    // 3. Rejects weak SHA-1 DigestMethod / SignatureMethod
     const weakDir = path.join(root, "weak-alg");
     await createCepBundle(weakDir, "premiere", { signed: true });
     const weakXmlPath = path.join(weakDir, "META-INF", "signatures.xml");
@@ -565,7 +537,6 @@ describe("Pure-Node CEP signature, SHA-256 manifest, and ZIP/ZXP verifier", () =
   it("rejects ZIP path traversal entries and enforces zip-bomb uncompressed size cap", async () => {
     const root = await makeTempDir("pulse-cep-zip-sec-");
 
-    // 1. Path traversal entry in ZIP
     const traversalZxp = path.join(root, "traversal.zxp");
     await fs.writeFile(
       traversalZxp,
@@ -578,7 +549,6 @@ describe("Pure-Node CEP signature, SHA-256 manifest, and ZIP/ZXP verifier", () =
     expect(traversalRes.valid).toBe(false);
     expect(traversalRes.errors.join(" ")).toMatch(/traversal|unsafe|invalid/i);
 
-    // 2. Duplicate ZIP entry names (smuggling attack)
     const dupZxp = path.join(root, "duplicate.zxp");
     await fs.writeFile(
       dupZxp,
@@ -591,9 +561,8 @@ describe("Pure-Node CEP signature, SHA-256 manifest, and ZIP/ZXP verifier", () =
     expect(dupRes.valid).toBe(false);
     expect(dupRes.errors.join(" ")).toMatch(/duplicate/i);
 
-    // 3. Zip-bomb uncompressed size cap
     const bombZxp = path.join(root, "bomb.zxp");
-    const bigZeroPayload = Buffer.alloc(1024 * 1024, 0x41); // compresses tiny, expands to 1 MiB
+    const bigZeroPayload = Buffer.alloc(1024 * 1024, 0x41);
     await fs.writeFile(
       bombZxp,
       buildZipBuffer([
@@ -616,7 +585,7 @@ describe("Pure-Node CEP signature, SHA-256 manifest, and ZIP/ZXP verifier", () =
       signed: true,
       extraFiles: { "assets/.gitkeep": "" },
     });
-    // Force Deflate (method 8) for every entry including the 0-byte file
+
     await packDirectoryToZxp(bundleDir, zxpPath, 8);
 
     const res = await verifyCepSignature(zxpPath);
@@ -630,7 +599,6 @@ describe("Pure-Node CEP signature, SHA-256 manifest, and ZIP/ZXP verifier", () =
     const root = await makeTempDir("pulse-cep-ecdsa-alg-");
     const ecIdentity = createSelfSignedEcCert("Pulse EC Test Signer");
 
-    // 1. Valid ECDSA-SHA256 bundle (IEEE P1363) passes
     const validEcDir = path.join(root, "valid-ec");
     await createCepBundle(validEcDir, "premiere", {
       version: "1.5.0",
@@ -642,7 +610,6 @@ describe("Pure-Node CEP signature, SHA-256 manifest, and ZIP/ZXP verifier", () =
     expect(validEcRes.xmlDsigValid).toBe(true);
     expect(validEcRes.certificateSubject).toContain("Pulse EC Test Signer");
 
-    // 2. Algorithm confusion: EC cert + DER EC signature declaring rsa-sha256 MUST fail
     const confusedDir = path.join(root, "alg-confusion");
     await createCepBundle(confusedDir, "premiere", {
       version: "1.5.0",
@@ -697,24 +664,20 @@ describe("scripts/verify-cep-signature.mjs CLI exit codes", () => {
     await packDirectoryToZxp(signedDir, signedZxp);
     await createCepBundle(unsignedDir, "premiere", { version: "1.5.0", signed: false });
 
-    // Exit 0 on valid signed directory with --json
     const okDir = runVerifyCli([signedDir, "--json"]);
     expect(okDir.exitCode).toBe(0);
     const okDirJson = JSON.parse(okDir.stdout) as { valid: boolean; xmlDsigValid: boolean };
     expect(okDirJson.valid).toBe(true);
     expect(okDirJson.xmlDsigValid).toBe(true);
 
-    // Exit 0 on valid signed .zxp archive
     const okZxp = runVerifyCli([signedZxp, "--json"]);
     expect(okZxp.exitCode).toBe(0);
     expect((JSON.parse(okZxp.stdout) as { valid: boolean }).valid).toBe(true);
 
-    // Exit 1 on unsigned / invalid bundle
     const badRes = runVerifyCli([unsignedDir, "--json"]);
     expect(badRes.exitCode).toBe(1);
     expect((JSON.parse(badRes.stdout) as { valid: boolean }).valid).toBe(false);
 
-    // Exit 2 on missing arguments, unknown flag, or nonexistent path
     expect(runVerifyCli([]).exitCode).toBe(2);
     expect(runVerifyCli([signedDir, "--not-a-flag"]).exitCode).toBe(2);
     expect(runVerifyCli([path.join(root, "does-not-exist")]).exitCode).toBe(2);
@@ -757,7 +720,6 @@ describe("External CEP hash store, downgrade protection, and zero CEP/extensions
     await createCepBundle(v150Dir, "premiere", { version: "1.5.0", signed: true });
     await createCepBundle(v140Dir, "premiere", { version: "1.4.0", signed: true });
 
-    // Refuses hashFilePath located inside CEP/extensions/
     await expect(
       deployCepExtension({
         app: "premiere",
@@ -767,7 +729,6 @@ describe("External CEP hash store, downgrade protection, and zero CEP/extensions
       }),
     ).rejects.toMatchObject({ code: "ERR_PERMISSION_DENIED" });
 
-    // 1. Deploy v1.5.0 cleanly
     await deployCepExtension({
       app: "premiere",
       sourceDir: v150Dir,
@@ -775,13 +736,11 @@ describe("External CEP hash store, downgrade protection, and zero CEP/extensions
       hashFilePath,
     });
 
-    // Zero extra files/markers inside CEP/extensions/
     expect(await fs.readdir(extensionsDir)).toEqual(["com.pulse.premiere"]);
-    // Deployed signed bundle stays 100% signature-valid (no marker files injected into bundle!)
+
     const deployedSig = await verifyCepSignature(path.join(extensionsDir, "com.pulse.premiere"));
     expect(deployedSig.valid).toBe(true);
 
-    // External hash file recorded v1.5.0 metadata
     const store1 = await readInstalledCepHashStore(hashFilePath);
     expect(store1.apps.premiere?.bundleId).toBe("com.pulse.premiere");
     expect(store1.apps.premiere?.version).toBe("1.5.0");
@@ -789,7 +748,6 @@ describe("External CEP hash store, downgrade protection, and zero CEP/extensions
     expect(store1.apps.premiere?.mode).toBe("copy");
     expect(store1.apps.premiere?.contentSha256).toBe(await computeBundleContentHash(v150Dir));
 
-    // 2. Attempt downgrade to v1.4.0 -> MUST fail with ERR_PERMISSION_DENIED before mutating CEP/extensions/
     let downgradeErr: unknown;
     try {
       await deployCepExtension({
@@ -804,14 +762,12 @@ describe("External CEP hash store, downgrade protection, and zero CEP/extensions
     expect(downgradeErr).toBeInstanceOf(PulseError);
     expect((downgradeErr as PulseError).code).toBe("ERR_PERMISSION_DENIED");
 
-    // Existing v1.5.0 bundle in CEP/extensions/ MUST remain completely untouched!
     const stillManifest = await fs.readFile(
       path.join(extensionsDir, "com.pulse.premiere", "CSXS", "manifest.xml"),
       "utf8",
     );
     expect(parseCepManifestVersion(stillManifest)).toBe("1.5.0");
 
-    // 3. Explicit allowDowngrade: true succeeds and updates external hash store
     await deployCepExtension({
       app: "premiere",
       sourceDir: v140Dir,
@@ -828,7 +784,6 @@ describe("External CEP hash store, downgrade protection, and zero CEP/extensions
     expect(store2.apps.premiere?.version).toBe("1.4.0");
     expect(store2.apps.premiere?.contentSha256).toBe(await computeBundleContentHash(v140Dir));
 
-    // Atomic round-trip helper check
     await writeInstalledCepHashStore(hashFilePath, store2);
     expect(await readInstalledCepHashStore(hashFilePath)).toEqual(store2);
   });
@@ -917,7 +872,6 @@ describe("doctor csxs-debug-mode signed-bundle pass vs REG_DWORD fail vs unsigne
       adobeSearchDirs: { premiere: [], afterEffects: [] },
     };
 
-    // 1. All deployed bundles signed + missing PlayerDebugMode -> PASS!
     const signedPassReport = await runDoctor({
       ...commonOpts,
       extensionsDir: signedExtDir,
@@ -938,7 +892,6 @@ describe("doctor csxs-debug-mode signed-bundle pass vs REG_DWORD fail vs unsigne
       "All deployed Pulse CEP bundles have verified signatures; PlayerDebugMode is not required",
     );
 
-    // 2. All deployed bundles signed + REG_DWORD wrong registry type -> MUST STILL FAIL!
     const signedDwordReport = await runDoctor({
       ...commonOpts,
       extensionsDir: signedExtDir,
@@ -960,7 +913,6 @@ describe("doctor csxs-debug-mode signed-bundle pass vs REG_DWORD fail vs unsigne
     expect(dwordCsxs?.status).toBe("fail");
     expect(dwordCsxs?.message).toContain("REG_DWORD");
 
-    // 3. Mixed (one signed, one unsigned) + missing PlayerDebugMode -> MUST STILL WARN!
     const mixedReport = await runDoctor({
       ...commonOpts,
       extensionsDir: mixedExtDir,
@@ -999,7 +951,6 @@ describe("doctor csxs-debug-mode signed-bundle pass vs REG_DWORD fail vs unsigne
       signed: true,
     });
 
-    // 1. Missing defaults + signed bundles -> PASS!
     const macPass = await runDoctor({
       projectDir,
       homeDir: fakeHomeDir,
@@ -1020,7 +971,6 @@ describe("doctor csxs-debug-mode signed-bundle pass vs REG_DWORD fail vs unsigne
       "All deployed Pulse CEP bundles have verified signatures; PlayerDebugMode is not required",
     );
 
-    // 2. Wrong plist type (integer) + signed bundles -> MUST STILL FAIL!
     const macWrongType = await runDoctor({
       projectDir,
       homeDir: fakeHomeDir,

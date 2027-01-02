@@ -415,7 +415,6 @@ function resolveStepRefValue(
     return cur;
   }
 
-  // Convenience aliases for common nested result fields ($step.layerIndex -> $step.layer.index, $step.compId -> $step.comp.id)
   if (parsed.tokens.length === 1 && parsed.tokens[0]!.kind === "prop" && root) {
     var singleKey = parsed.tokens[0]!.key;
     if (singleKey === "layerIndex" && root.layer && typeof root.layer === "object") {
@@ -509,7 +508,6 @@ export function handleBatchExecute(params: Record<string, unknown>): Record<stri
   }> = [];
   var definedIds: Record<string, boolean> = {};
 
-  // Upfront pre-flight validation BEFORE mutating the comp or opening an undo group
   for (var v = 0; v < rawSteps.length; v += 1) {
     var rawStep = rawSteps[v];
     if (!rawStep || typeof rawStep !== "object") {

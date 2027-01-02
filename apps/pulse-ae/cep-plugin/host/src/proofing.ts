@@ -103,7 +103,6 @@ function isTextDocumentProperty(prop: AeProperty): boolean {
 }
 
 function readPropValueAtTimeSafe(prop: AeProperty, time: number): unknown {
-  // AE 27.0 Crash Guard: NEVER call valueAtTime or bulk-read on ADBE Text Document
   if (isTextDocumentProperty(prop)) {
     return undefined;
   }
@@ -596,7 +595,7 @@ function readTextDocumentOnce(layer: AeLayer): TextDocSnapshot | null {
     if (!sourceTextProp) {
       return null;
     }
-    // Single-shot read outside any time/property loop (AE 27.0 TextDocument crash guard)
+
     var rawDoc = sourceTextProp.value as AeTextDocument | null | undefined;
     if (!rawDoc || typeof rawDoc !== "object") {
       return null;
@@ -727,7 +726,6 @@ export function runDeterministicMotionReview(
 
     var layerNameStr = String(layer.name || "");
 
-    // Check #6: layer_flag_left_on (inspect ALL layers including disabled layers)
     if (readLayerBoolSafe(layer, "solo") === true) {
       findings.push({
         code: "layer_flag_left_on",
@@ -760,7 +758,6 @@ export function runDeterministicMotionReview(
       continue;
     }
 
-    // Legacy Check #1: zero_duration_layer
     if (layer.outPoint <= layer.inPoint) {
       findings.push({
         code: "zero_duration_layer",
@@ -771,7 +768,6 @@ export function runDeterministicMotionReview(
       });
     }
 
-    // Legacy Check #5 accumulator: unison_start_times
     var startKey = String(Math.round(layer.inPoint * 1000) / 1000);
     startCounts[startKey] = (startCounts[startKey] || 0) + 1;
     if (!startFirstLayer[startKey]) {
@@ -787,7 +783,6 @@ export function runDeterministicMotionReview(
     if (isVisual) {
       visibleEnabledCount += 1;
 
-      // Check #13 counters: empty_boundary_frame
       if (compDuration > 0) {
         if (isLayerVisibleAtBoundary(layer, transform, tFirst, compDuration, false)) {
           firstFrameVisibleCount += 1;
@@ -798,7 +793,6 @@ export function runDeterministicMotionReview(
       }
     }
 
-    // Check #14 cut transition windows for dead_air_hold
     if (compDuration >= DEAD_AIR_MIN_COMP_DURATION) {
       if (layer.inPoint > 1e-4 && layer.inPoint < compDuration - 1e-4) {
         pushMotionInterval(
@@ -819,7 +813,6 @@ export function runDeterministicMotionReview(
     }
 
     if (transform) {
-      // Legacy Check #2: off_screen_bounds (skip parented layers and cameras/lights)
       var hasParent = false;
       try {
         hasParent = Boolean(layer.parent);
@@ -854,17 +847,14 @@ export function runDeterministicMotionReview(
         }
       }
 
-      // Legacy Checks #3 & #4 + Check #14 motion interval collection on Transform
       inspectGroupForMotionIssues(transform, layer, findings, true, motionIntervals, compDuration);
     }
 
     var effects = layer.property("ADBE Effect Parade") as AePropertyGroup | null;
     if (effects) {
-      // Legacy Check #4 + Check #14 motion interval collection on Effects
       inspectGroupForMotionIssues(effects, layer, findings, false, motionIntervals, compDuration);
     }
 
-    // Check #7: motion_blur_mismatch
     if (isVisual) {
       var layerBlur = readLayerBoolSafe(layer, "motionBlur");
       if (!compBlur && layerBlur === true) {
@@ -888,7 +878,6 @@ export function runDeterministicMotionReview(
       }
     }
 
-    // Check #8: upscaled_vector_no_collapse
     if (isVectorOrPrecompLayer(layer, layerType)) {
       var collapseVal = readLayerBoolSafe(layer, "collapseTransformation");
       if (collapseVal === false) {
@@ -910,7 +899,6 @@ export function runDeterministicMotionReview(
       }
     }
 
-    // Shared 2D affine comp-space bounds at midT for foreground text/shape layers
     var midCompBounds: LayoutRect | null = null;
     if (layerType === "text" || layerType === "shape") {
       try {
@@ -921,7 +909,6 @@ export function runDeterministicMotionReview(
       }
     }
 
-    // Checks #9 (small_text) & #10 (insufficient_read_time) with AE 27.0 TextDocument crash guard
     if (layerType === "text") {
       if (enabledTextLayers.length < MAX_OVERLAP_TEXT_LAYERS) {
         enabledTextLayers.push({ layer: layer, transform: transform });
@@ -944,7 +931,6 @@ export function runDeterministicMotionReview(
         });
       }
 
-      // Single-shot TextDocument read outside any time loop, strictly capped at MAX_TEXT_DOC_READS
       var docSnapshot: TextDocSnapshot | null = null;
       if (textDocReadCount < MAX_TEXT_DOC_READS) {
         textDocReadCount += 1;
@@ -972,7 +958,6 @@ export function runDeterministicMotionReview(
           }
         }
 
-        // Check #10: insufficient_read_time (reuses the SAME single-shot docSnapshot)
         var charCount = countReadableChars(docSnapshot.text);
         var visStart = Math.max(layer.inPoint, 0);
         var visEnd = Math.min(layer.outPoint, compDuration);
@@ -999,7 +984,6 @@ export function runDeterministicMotionReview(
       }
     }
 
-    // Check #11: bbox_clipping (foreground text/shape layers not already flagged off_screen_bounds)
     var isForeground = layerType === "text" || layerType === "shape";
     var hasVisibleSpan =
       layer.outPoint > layer.inPoint &&
@@ -1038,7 +1022,6 @@ export function runDeterministicMotionReview(
     }
   }
 
-  // Legacy Check #5 emit: unison_start_times
   for (var tKey in startCounts) {
     if (Object.prototype.hasOwnProperty.call(startCounts, tKey)) {
       var countAtTime = startCounts[tKey] || 0;
@@ -1059,7 +1042,6 @@ export function runDeterministicMotionReview(
     }
   }
 
-  // Check #12: bbox_overlap (text-vs-text pairs at shared midpoint using shared computeLayerCompBounds)
   for (var aIdx = 0; aIdx < enabledTextLayers.length; aIdx += 1) {
     var entryA = enabledTextLayers[aIdx]!;
     for (var bIdx = aIdx + 1; bIdx < enabledTextLayers.length; bIdx += 1) {
@@ -1133,7 +1115,6 @@ export function runDeterministicMotionReview(
     }
   }
 
-  // Check #13 emit: empty_boundary_frame
   if (compDuration > 0 && comp.numLayers > 0) {
     if (firstFrameVisibleCount === 0) {
       findings.push({
@@ -1151,7 +1132,6 @@ export function runDeterministicMotionReview(
     }
   }
 
-  // Check #14 emit: dead_air_hold
   if (compDuration >= DEAD_AIR_MIN_COMP_DURATION && visibleEnabledCount > 0) {
     var holdStart = -1;
     var holdEnd = -1;

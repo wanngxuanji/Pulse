@@ -97,7 +97,6 @@ describe("@pulse/security hardened loopback vision handoff", () => {
     expect(consumed.equals(payload)).toBe(true);
     expect(await fileExists(written.framePath)).toBe(false);
 
-    // Re-reading consumed file fails cleanly with ERR_HOST_EXECUTION
     await expectPulseError(
       () =>
         readAndConsumeVisionHandoffFile(written.framePath, written.sha256, {
@@ -118,7 +117,6 @@ describe("@pulse/security hardened loopback vision handoff", () => {
     });
     expect(path.basename(written.framePath)).toMatch(/^pulse-frame-[0-9a-f-]+\.jpeg$/i);
 
-    // Tamper with the in-dir handoff file before consumption
     await writeFile(written.framePath, Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0xde, 0xad]));
 
     await expectPulseError(
@@ -129,7 +127,6 @@ describe("@pulse/security hardened loopback vision handoff", () => {
       "ERR_AUTH_INVALID",
     );
 
-    // Tampered in-dir handoff file must still be deleted on verification failure
     expect(await fileExists(written.framePath)).toBe(false);
   });
 
@@ -144,14 +141,12 @@ describe("@pulse/security hardened loopback vision handoff", () => {
     const outsidePath = path.join(root, "outside.png");
     await writeFile(outsidePath, externalPayload);
 
-    // Even an external file with a valid pulse-frame-* filename must be rejected and preserved
     const outsidePulseNamedPath = path.join(
       root,
       "pulse-frame-11111111-2222-4333-8444-555555555555.png",
     );
     await writeFile(outsidePulseNamedPath, externalPayload);
 
-    // 1. Path traversal via ../outside.png
     const traversalPath = path.join(handoffDir, "..", "outside.png");
     await expectPulseError(
       () => readAndConsumeVisionHandoffFile(traversalPath, externalSha, { handoffDir }),
@@ -160,14 +155,12 @@ describe("@pulse/security hardened loopback vision handoff", () => {
     expect(await fileExists(outsidePath)).toBe(true);
     expect((await readFile(outsidePath)).equals(externalPayload)).toBe(true);
 
-    // 2. Arbitrary external file path (even with valid pulse-frame-* basename)
     await expectPulseError(
       () => readAndConsumeVisionHandoffFile(outsidePulseNamedPath, externalSha, { handoffDir }),
       "ERR_PERMISSION_DENIED",
     );
     expect(await fileExists(outsidePulseNamedPath)).toBe(true);
 
-    // 3. Bad filename prefix inside handoffDir must be rejected and preserved
     const badPrefixPath = path.join(handoffDir, "not-pulse-frame.png");
     await writeFile(badPrefixPath, externalPayload);
     await expectPulseError(
@@ -176,7 +169,6 @@ describe("@pulse/security hardened loopback vision handoff", () => {
     );
     expect(await fileExists(badPrefixPath)).toBe(true);
 
-    // 4. Nested subdirectory inside handoffDir must be rejected and preserved
     const nestedDir = path.join(handoffDir, "nested");
     await mkdir(nestedDir, { recursive: true });
     const nestedFile = path.join(nestedDir, "pulse-frame-aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee.png");
@@ -187,7 +179,6 @@ describe("@pulse/security hardened loopback vision handoff", () => {
     );
     expect(await fileExists(nestedFile)).toBe(true);
 
-    // 5. Symlink inside handoffDir pointing outside handoffDir must be rejected without deleting target or symlink
     const symlinkPath = path.join(
       handoffDir,
       "pulse-frame-99999999-8888-4777-8666-555555555555.png",
@@ -212,7 +203,6 @@ describe("@pulse/security hardened loopback vision handoff", () => {
       expect(await fileExists(symlinkPath)).toBe(true);
     }
 
-    // Also test a directory junction / symlink escaping handoffDir (works without admin on Windows)
     const outsideDir = path.join(root, "outside-dir");
     await mkdir(outsideDir, { recursive: true });
     const outsideDirFile = path.join(
@@ -237,19 +227,16 @@ describe("@pulse/security hardened loopback vision handoff", () => {
     const root = await makeTempDir();
     const handoffDir = path.join(root, VISION_HANDOFF_DIR_NAME);
 
-    // Empty write rejected with ERR_INVALID_PARAMS
     await expectPulseError(
       () => writeVisionHandoffFile(Buffer.alloc(0), { handoffDir }),
       "ERR_INVALID_PARAMS",
     );
 
-    // Oversized write rejected with ERR_INVALID_PARAMS
     await expectPulseError(
       () => writeVisionHandoffFile(Buffer.alloc(64, 0xab), { handoffDir, maxBytes: 32 }),
       "ERR_INVALID_PARAMS",
     );
 
-    // Oversized read rejected with ERR_HOST_EXECUTION and deletes in-dir handoff file
     const written = await writeVisionHandoffFile(Buffer.alloc(64, 0xcd), {
       handoffDir,
       maxBytes: 128,
@@ -264,7 +251,6 @@ describe("@pulse/security hardened loopback vision handoff", () => {
     );
     expect(await fileExists(written.framePath)).toBe(false);
 
-    // Invalid SHA-256 and NUL byte in framePath rejected with ERR_INVALID_PARAMS
     const written2 = await writeVisionHandoffFile(Buffer.from("valid"), { handoffDir });
     await expectPulseError(
       () => readAndConsumeVisionHandoffFile(written2.framePath, "bad-sha", { handoffDir }),
@@ -334,14 +320,12 @@ describe("@pulse/security hardened loopback vision handoff", () => {
     const oldTime = new Date(nowMs - 10 * 60 * 1000);
     await utimes(externalTarget, oldTime, oldTime);
 
-    // Directory junction / symlink named like a stale pulse-frame file inside handoffDir
     const dirLinkEntry = path.join(
       handoffDir,
       "pulse-frame-44444444-4444-4444-8444-444444444444.png",
     );
     await symlink(externalDir, dirLinkEntry, process.platform === "win32" ? "junction" : "dir");
 
-    // File symlink named like a stale pulse-frame file inside handoffDir (when OS permits)
     const fileLinkEntry = path.join(
       handoffDir,
       "pulse-frame-55555555-5555-4555-8555-555555555555.png",
@@ -357,7 +341,6 @@ describe("@pulse/security hardened loopback vision handoff", () => {
       }
     }
 
-    // Use maxAgeMs: 0 so any non-symlink regular file would be swept immediately
     const swept = await sweepStaleVisionHandoffFiles({
       handoffDir,
       maxAgeMs: 0,
@@ -371,7 +354,6 @@ describe("@pulse/security hardened loopback vision handoff", () => {
       expect(await fileExists(fileLinkEntry)).toBe(true);
     }
 
-    // Symlinked/junctioned handoffDir itself must be rejected with ERR_PERMISSION_DENIED
     const symlinkedHandoffDir = path.join(root, "symlink-handoff-dir");
     await symlink(
       externalDir,
@@ -401,7 +383,6 @@ describe("@pulse/security hardened loopback vision handoff", () => {
       "ERR_PERMISSION_DENIED",
     );
 
-    // On POSIX, group/world-accessible handoffDir must be rejected by read and sweep
     if (process.platform !== "win32") {
       await chmod(handoffDir, 0o755);
       const dummyFrame = path.join(
@@ -435,7 +416,7 @@ describe("@pulse/security hardened loopback vision handoff", () => {
         ),
       "ERR_PERMISSION_DENIED",
     );
-    // Must reject immediately without waiting for any network/SMB timeout.
+
     expect(Date.now() - started).toBeLessThan(1_000);
   });
 });

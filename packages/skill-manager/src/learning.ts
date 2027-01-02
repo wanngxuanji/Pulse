@@ -100,10 +100,6 @@ function sortEffectFrequencies(
   return list;
 }
 
-/**
- * Pure deterministic extractor for Adobe Premiere Pro sequence style telemetry
- * (resolution, shot pacing, markers, tracks, and effect frequencies).
- */
 export function extractPremiereProjectStyle(
   input: ExtractPremiereProjectStyleInput,
 ): ProjectStyleTelemetry {
@@ -152,7 +148,6 @@ export function extractPremiereProjectStyle(
     warnings.push("No active clips with positive duration found on timeline.");
   }
 
-  // Tally effect frequencies without double-counting clips that appear in clipEffects
   const inspectedClipKeys = new Set<string>();
   const effectTally = new Map<string, { name: string; matchName?: string; count: number }>();
 
@@ -163,7 +158,7 @@ export function extractPremiereProjectStyle(
       return;
     }
     const name = cleanName.length > 0 ? cleanName : cleanMatch!;
-    // Merge by lowercase display name when one source lacks matchName
+
     const key = name.toLowerCase();
     const existing = effectTally.get(key);
     if (existing) {
@@ -266,10 +261,6 @@ function walkAePropertyNodes(
   }
 }
 
-/**
- * Pure deterministic extractor for Adobe After Effects composition style telemetry
- * (resolution, layer composition breakdown, expressions, keyframed properties, effect frequencies).
- */
 export function extractAeProjectStyle(input: ExtractAeProjectStyleInput): ProjectStyleTelemetry {
   const { projectState, compDetail, layerProperties = [] } = input;
   const comp = compDetail.comp;
@@ -347,10 +338,6 @@ export function extractAeProjectStyle(input: ExtractAeProjectStyleInput): Projec
   });
 }
 
-/**
- * Runs deterministic local FFmpeg/FFprobe telemetry extraction (`probe`, `detectScenes`,
- * `detectBeats`, `analyzeLoudness`) on a reference video/audio file using injected services.
- */
 export async function extractReferenceBreakdown(
   input: ExtractReferenceBreakdownInput,
 ): Promise<ReferenceBreakdownTelemetry> {
@@ -446,10 +433,6 @@ export async function extractReferenceBreakdown(
   });
 }
 
-/**
- * Convenience factory creating default local FFmpeg/FFprobe-backed
- * `ReferenceBreakdownMediaServices` via `@pulse/media-engine`.
- */
 export function createDefaultReferenceBreakdownMediaServices(opts?: {
   ffmpegPath?: string;
   ffprobePath?: string;

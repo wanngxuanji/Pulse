@@ -28,7 +28,6 @@ export const RpcErrorSchema = z.object({
 });
 export type RpcError = z.infer<typeof RpcErrorSchema>;
 
-/** Typed protocol/transport/host error serializable to a JSON-RPC `RpcError`. */
 export class PulseError extends Error {
   readonly code: PulseErrorCode;
   readonly details?: Record<string, unknown>;

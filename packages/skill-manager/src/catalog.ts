@@ -58,11 +58,6 @@ function parseInlineStringArray(raw: string): string[] {
     .filter((item) => item.length > 0);
 }
 
-/**
- * Parses top-level YAML frontmatter keys (`name`, `description`, `license`, `tags`)
- * from a `SKILL.md` document, supporting quoted scalars, folded/literal multiline
- * blocks (`>`, `|`), inline arrays, and block lists.
- */
 export function parseSkillFrontmatter(markdown: string): ParsedSkillFrontmatter {
   const cleaned = markdown.replace(/^\uFEFF/, "");
   const match = FRONTMATTER_RE.exec(cleaned);
@@ -76,7 +71,7 @@ export function parseSkillFrontmatter(markdown: string): ParsedSkillFrontmatter 
   let i = 0;
   while (i < lines.length) {
     const line = lines[i] ?? "";
-    // Only inspect top-level keys (column 0, not indented, not comment)
+
     if (
       line.length === 0 ||
       line.startsWith(" ") ||
@@ -187,12 +182,6 @@ export function parseSkillFrontmatter(markdown: string): ParsedSkillFrontmatter 
   return result;
 }
 
-/**
- * Lists all valid skill directories under `skillsRoot` (one level deep: `<skillsRoot>/<dir>/SKILL.md`),
- * sorted deterministically by `name` (tie-broken by `sourceDir`).
- *
- * Refuses to read `docs/reference-skills/` and never walks outside `skillsRoot` via symlinks.
- */
 export async function listAvailableSkills(skillsRoot: string): Promise<SkillCatalogEntry[]> {
   if (typeof skillsRoot !== "string" || skillsRoot.trim().length === 0) {
     throw new PulseError("ERR_INVALID_PARAMS", "skillsRoot must be a non-empty path");
@@ -246,7 +235,6 @@ export async function listAvailableSkills(skillsRoot: string): Promise<SkillCata
       continue;
     }
 
-    // Never follow symlinks escaping skillsRoot or pointing into docs/reference-skills
     if (!isInsideDirectory(realCandidateDir, realRoot) || isReferenceSkillsPath(realCandidateDir)) {
       continue;
     }

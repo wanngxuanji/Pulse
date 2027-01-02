@@ -530,7 +530,6 @@ export function planAndExecuteRippleDelete(
   var plans: TrackPlan[] = [];
   var targetPlan: TrackPlan | null = null;
 
-  // Phase 1: Dry-run preflight (zero mutations before all tracks are validated)
   for (var pIdx = 0; pIdx < participating.length; pIdx += 1) {
     var entry = participating[pIdx]!;
     assertTrackUnlocked(entry.track, entry.mediaType, entry.trackIndex);
@@ -771,7 +770,6 @@ export function planAndExecuteRippleDelete(
   var targetBeforeCount = targetPlan ? targetPlan.beforeCount : 0;
   var rmUndoBefore = readUndoStackIndex();
 
-  // Phase 2: Attempt native ripple delete on target clip first
   targetClip.remove(true, alignToVideo);
 
   var targetAfterCount = targetTrack.clips ? targetTrack.clips.numItems : 0;
@@ -798,7 +796,6 @@ export function planAndExecuteRippleDelete(
     );
   }
 
-  // Phase 3: Remove any linked partner clips that Premiere did not auto-remove
   for (var rTrack = 0; rTrack < plans.length; rTrack += 1) {
     var rPlan = plans[rTrack]!;
     if (rPlan === targetPlan || rPlan.removals.length === 0) {
@@ -818,8 +815,6 @@ export function planAndExecuteRippleDelete(
     }
   }
 
-  // Phase 4: Apply explicit shifts only when no planned removal clip remains unremoved
-  // (when alignToVideo is true, abort ALL track shifts so downstream A/V stays in sync).
   var blockedRemovalTrackLabel = "";
   for (var bTrack = 0; bTrack < plans.length; bTrack += 1) {
     var bPlan = plans[bTrack]!;
@@ -861,7 +856,7 @@ export function planAndExecuteRippleDelete(
       if (shiftsAlreadyApplied(sPlan.shifts, verifyTol)) {
         continue;
       }
-      // Ascending start order moves clips left into vacated space without overwriting neighbors
+
       for (var si = 0; si < sPlan.shifts.length; si += 1) {
         var sh = sPlan.shifts[si]!;
         writeClipSpan(sh.clip, sh.newStartSec, sh.newEndSec, frameTicks);
@@ -881,7 +876,6 @@ export function planAndExecuteRippleDelete(
 
   var rmUndoAfter = readUndoStackIndex();
 
-  // Phase 5: Post-shift verification of removal counts, landed spans, durations, and in/out points
   var verified = true;
   for (var vTrack = 0; vTrack < plans.length; vTrack += 1) {
     var vPlan = plans[vTrack]!;

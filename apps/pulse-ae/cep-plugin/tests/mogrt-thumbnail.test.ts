@@ -9,7 +9,6 @@ import { patchMogrtPosterBuffer, patchMogrtPosterPng } from "../src/mogrt-thumbn
 
 const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
-// Independent CRC32 test oracle
 function testCrc32(buf: Buffer): number {
   let crc = 0xffffffff;
   for (let i = 0; i < buf.length; i += 1) {
@@ -38,8 +37,8 @@ function makeRgbaPng(
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(width, 0);
   ihdr.writeUInt32BE(height, 4);
-  ihdr[8] = 8; // bit depth
-  ihdr[9] = 6; // RGBA
+  ihdr[8] = 8;
+  ihdr[9] = 6;
   const stride = width * 4;
   const raw = Buffer.alloc(height * (1 + stride));
   for (let y = 0; y < height; y += 1) {
@@ -292,7 +291,6 @@ describe("patchMogrtPosterBuffer", () => {
       { comment: Buffer.from("AE MOGRT") },
     );
 
-    // 4x4 poster with 4 distinct 2x2 quadrants -> should box-downsample cleanly to 2x2
     const posterPng = makeRgbaPng(4, 4, (x, y) => {
       if (x < 2 && y < 2) return [240, 0, 0, 255];
       if (x >= 2 && y < 2) return [0, 220, 0, 255];

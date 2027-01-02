@@ -137,15 +137,10 @@ async function assertSafeParentDirectory(
   return true;
 }
 
-/** Returns the default UXP bridge session metadata path (`~/.pulse/uxp-bridge-session.json`). */
 export function getDefaultUxpBridgeSessionPath(homeDir?: string): string {
   return path.join(homeDir ?? os.homedir(), ".pulse", "uxp-bridge-session.json");
 }
 
-/**
- * Atomically writes `uxp-bridge-session.json` with owner-only `0o600` permissions on POSIX
- * while rejecting symlinked parent directories or target files.
- */
 export async function writeUxpBridgeSession(
   filePath: string,
   session: UxpBridgeSession,
@@ -162,7 +157,6 @@ export async function writeUxpBridgeSession(
 
   await assertSafeParentDirectory(parentDir, { createIfMissing: true });
 
-  // Reject symlinked or non-regular existing target before atomic replace
   try {
     const existing = await lstat(resolvedPath);
     if (existing.isSymbolicLink() || !existing.isFile()) {
@@ -203,10 +197,6 @@ export async function writeUxpBridgeSession(
   }
 }
 
-/**
- * Reads and validates `uxp-bridge-session.json`.
- * Returns `null` when missing (`ENOENT`), and rejects symlinked parent directories or files.
- */
 export async function readUxpBridgeSession(filePath: string): Promise<UxpBridgeSession | null> {
   const resolvedPath = assertValidFilePath(filePath);
   const parentDir = path.dirname(resolvedPath);
@@ -298,7 +288,6 @@ export async function readUxpBridgeSession(filePath: string): Promise<UxpBridgeS
   return validated.data;
 }
 
-/** Removes `uxp-bridge-session.json` safely, ignoring `ENOENT` and rejecting symlinked parents/targets. */
 export async function removeUxpBridgeSession(filePath: string): Promise<void> {
   const resolvedPath = assertValidFilePath(filePath);
   const parentExists = await assertSafeParentDirectory(path.dirname(resolvedPath), {

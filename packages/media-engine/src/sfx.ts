@@ -15,7 +15,7 @@ import {
 import { stageAndPublishFile } from "./atomic-publish.js";
 import { computePartialSha256 } from "./probe.js";
 
-const DEFAULT_MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024; // 25 MiB
+const DEFAULT_MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024;
 const DEFAULT_ALLOWED_LICENSES: readonly SfxLicense[] = ["LOCAL", "CC0", "CC-BY"];
 const AUDIO_EXTENSIONS = new Set([".wav", ".mp3", ".flac", ".ogg", ".aiff"]);
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
@@ -78,10 +78,6 @@ function matchesAllTokens(haystack: string, tokens: readonly string[]): boolean 
   return tokens.every((token) => lower.includes(token));
 }
 
-/**
- * Maps a Freesound Creative Commons license URL to an allowlisted `SfxLicense`.
- * Only exact CC0 1.0 and exact CC-BY (excluding NC, ND, SA, Sampling+, etc.) are accepted.
- */
 export function mapFreesoundLicense(licenseUrl: string): SfxLicense | null {
   if (typeof licenseUrl !== "string" || licenseUrl.trim().length === 0) {
     return null;
@@ -131,7 +127,6 @@ function isPrivateOrLoopbackHost(hostname: string): boolean {
     return true;
   }
 
-  // IPv4 literal checks
   const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(lower);
   if (ipv4Match !== null) {
     const a = Number(ipv4Match[1]);
@@ -140,10 +135,9 @@ function isPrivateOrLoopbackHost(hostname: string): boolean {
     if (a === 169 && b === 254) return true;
     if (a === 172 && b >= 16 && b <= 31) return true;
     if (a === 192 && b === 168) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+    if (a === 100 && b >= 64 && b <= 127) return true;
   }
 
-  // IPv6 private / link-local / unspecified / IPv4-embedded (mapped, compatible, NAT64) literals
   if (lower.includes(":")) {
     if (
       lower === "::" ||
@@ -307,7 +301,6 @@ export class SfxCatalog {
         ? await this.searchFreesound(params, allowedSet, warnings)
         : [];
 
-    // Combine in priority order: local > cc0-manifest > freesound
     const combined: SfxItem[] = [...localItems, ...manifestItems, ...freesoundItems];
 
     const filtered = combined.filter((item) => {
@@ -327,7 +320,6 @@ export class SfxCatalog {
       return true;
     });
 
-    // Deduplicate by sha256 (preferring local over remote) and by id
     const seenHashes = new Set<string>();
     const seenIds = new Set<string>();
     const deduped: SfxItem[] = [];
@@ -396,7 +388,6 @@ export class SfxCatalog {
       );
     }
 
-    // Reuse existing localPath when available and valid
     if (validItem.localPath !== undefined) {
       if (validItem.localPath.includes("\0")) {
         throw new PulseError("ERR_INVALID_PARAMS", "item.localPath contains NUL bytes");
@@ -447,7 +438,6 @@ export class SfxCatalog {
     const filename = buildSafeFilename(validItem, parsedUrl);
     const destinationPath = path.resolve(resolvedTargetDir, filename);
 
-    // Ensure generated filename stays strictly within targetDir
     const relCheck = path.relative(resolvedTargetDir, destinationPath);
     if (relCheck.startsWith("..") || path.isAbsolute(relCheck)) {
       throw new PulseError("ERR_PERMISSION_DENIED", "Refusing path traversal outside targetDir");

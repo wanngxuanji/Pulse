@@ -365,7 +365,6 @@ describe("Pulse v1.0.0 threat-model security audit suite", () => {
     let sessionKey: Buffer | null = null;
 
     try {
-      // Unauthenticated encrypted frame sent before handshake must be rejected with ERR_AUTH_INVALID.
       await waitForOpen(preHandshakeWs);
       const preHandshakeFrame = encryptFrame(
         RpcRequestSchema.parse({
@@ -431,11 +430,9 @@ describe("Pulse v1.0.0 threat-model security audit suite", () => {
         expect(errorFrame.code, variant.label).toBe("ERR_AUTH_INVALID");
       }
 
-      // Zero host calls executed across all tampered frames.
       expect(host.calls).toHaveLength(0);
       expect(host.mutations).toHaveLength(0);
 
-      // The untampered envelope must still be accepted because tampered frames do not pollute ReplayGuard.
       const okPromise = waitForNextJsonMessage(ws);
       ws.send(JSON.stringify(validEnvelope));
       const okEnvelope = EncryptedFrameEnvelopeSchema.parse(await okPromise);
@@ -453,7 +450,6 @@ describe("Pulse v1.0.0 threat-model security audit suite", () => {
   it("Boundary 3 (Replay & Clock Skew): rejects replayed nonces and timestamps > 30s skew in ReplayGuard and over live transport", async () => {
     const fixedNow = 1_735_400_000_000;
 
-    // Direct ReplayGuard enforcement for nonce replay and >30s past/future skew.
     const directGuard = new ReplayGuard();
     directGuard.checkAndRecord("audit-client", "nonce-1", fixedNow, fixedNow);
     await expectPulseError(
@@ -469,7 +465,6 @@ describe("Pulse v1.0.0 threat-model security audit suite", () => {
       "ERR_TIMESTAMP_SKEW",
     );
 
-    // Live PulsePanelServer enforcement using real wall-clock timestamps.
     const secretStore = new MemorySecretStore();
     const secret = await pairClientIntoStores("audit-client", [secretStore]);
     const host = createHostHarness();
@@ -490,7 +485,6 @@ describe("Pulse v1.0.0 threat-model security audit suite", () => {
       sessionKey = await performRawHandshake(ws, APP_ID, "audit-client", secret);
       const liveNow = Date.now();
 
-      // Stale past timestamp (> 30s skew)
       const stalePast = encryptFrame(
         RpcRequestSchema.parse({
           jsonrpc: "2.0",
@@ -506,7 +500,6 @@ describe("Pulse v1.0.0 threat-model security audit suite", () => {
       const pastErr = TransportErrorFrameSchema.parse(await pastReplyPromise);
       expect(pastErr.code).toBe("ERR_TIMESTAMP_SKEW");
 
-      // Stale future timestamp (> 30s skew)
       const staleFuture = encryptFrame(
         RpcRequestSchema.parse({
           jsonrpc: "2.0",
@@ -523,7 +516,6 @@ describe("Pulse v1.0.0 threat-model security audit suite", () => {
       expect(futureErr.code).toBe("ERR_TIMESTAMP_SKEW");
       expect(host.calls).toHaveLength(0);
 
-      // Valid frame executes once, then exact replay is blocked with ERR_REPLAY_DETECTED.
       const validFrame = encryptFrame(
         RpcRequestSchema.parse({
           jsonrpc: "2.0",
@@ -595,7 +587,6 @@ describe("Pulse v1.0.0 threat-model security audit suite", () => {
     );
     await Promise.all([clientA.connect(), clientB.connect()]);
 
-    // Confirm both paired clients execute before revocation.
     await expect(
       clientA.request("premiere.health_check", {}, { tier: "read" }),
     ).resolves.toMatchObject({ ok: true, clientId: "client-a" });
@@ -604,12 +595,10 @@ describe("Pulse v1.0.0 threat-model security audit suite", () => {
     ).resolves.toMatchObject({ ok: true, clientId: "client-b" });
     expect(host.calls).toHaveLength(2);
 
-    // Revoke client-a: server deletes only client-a credential and closes its active socket.
     await server.revokeClient("client-a");
     expect(await serverStore.getAgentSecret(APP_ID, "client-a")).toBeNull();
     expect(await serverStore.getAgentSecret(APP_ID, "client-b")).not.toBeNull();
 
-    // Existing client-a session is immediately disconnected/rejected with zero host execution.
     let existingSessionError: unknown;
     try {
       await clientA.request("premiere.health_check", {}, { tier: "read" });
@@ -621,7 +610,6 @@ describe("Pulse v1.0.0 threat-model security audit suite", () => {
       (existingSessionError as PulseError).code,
     );
 
-    // Fresh reconnect using client-a's pre-revocation secret fails handshake immediately with ERR_AUTH_REVOKED.
     const clientAReconnect = trackClient(
       new PulseAgentClient({
         app: APP_ID,
@@ -633,7 +621,6 @@ describe("Pulse v1.0.0 threat-model security audit suite", () => {
     await expectPulseError(() => clientAReconnect.connect(), "ERR_AUTH_REVOKED");
     expect(host.calls).toHaveLength(2);
 
-    // Sibling client-b continues operating uninterrupted.
     const clientBAfterRevoke = await clientB.request("premiere.health_check", {}, { tier: "read" });
     expect(clientBAfterRevoke).toMatchObject({ ok: true, clientId: "client-b" });
     expect(host.calls).toHaveLength(3);
@@ -663,7 +650,7 @@ describe("Pulse v1.0.0 threat-model security audit suite", () => {
           if (nextGateMode === "reject") {
             return "reject";
           }
-          // Hold longer than approvalTimeoutMs so the server times out the approval cleanly.
+
           return await new Promise<ApprovalDecision>(() => {});
         },
       }),
@@ -683,7 +670,6 @@ describe("Pulse v1.0.0 threat-model security audit suite", () => {
     );
     await client.connect();
 
-    // 1. Default policy: allowDestructive is false -> destructive tier is blocked immediately.
     expect(server.getSecurityPolicy()).toEqual({
       confirmMutations: false,
       allowDestructive: false,
@@ -698,7 +684,6 @@ describe("Pulse v1.0.0 threat-model security audit suite", () => {
     expect(ActionLogEntrySchema.parse(logs[0]).status).toBe("blocked");
     expect(logs[0]?.errorCode).toBe("ERR_PERMISSION_DENIED");
 
-    // 2. Confirm Mode enabled: read still succeeds without prompt, reject blocks mutate, timeout blocks mutate.
     server.setConfirmMutations(true);
     await expect(
       client.request("premiere.get_live_context", {}, { tier: "read" }),
@@ -739,7 +724,6 @@ describe("Pulse v1.0.0 threat-model security audit suite", () => {
     const secretBase64Url = bundle.secret.toString("base64url");
 
     try {
-      // Pairing key envelope itself must never embed raw secret material.
       const decodedEnvelope = Buffer.from(
         bundle.pairingKey.slice("pulse-pair-v1.".length),
         "base64url",
@@ -750,7 +734,6 @@ describe("Pulse v1.0.0 threat-model security audit suite", () => {
         expect(container).not.toContain(secretBase64Url);
       }
 
-      // Multiple wrong PIN attempts fail cleanly with ERR_PAIRING_INVALID_PIN and zero secret leakage.
       const wrongPins = [alterOneDigit(bundle.pin, 1), alterOneDigit(bundle.pin, 5), "notpin", ""];
 
       for (const wrongPin of wrongPins) {

@@ -46,7 +46,6 @@ export interface DiagnosticsReport {
   redacted: true;
 }
 
-/** Fail-closed string sanitizer that strips Bearer tokens, secret assignments, pairing bundles, PEM keys, and 40+ hex secrets. */
 export function redactDiagnosticsString(input: string): string {
   return input
     .replace(PEM_PRIVATE_KEY_PATTERN, REDACTED_PLACEHOLDER)
@@ -121,7 +120,6 @@ function redactRecursive(value: unknown, seen: WeakSet<object>): unknown {
   }
 }
 
-/** Deep-clones any diagnostics payload while recursively redacting sensitive keys and embedded secrets. */
 export function redactDiagnosticsValue<T>(value: T): T {
   return redactRecursive(value, new WeakSet<object>()) as T;
 }
@@ -137,7 +135,6 @@ function collectSafeEnv(env: NodeJS.ProcessEnv): Record<string, string> {
   return safeEnv;
 }
 
-/** Runs read-only doctor checks and returns a strictly redacted diagnostics bundle safe for sharing. */
 export async function runDiagnostics(options: DiagnosticsOptions = {}): Promise<DiagnosticsReport> {
   const doctorReport = await runDoctor(options);
   const generatedAt = (options.now ? options.now() : new Date()).toISOString();
@@ -165,7 +162,6 @@ export async function runDiagnostics(options: DiagnosticsOptions = {}): Promise<
   return redactDiagnosticsValue(rawReport);
 }
 
-/** Formats a human-readable, defense-in-depth redacted report for `pulse diagnostics`. */
 export function formatDiagnosticsReport(report: DiagnosticsReport): string {
   const safeReport = redactDiagnosticsValue(report);
   const envEntries = Object.entries(safeReport.environment.safeEnv);

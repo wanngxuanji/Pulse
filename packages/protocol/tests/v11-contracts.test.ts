@@ -128,12 +128,10 @@ describe("@pulse/protocol v1.1 session handshake & notification schemas", () => 
     });
     expect(ready.sessionId).toBe("sess-123456");
 
-    // Discriminated union accepts all 4 frames
     for (const frame of [hello, challenge, auth, ready]) {
       expect(SessionHandshakeFrameSchema.parse(frame)).toEqual(frame);
     }
 
-    // Rejects wrong version, too-short/too-long nonce/mac, invalid clientId, unknown type, extra fields
     expect(() => SessionHelloFrameSchema.parse({ ...hello, v: 2 })).toThrow();
     expect(() => SessionHelloFrameSchema.parse({ ...hello, clientNonce: "short" })).toThrow();
     expect(() =>
@@ -182,7 +180,6 @@ describe("@pulse/protocol v1.1 session handshake & notification schemas", () => 
     });
     expect(withParams.params?.progress).toBe(2);
 
-    // Must reject id (notifications have no id per JSON-RPC 2.0)
     expect(() =>
       RpcNotificationSchema.parse({
         jsonrpc: "2.0",
@@ -191,7 +188,6 @@ describe("@pulse/protocol v1.1 session handshake & notification schemas", () => 
       }),
     ).toThrow();
 
-    // Must reject wrong jsonrpc version, empty method, or extra keys
     expect(() =>
       RpcNotificationSchema.parse({
         jsonrpc: "1.0",
@@ -497,7 +493,6 @@ describe("@pulse/protocol v1.1 loopback vision transfer schemas", () => {
       byteLength: 1024,
     };
 
-    // Inline valid
     expect(
       PremiereCaptureFrameResultSchema.parse({
         ...baseResult,
@@ -505,7 +500,6 @@ describe("@pulse/protocol v1.1 loopback vision transfer schemas", () => {
       }).base64,
     ).toBe("iVBORw0KGgo=");
 
-    // File + sha256 valid
     const fileRes = PremiereCaptureFrameResultSchema.parse({
       ...baseResult,
       framePath: "/tmp/pulse-vision-handoff/pulse-frame-1234.png",
@@ -515,10 +509,8 @@ describe("@pulse/protocol v1.1 loopback vision transfer schemas", () => {
     expect(fileRes.sha256).toBe(VALID_SHA256);
     expect(fileRes.base64).toBeUndefined();
 
-    // Missing both inline and file handoff -> invalid
     expect(PremiereCaptureFrameResultSchema.safeParse(baseResult).success).toBe(false);
 
-    // framePath without sha256 -> invalid
     const missingSha = PremiereCaptureFrameResultSchema.safeParse({
       ...baseResult,
       framePath: "/tmp/pulse-vision-handoff/pulse-frame-1234.png",
@@ -528,7 +520,6 @@ describe("@pulse/protocol v1.1 loopback vision transfer schemas", () => {
       expect(missingSha.error.issues[0]?.path).toEqual(["sha256"]);
     }
 
-    // sha256 without framePath -> invalid
     const missingPath = PremiereCaptureFrameResultSchema.safeParse({
       ...baseResult,
       sha256: VALID_SHA256,
@@ -538,7 +529,6 @@ describe("@pulse/protocol v1.1 loopback vision transfer schemas", () => {
       expect(missingPath.error.issues[0]?.path).toEqual(["framePath"]);
     }
 
-    // Invalid sha256 format -> invalid
     expect(() =>
       PremiereCaptureFrameResultSchema.parse({
         ...baseResult,
@@ -547,7 +537,6 @@ describe("@pulse/protocol v1.1 loopback vision transfer schemas", () => {
       }),
     ).toThrow();
 
-    // Mutually exclusive: providing both base64 and framePath/sha256 -> invalid
     expect(
       PremiereCaptureFrameResultSchema.safeParse({
         ...baseResult,
@@ -557,7 +546,6 @@ describe("@pulse/protocol v1.1 loopback vision transfer schemas", () => {
       }).success,
     ).toBe(false);
 
-    // Extra keys rejected (.strict())
     expect(() =>
       PremiereCaptureFrameResultSchema.parse({
         ...baseResult,
@@ -589,7 +577,6 @@ describe("@pulse/protocol v1.1 loopback vision transfer schemas", () => {
       byteLength: 2048,
     };
 
-    // Inline valid
     expect(
       AeCaptureFrameResultSchema.parse({
         ...baseResult,
@@ -597,7 +584,6 @@ describe("@pulse/protocol v1.1 loopback vision transfer schemas", () => {
       }).base64,
     ).toBe("/9j/4AAQSkZJRg==");
 
-    // File + sha256 valid
     const fileRes = AeCaptureFrameResultSchema.parse({
       ...baseResult,
       framePath: "/tmp/pulse-vision-handoff/pulse-frame-abcd.jpeg",
@@ -607,10 +593,8 @@ describe("@pulse/protocol v1.1 loopback vision transfer schemas", () => {
     expect(fileRes.sha256).toBe(VALID_SHA256);
     expect(fileRes.base64).toBeUndefined();
 
-    // Missing both -> invalid
     expect(AeCaptureFrameResultSchema.safeParse(baseResult).success).toBe(false);
 
-    // framePath without sha256 -> invalid
     const missingSha = AeCaptureFrameResultSchema.safeParse({
       ...baseResult,
       framePath: "/tmp/pulse-vision-handoff/pulse-frame-abcd.jpeg",
@@ -620,7 +604,6 @@ describe("@pulse/protocol v1.1 loopback vision transfer schemas", () => {
       expect(missingSha.error.issues[0]?.path).toEqual(["sha256"]);
     }
 
-    // sha256 without framePath -> invalid
     const missingPath = AeCaptureFrameResultSchema.safeParse({
       ...baseResult,
       sha256: VALID_SHA256,
@@ -630,7 +613,6 @@ describe("@pulse/protocol v1.1 loopback vision transfer schemas", () => {
       expect(missingPath.error.issues[0]?.path).toEqual(["framePath"]);
     }
 
-    // Invalid sha256 format -> invalid
     expect(() =>
       AeCaptureFrameResultSchema.parse({
         ...baseResult,
@@ -639,7 +621,6 @@ describe("@pulse/protocol v1.1 loopback vision transfer schemas", () => {
       }),
     ).toThrow();
 
-    // Mutually exclusive: providing both base64 and framePath/sha256 -> invalid
     expect(
       AeCaptureFrameResultSchema.safeParse({
         ...baseResult,
@@ -649,7 +630,6 @@ describe("@pulse/protocol v1.1 loopback vision transfer schemas", () => {
       }).success,
     ).toBe(false);
 
-    // Extra keys rejected (.strict())
     expect(() =>
       AeCaptureFrameResultSchema.parse({
         ...baseResult,

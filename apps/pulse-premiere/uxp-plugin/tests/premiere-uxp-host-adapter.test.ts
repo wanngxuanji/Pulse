@@ -1782,7 +1782,6 @@ describe("PremiereUxpHostAdapter", () => {
         expect(cp2.prunedCount).toBe(1);
       }
 
-      // Mismatched undoStackIndex must fail closed
       await expect(
         adapter.execute(
           PREMIERE_METHODS.CHECKPOINT_SEQUENCE,
@@ -2123,7 +2122,7 @@ describe("PremiereUxpHostAdapter", () => {
       expect(mock.stats.lockedAccessCalls).toBe(1);
       expect(mock.stats.executeTransactionCalls).toBe(1);
       expect(mock.stats.rolledBackCount).toBe(1);
-      // Zero partial state left on mock sequence
+
       expect(mock.getData().sequences[0]?.videoTracks[1]?.clips).toHaveLength(0);
       expect(mock.getData().sequences[0]?.markers).toHaveLength(1);
     });
@@ -2301,7 +2300,6 @@ describe("PremiereUxpHostAdapter", () => {
       );
       expect(trRes.verified).toBe(true);
 
-      // Audio effects throw ERR_UNSUPPORTED on UXP 25.6
       await expect(
         adapter.execute(
           PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
@@ -2320,7 +2318,6 @@ describe("PremiereUxpHostAdapter", () => {
         message: expect.stringContaining("--runtime cep"),
       });
 
-      // Lumetri .cube LUT injection throws ERR_UNSUPPORTED
       await expect(
         adapter.execute(
           PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
@@ -2340,7 +2337,6 @@ describe("PremiereUxpHostAdapter", () => {
         message: expect.stringContaining("--runtime cep"),
       });
 
-      // Absent factory throws ERR_UNSUPPORTED
       const noFactory = createMockPremiereUxpApi({ withVideoFilters: false });
       const noFactoryAdapter = new PremiereUxpHostAdapter({ api: noFactory.api });
       await expect(
@@ -2505,7 +2501,6 @@ describe("PremiereUxpHostAdapter", () => {
       const mock = createMockPremiereUxpApi({ deferredCommit: true });
       const adapter = new PremiereUxpHostAdapter({ api: mock.api });
 
-      // manage_tracks
       const trackAdd = PremiereManageTracksResultSchema.parse(
         await adapter.execute(
           PREMIERE_METHODS.MANAGE_TRACKS,
@@ -2515,7 +2510,6 @@ describe("PremiereUxpHostAdapter", () => {
       );
       expect(trackAdd.currentTrackCount).toBe(3);
 
-      // place_clips
       const placed = PremierePlaceClipsResultSchema.parse(
         await adapter.execute(
           PREMIERE_METHODS.PLACE_CLIPS,
@@ -2535,7 +2529,6 @@ describe("PremiereUxpHostAdapter", () => {
       );
       expect(placed.placed[0]?.startSec).toBe(12);
 
-      // edit_clips
       const trimmed = PremiereEditClipsResultSchema.parse(
         await adapter.execute(
           PREMIERE_METHODS.EDIT_CLIPS,
@@ -2550,7 +2543,6 @@ describe("PremiereUxpHostAdapter", () => {
       expect(trimmed.verified).toBe(true);
       expect(trimmed.clip?.endSec).toBe(8);
 
-      // manage_markers
       const markerAdded = PremiereManageMarkersResultSchema.parse(
         await adapter.execute(
           PREMIERE_METHODS.MANAGE_MARKERS,
@@ -2560,7 +2552,6 @@ describe("PremiereUxpHostAdapter", () => {
       );
       expect(markerAdded.marker?.name).toBe("Deferred Marker");
 
-      // set_clip_motion
       const motionRes = PremiereSetClipMotionResultSchema.parse(
         await adapter.execute(
           PREMIERE_METHODS.SET_CLIP_MOTION,
@@ -2578,7 +2569,6 @@ describe("PremiereUxpHostAdapter", () => {
       );
       expect(motionRes.updated[0]?.keyframesSet).toBe(1);
 
-      // apply_effect_or_transition (with post-commit param hydration)
       const effectRes = PremiereApplyEffectOrTransitionResultSchema.parse(
         await adapter.execute(
           PREMIERE_METHODS.APPLY_EFFECT_OR_TRANSITION,
@@ -2598,7 +2588,6 @@ describe("PremiereUxpHostAdapter", () => {
       const blurComp = mock.getData().sequences[0]?.videoTracks[0]?.clips[0]?.components.at(-1);
       expect(blurComp?.params[0]?.value).toBe(14);
 
-      // razor_timeline
       const razorRes = PremiereRazorTimelineResultSchema.parse(
         await adapter.execute(
           PREMIERE_METHODS.RAZOR_TIMELINE,
@@ -2608,7 +2597,6 @@ describe("PremiereUxpHostAdapter", () => {
       );
       expect(razorRes.clipsCreated).toBe(1);
 
-      // create_sequence clone + clearContents
       const cloned = PremiereCreateSequenceResultSchema.parse(
         await adapter.execute(
           PREMIERE_METHODS.CREATE_SEQUENCE,
@@ -2622,7 +2610,6 @@ describe("PremiereUxpHostAdapter", () => {
       expect(clonedState?.name).toBe("Deferred Clone");
       expect(clonedState?.videoTracks[0]?.clips).toHaveLength(0);
 
-      // checkpoint_sequence with pruning defers deleteSequence until after transaction commits
       await adapter.execute(
         PREMIERE_METHODS.CHECKPOINT_SEQUENCE,
         { action: "create", sequenceId: "seq-1", label: "cp-a", maxBackups: 1 },
@@ -2710,7 +2697,6 @@ describe("PremiereUxpHostAdapter", () => {
       expect(mock.getData().sequences[0]?.videoTracks[1]?.clips).toHaveLength(1);
       expect(mock.getData().sequences[0]?.markers).toHaveLength(2);
 
-      // Rollback case on deferred-commit mock: zero queued actions applied
       const mockRollback = createMockPremiereUxpApi({ deferredCommit: true });
       const adapterRollback = new PremiereUxpHostAdapter({ api: mockRollback.api });
 
@@ -2808,7 +2794,6 @@ describe("PremiereUxpHostAdapter", () => {
     });
 
     it("matches placed clips within 1-frame tick tolerance on 29.97 fps sequences", async () => {
-      // 29.97 fps timebase = 8,475,667,200 ticks/frame; simulate a sub-frame host snap delta
       const mock = createMockPremiereUxpApi({
         deferredCommit: true,
         timebaseTicks: "8475667200",

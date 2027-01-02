@@ -13,7 +13,6 @@ function assertValidClientId(clientId: string): void {
   }
 }
 
-/** In-memory SecretStore isolated per (app, clientId) pair with defensive Buffer copies. */
 export class MemorySecretStore implements SecretStore {
   private readonly secretsByApp = new Map<PulseAppId, Map<string, Buffer>>();
 

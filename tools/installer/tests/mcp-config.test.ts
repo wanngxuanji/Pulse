@@ -111,11 +111,9 @@ describe("mergeJsonMcpConfig (Review Focus #3)", () => {
     expect(mcpServers["pulse-premiere"]).toEqual(servers["pulse-premiere"]);
     expect(mcpServers["pulse-ae"]).toEqual(servers["pulse-ae"]);
 
-    // Verify no leftover temp files remain in directory
     const dirEntries = await fs.readdir(dir);
     expect(dirEntries.sort()).toEqual([".mcp.json", ".mcp.json.bak"]);
 
-    // Second run must be idempotent and leave backup untouched
     const second = await mergeJsonMcpConfig(configPath, servers);
     expect(second.changed).toBe(false);
     expect(await fs.readFile(configPath, "utf8")).toBe(mergedRaw);
@@ -249,7 +247,7 @@ describe("mergeCodexTomlMcpConfig (Review Focus #3)", () => {
     expect(await fs.readFile(`${configPath}.bak`, "utf8")).toBe(originalToml);
 
     const updatedToml = await fs.readFile(configPath, "utf8");
-    // Unrelated top-level keys, comments, and sections preserved verbatim
+
     expect(updatedToml).toContain("# Codex workspace configuration");
     expect(updatedToml).toContain('model = "o3"');
     expect(updatedToml).toContain('approval_policy = "on-request"');
@@ -257,7 +255,6 @@ describe("mergeCodexTomlMcpConfig (Review Focus #3)", () => {
     expect(updatedToml).toContain('args = ["-y", "@upstash/context7-mcp"]');
     expect(updatedToml).toContain("[features]\nshell_snapshot = true");
 
-    // Windows backslashes properly escaped in TOML basic strings
     expect(updatedToml).toContain('command = "C:\\\\Program Files\\\\nodejs\\\\node.exe"');
     expect(updatedToml).toContain(
       '"D:\\\\Code Project\\\\Pulse\\\\apps\\\\pulse-premiere\\\\mcp-server\\\\dist\\\\cli.js"',
@@ -267,11 +264,9 @@ describe("mergeCodexTomlMcpConfig (Review Focus #3)", () => {
     );
     expect(updatedToml).not.toContain('"old.js"');
 
-    // Exactly one occurrence of each Pulse MCP server table
     expect(updatedToml.match(/\[mcp_servers\.pulse-premiere\]/g)?.length).toBe(1);
     expect(updatedToml.match(/\[mcp_servers\.pulse-ae\]/g)?.length).toBe(1);
 
-    // Repeat run is idempotent and never duplicates tables
     const second = await mergeCodexTomlMcpConfig(configPath, servers);
     expect(second.changed).toBe(false);
     const repeatToml = await fs.readFile(configPath, "utf8");
@@ -336,18 +331,17 @@ describe("mergeCodexTomlMcpConfig (Review Focus #3)", () => {
     });
 
     const out = await fs.readFile(configPath, "utf8");
-    // Multiline string containing fake header & unrelated multiline array preserved
+
     expect(out).toContain('prompt = """\n[mcp_servers.pulse-premiere]\nnot a real table\n"""');
     expect(out).toContain('args = [\n  "-y",\n  "@org/tool",\n]');
     expect(out).not.toContain("old-1");
     expect(out).not.toContain("old-2");
     expect(out).not.toContain("STALE");
-    // Only one real managed table header outside the multiline string
+
     const realHeaders = out.match(/^\[mcp_servers\.pulse-premiere\]$/gm);
-    expect(realHeaders?.length).toBe(2); // 1 inside multiline string + 1 real table
+    expect(realHeaders?.length).toBe(2);
     expect(out).toContain('"D:\\\\Pulse\\\\cli.js"');
 
-    // Unclosed array bracket must fail without modifying the file
     const unclosedPath = path.join(dir, "unclosed.toml");
     const unclosedToml = '[mcp_servers.other]\nargs = [\n  "-y",\n';
     await fs.writeFile(unclosedPath, unclosedToml, "utf8");
@@ -377,7 +371,6 @@ describe("mergeCodexTomlMcpConfig (Review Focus #3)", () => {
     expect(await fs.readFile(configPath, "utf8")).toBe(originalToml);
     await expect(fs.stat(`${configPath}.bak`)).rejects.toThrow();
 
-    // Unterminated single-line literal string ('...) must also be rejected
     const literalPath = path.join(dir, "literal.toml");
     const literalToml = "bar = 'unterminated\n";
     await fs.writeFile(literalPath, literalToml, "utf8");

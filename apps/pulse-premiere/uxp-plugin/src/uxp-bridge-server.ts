@@ -231,11 +231,6 @@ function extractLiveContextPayload(payload: unknown): LiveContextSummary | null 
   return null;
 }
 
-/**
- * Local Node.js sidecar bridge connecting external MCP agents (`PulsePanelServer` on
- * `127.0.0.1:19421`) to the sandboxed Adobe Premiere Pro 25.6+ UXP panel (`127.0.0.1:19423`)
- * over a mutually HMAC-SHA256 authenticated loopback WebSocket.
- */
 export class PulseUxpBridge {
   private readonly secretStore: SecretStore;
   private readonly requestedPanelPort: number;
@@ -510,7 +505,6 @@ export class PulseUxpBridge {
     params: TParams,
     ctx: ExecutionContext,
   ): Promise<TResult> {
-    // Always verify a UXP panel is connected before servicing any RPC
     this.requireActiveUxpSocket();
 
     if (method === PREMIERE_METHODS.LIST_INSTALLED_ASSETS) {
@@ -1014,7 +1008,6 @@ export class PulseUxpBridge {
       return;
     }
 
-    // Authenticated ready phase
     if (msg.type === "uxp_rpc_response") {
       this.handleUxpRpcResponse(ws, msg);
       return;
@@ -1110,7 +1103,6 @@ export class PulseUxpBridge {
     clearTimeout(state.handshakeTimer);
     const sessionId = randomUUID();
 
-    // Replace any previously connected UXP panel socket cleanly
     const previousSocket = this.activeUxpSocket;
     if (previousSocket !== null && previousSocket !== ws) {
       this.activeUxpSocket = null;
@@ -1324,7 +1316,6 @@ export class PulseUxpBridge {
     this.boundBridgePort = null;
     this.boundPanelPort = null;
 
-    // Stop accepting new TCP connections immediately before draining active sockets.
     const httpClosePromise =
       httpServer !== null
         ? new Promise<void>((resolve) => {

@@ -129,7 +129,6 @@ describe("runSetup (Review Focus #2 — zero global agent config pollution by de
     ]);
     expect(CSXS_REGISTRY_KEYS).toEqual(result.debugMode.keys);
 
-    // Verify reg.exe was called cleanly with array arguments across CSXS.9-15
     expect(execFileMock).toHaveBeenCalledTimes(7);
     for (let i = 0; i < CSXS_REGISTRY_KEYS.length; i += 1) {
       expect(execFileMock).toHaveBeenNthCalledWith(
@@ -140,7 +139,6 @@ describe("runSetup (Review Focus #2 — zero global agent config pollution by de
       );
     }
 
-    // Verify CEP extensions were deployed into fakeExtensionsDir
     await expect(
       fs.stat(path.join(fakeExtensionsDir, "com.pulse.premiere", "CSXS", "manifest.xml")),
     ).resolves.toBeDefined();
@@ -148,12 +146,10 @@ describe("runSetup (Review Focus #2 — zero global agent config pollution by de
       fs.stat(path.join(fakeExtensionsDir, "com.pulse.ae", "host", "pulse-ae-host.jsx")),
     ).resolves.toBeDefined();
 
-    // Verify project-local MCP configs exist inside projectDir
     await expect(fs.stat(path.join(projectDir, ".mcp.json"))).resolves.toBeDefined();
     await expect(fs.stat(path.join(projectDir, ".antigravity", "mcp.json"))).resolves.toBeDefined();
     await expect(fs.stat(path.join(projectDir, ".codex", "config.toml"))).resolves.toBeDefined();
 
-    // Verify project-local skills were installed
     await expect(
       fs.stat(path.join(projectDir, ".claude", "skills", "pulse-premiere-coeditor", "SKILL.md")),
     ).resolves.toBeDefined();
@@ -161,7 +157,6 @@ describe("runSetup (Review Focus #2 — zero global agent config pollution by de
       fs.stat(path.join(projectDir, ".agents", "skills", "pulse-premiere-coeditor", "SKILL.md")),
     ).resolves.toBeDefined();
 
-    // CRITICAL: fakeHomeDir must remain completely empty (zero global writes!)
     const homeEntries = await fs.readdir(fakeHomeDir);
     expect(homeEntries).toEqual([]);
   });
@@ -209,12 +204,10 @@ describe("runPair (zero secret leakage)", () => {
     );
     expect(disconnectMock).toHaveBeenCalledTimes(1);
 
-    // Stored secret matches the original 32-byte key
     const stored = await store.getAgentSecret("premiere", "claude-editor");
     expect(stored).not.toBeNull();
     expect(stored!.equals(rawSecret)).toBe(true);
 
-    // Neither JSON output nor formatted text may contain the raw secret, pairingKey, or PIN
     const serialized = `${JSON.stringify(result)}\n${formatPairResult(result)}`;
     expect(serialized).not.toContain(secretHex);
     expect(serialized).not.toContain(secretB64);
@@ -244,7 +237,6 @@ describe("runPair (zero secret leakage)", () => {
       clientId: "autodiscover-client",
     });
 
-    // 1. When endpoints.json has a discovered port for the app, pass discovered port + path
     const capturedWithDiscovery: Array<{ port?: number; discoveryFilePath?: string }> = [];
     const stdout1: string[] = [];
     const stderr1: string[] = [];
@@ -280,7 +272,6 @@ describe("runPair (zero secret leakage)", () => {
       },
     ]);
 
-    // 2. When default endpoints.json is missing, fall back cleanly to DEFAULT_PORTS[app] without throwing
     const capturedFallback: Array<{ port?: number; discoveryFilePath?: string }> = [];
     const stdout2: string[] = [];
     const stderr2: string[] = [];
@@ -383,14 +374,12 @@ describe("runDoctor (strictly read-only, winget FFmpeg hint, zero secret leakage
     expect(pairedCheck?.status).toBe("pass");
     expect(pairedCheck?.message).toContain("claude-main");
 
-    // Doctor MUST NEVER call getAgentSecret or print any secret bytes
     expect(getSecretSpy).not.toHaveBeenCalled();
     const reportJson = JSON.stringify(report);
     expect(reportJson).not.toContain(rawSecret.toString("hex"));
     expect(reportJson).not.toContain(rawSecret.toString("base64"));
     expect(reportJson).not.toContain(rawSecret.toString("base64url"));
 
-    // Doctor MUST NOT create any files in projectDir or fakeHomeDir
     expect(await fs.readdir(projectDir)).toEqual([]);
     expect(await fs.readdir(fakeHomeDir)).toEqual([]);
   });
@@ -420,7 +409,6 @@ describe("runDoctor (strictly read-only, winget FFmpeg hint, zero secret leakage
       adobeSearchDirs: { premiere: [], afterEffects: [] },
     };
 
-    // 1. REG_DWORD 0x1 on CSXS.12 while others are REG_SZ 1 -> FAIL
     const dwordReport = await runDoctor({
       ...baseOpts,
       execFileImpl: async (file, args) => {
@@ -443,7 +431,6 @@ describe("runDoctor (strictly read-only, winget FFmpeg hint, zero secret leakage
     expect(dwordCheck?.message).toContain("CSXS.12");
     expect(dwordCheck?.hint).toContain("REG_SZ");
 
-    // 2. Missing keys (no wrong-type entries) -> WARN (preserves Phase 3 signed-bundle compatibility)
     const missingReport = await runDoctor({
       ...baseOpts,
       execFileImpl: async (file, args) => {
@@ -460,7 +447,6 @@ describe("runDoctor (strictly read-only, winget FFmpeg hint, zero secret leakage
     const missingCheck = missingReport.checks.find((c) => c.id === "csxs-debug-mode");
     expect(missingCheck?.status).toBe("warn");
 
-    // 3. REG_SZ 1 across all CSXS.9-15 -> PASS (and verify all 7 keys queried)
     const queriedKeys: string[] = [];
     const passReport = await runDoctor({
       ...baseOpts,
@@ -506,7 +492,6 @@ describe("runDoctor (strictly read-only, winget FFmpeg hint, zero secret leakage
     await createMockCepBundle(path.join(fakeExtensionsDir, "com.pulse.premiere"), "premiere");
     await createMockCepBundle(path.join(fakeExtensionsDir, "com.pulse.ae"), "after-effects");
 
-    // First verify unrelated extension signature failure does NOT fail doctor
     await fs.writeFile(
       path.join(tempDir, "CEP12-PPRO.log"),
       "2026-01-01 ERROR Signature verification failed for extension com.thirdparty.unrelated\n",
@@ -521,7 +506,6 @@ describe("runDoctor (strictly read-only, winget FFmpeg hint, zero secret leakage
     expect(cleanScan.failures).toEqual([]);
     expect(cleanScan.scannedFiles).toContain(path.join(tempDir, "CEP12-PPRO.log"));
 
-    // Now write Pulse signature failure into %TEMP%\CEP12-PPRO.log
     await fs.writeFile(
       path.join(tempDir, "CEP12-PPRO.log"),
       [
@@ -573,7 +557,6 @@ describe("runDoctor (strictly read-only, winget FFmpeg hint, zero secret leakage
     const oldTime = new Date("2026-01-01T00:00:00Z");
     await fs.utimes(hostLog, oldTime, oldTime);
 
-    // Create 25 newer CEPHtmlEngine per-panel logs that would otherwise evict CEP12-PPRO.log
     for (let i = 0; i < 25; i += 1) {
       const panelLog = path.join(logDir, `CEPHtmlEngine12-PPRO-com.pulse.premiere-${i}.log`);
       await fs.writeFile(panelLog, "2026-01-02 INFO panel ok\n", "utf8");
@@ -693,7 +676,6 @@ describe("runDoctor (strictly read-only, winget FFmpeg hint, zero secret leakage
     expect(discovered.afterEffects).toContain(ae2024Exe);
     expect(regExec).toHaveBeenCalled();
 
-    // When adobeSearchDirs override is passed to runDoctor, registry discovery MUST NOT run
     const overrideExec = vi.fn<ExecFileFn>().mockImplementation(async (file, args) => {
       if (file === "reg.exe" && args[0] === "query" && args[1]?.includes("CSXS.")) {
         return { stdout: "    PlayerDebugMode    REG_SZ    1\r\n", stderr: "" };
@@ -847,7 +829,6 @@ describe("CLI argument parsing and dispatch", () => {
       },
     });
 
-    // Doctor exits 1 when fail checks exist, but stdout is valid structured JSON
     expect(exitCode).toBe(1);
     const parsed = JSON.parse(stdout.join("")) as { ok: boolean; checks: unknown[] };
     expect(parsed.ok).toBe(false);
@@ -952,7 +933,6 @@ describe("paths, CEP deploy edge cases, and AE pairing", () => {
     await fs.mkdir(path.join(sourceDir, "CSXS"), { recursive: true });
     await fs.writeFile(path.join(sourceDir, "CSXS", "manifest.xml"), "<m/>", "utf8");
 
-    // Incomplete bundle (missing panel-runtime.cjs and host jsx) must fail
     await expect(deployCepExtension({ app: "premiere", sourceDir, extensionsDir })).rejects.toThrow(
       /incomplete/i,
     );
@@ -966,7 +946,6 @@ describe("paths, CEP deploy edge cases, and AE pairing", () => {
     });
     expect(first.mode).toBe("symlink");
 
-    // Re-deploying over an existing symlink must NOT delete sourceDir contents
     const second = await deployCepExtension({
       app: "premiere",
       sourceDir,
@@ -988,7 +967,6 @@ describe("paths, CEP deploy edge cases, and AE pairing", () => {
     await createMockCepBundle(sourceDir, "premiere");
     await createMockCepBundle(otherSourceDir, "premiere");
 
-    // 1. Copy deploy + refresh with stale file inside destDir -> zero .bak/.tmp/markers in extensionsDir
     await deployCepExtension({ app: "premiere", sourceDir, extensionsDir, symlink: false });
     const destDir = path.join(extensionsDir, "com.pulse.premiere");
     await fs.writeFile(path.join(destDir, "stale-old-chunk.js"), "// stale\n", "utf8");
@@ -1001,7 +979,7 @@ describe("paths, CEP deploy edge cases, and AE pairing", () => {
       symlink: false,
       execFileImpl: execMock,
     });
-    // Default stopHtmlEngine is false: must NOT spawn taskkill/pkill
+
     expect(execMock).not.toHaveBeenCalled();
 
     const extEntries = await fs.readdir(extensionsDir);
@@ -1010,7 +988,6 @@ describe("paths, CEP deploy edge cases, and AE pairing", () => {
     expect(destEntries).not.toContain("stale-old-chunk.js");
     expect(destEntries.some((name) => name.endsWith(".bak") || name.endsWith(".tmp"))).toBe(false);
 
-    // 2. Explicit stopHtmlEngine=true on win32 uses exact-match CEPHtmlEngine.exe
     await deployCepExtension({
       app: "premiere",
       sourceDir,
@@ -1026,7 +1003,6 @@ describe("paths, CEP deploy edge cases, and AE pairing", () => {
       expect.objectContaining({ windowsHide: true }),
     );
 
-    // Non-fatal stopCepHtmlEngine when process is not running
     const failingExec = vi
       .fn<ExecFileFn>()
       .mockRejectedValue(new Error("ERROR: process not found"));
@@ -1034,13 +1010,11 @@ describe("paths, CEP deploy edge cases, and AE pairing", () => {
     expect(stopRes.attempted).toBe(true);
     expect(stopRes.stopped).toBe(false);
 
-    // 3. Same-repo symlink preservation on redeploy in symlink mode
     await deployCepExtension({ app: "premiere", sourceDir, extensionsDir, symlink: true });
     const lstatBefore = await fs.lstat(destDir);
     expect(lstatBefore.isSymbolicLink()).toBe(true);
     const linkTargetBefore = await fs.readlink(destDir);
 
-    // Spy on fs.unlink to prove same-target symlink is left intact
     const unlinkSpy = vi.spyOn(fs, "unlink");
     try {
       await deployCepExtension({ app: "premiere", sourceDir, extensionsDir, symlink: true });
@@ -1050,7 +1024,6 @@ describe("paths, CEP deploy edge cases, and AE pairing", () => {
     }
     expect(await fs.readlink(destDir)).toBe(linkTargetBefore);
 
-    // Deploying a DIFFERENT sourceDir in symlink mode DOES retarget the symlink
     await deployCepExtension({
       app: "premiere",
       sourceDir: otherSourceDir,
@@ -1214,10 +1187,9 @@ describe("pulse diagnostics & fail-closed secret redaction (Review Focus #5)", (
     ]) {
       expect(redactedLine).not.toContain(leaked);
     }
-    // Idempotency check: re-running must not corrupt [REDACTED] into [REDACTED]]
+
     expect(redactDiagnosticsString(redactedLine)).toBe(redactedLine);
 
-    // Regression: prefixed/compound env vars, kebab headers, camelCase PINs, and non-Bearer Authorization schemes
     const prefixedSamples = [
       { input: "PULSE_SECRET=my_prefixed_secret_1", leaked: "my_prefixed_secret_1" },
       { input: "ANTHROPIC_API_KEY=sk-ant-synth-12345", leaked: "sk-ant-synth-12345" },
@@ -1298,7 +1270,7 @@ describe("pulse diagnostics & fail-closed secret redaction (Review Focus #5)", (
     expect(redactDiagnosticsString("Authorization: Token tok_scheme_secret_123")).toBe(
       `Authorization: Token ${REDACTED_PLACEHOLDER}`,
     );
-    // Ensure non-secret identifiers containing 'pin' substring are NOT falsely redacted
+
     expect(redactDiagnosticsString("spinner=true mapping=active PULSE_CLIENT_ID=antigravity")).toBe(
       "spinner=true mapping=active PULSE_CLIENT_ID=antigravity",
     );
@@ -1425,7 +1397,6 @@ describe("pulse diagnostics & fail-closed secret redaction (Review Focus #5)", (
     const logSecret = "CEP_LOG_INLINE_SECRET_334455";
     const logHex64 = "f0e1d2c3b4a5968778695a4b3c2d1e0ff0e1d2c3b4a5968778695a4b3c2d1e0f";
 
-    // Write a CEP log line that triggers cep-signature-logs failure AND embeds synthetic secrets
     await fs.writeFile(
       path.join(tempLogDir, "CEP12-PPRO.log"),
       `2026-01-01 ERROR Signature verification failed for extension com.pulse.premiere Bearer ${logBearer} pairingKey=${logPairingKey} pin=${logPin} secret=${logSecret} ${logHex64}\n`,
@@ -1474,7 +1445,7 @@ describe("pulse diagnostics & fail-closed secret redaction (Review Focus #5)", (
     expect(report.redacted).toBe(true);
     expect(report.cliVersion).toBe(PULSE_CLI_VERSION);
     expect(report.environment.cliVersion).toBe(PULSE_CLI_VERSION);
-    expect(report.ok).toBe(false); // CEP signature failure log triggered fail
+    expect(report.ok).toBe(false);
     expect(Object.keys(report.environment.safeEnv).sort()).toEqual([
       "CI",
       "NODE_ENV",
@@ -1544,7 +1515,6 @@ describe("pulse diagnostics & fail-closed secret redaction (Review Focus #5)", (
       }
     }
 
-    // When all required checks pass (clean log dir), CLI diagnostics exits 0
     const cleanLogDir = path.join(root, "clean-logs");
     await fs.mkdir(cleanLogDir, { recursive: true });
     const okOut: string[] = [];

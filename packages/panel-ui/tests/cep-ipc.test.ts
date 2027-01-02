@@ -353,14 +353,12 @@ describe("Review Focus #1 — Single-Owner Process Boundary", () => {
 
     await panel.start();
 
-    // Panel boots keepalive extension, announces presence, and hydrates state
     expect(bus.requestOpenExtension).toHaveBeenCalledWith("com.pulse.ae.keepalive", "");
     expect(host.isAnyPanelVisible()).toBe(true);
     expect(panel.getSnapshot().connectionState).toBe("connected");
     expect(panel.getSnapshot().port).toBe(19422);
     expect(panel.getSnapshot().connectedClients).toEqual(["claude-code"]);
 
-    // Async & sync commands relay cleanly to the sole runtime
     const pairing = await panel.startPairing("antigravity");
     expect(mock.mocks.startPairing).toHaveBeenCalledWith("antigravity");
     expect(pairing).toMatchObject({ clientId: "antigravity", pin: "123456" });
@@ -397,12 +395,10 @@ describe("Review Focus #1 — Single-Owner Process Boundary", () => {
     expect(mock.mocks.revokeClient).toHaveBeenCalledWith("claude-code");
     expect(panel.getSnapshot().pairedClients).toEqual([]);
 
-    // Hiding the panel updates visibility without stopping the runtime
     panel.setVisible(false);
     expect(host.isAnyPanelVisible()).toBe(false);
     expect(mock.mocks.stop).not.toHaveBeenCalled();
 
-    // Disposing the panel cleans up panel listeners and keeps KeepAliveIpcHost running
     panel.setVisible(true);
     expect(host.isAnyPanelVisible()).toBe(true);
     await panel.stop();
@@ -412,7 +408,6 @@ describe("Review Focus #1 — Single-Owner Process Boundary", () => {
     expect(mock.mocks.stop).not.toHaveBeenCalled();
     expect(snapshots.length).toBeGreaterThan(0);
 
-    // A second panel can connect later and hydrate the live state from the same keepalive host
     const panel2 = new CepIpcPanelController({
       app: "after-effects",
       bus,
@@ -481,17 +476,14 @@ describe("Review Focus #2 — Conditional Modeless Approval Pop-Up & Deduplicati
       });
       host.start();
 
-      // 1. No panel ever connected -> hidden -> must pop Modeless ONCE
       mock.setSnapshot({ pendingApproval: createApprovalRequest("req-1") });
       expect(bus.requestOpenExtension).toHaveBeenCalledTimes(1);
       expect(bus.requestOpenExtension).toHaveBeenCalledWith(approvalId, "");
 
-      // 2. Repeated snapshot updates for the SAME requestId -> MUST NOT re-pop
       mock.emitCurrentSnapshot();
       mock.setSnapshot({ isRefreshingContext: true });
       expect(bus.requestOpenExtension).toHaveBeenCalledTimes(1);
 
-      // 3. Modeless approval client connects (role: "approval" does NOT count as visible panel)
       const approvalClient = new CepIpcPanelController({
         app,
         bus,
@@ -503,7 +495,6 @@ describe("Review Focus #2 — Conditional Modeless Approval Pop-Up & Deduplicati
       expect(host.isAnyPanelVisible()).toBe(false);
       expect(approvalClient.getSnapshot().pendingApproval?.requestId).toBe("req-1");
 
-      // Also attach a hidden panel to confirm cleared state broadcasts to all listeners
       const hiddenPanel = new CepIpcPanelController({
         app,
         bus,
@@ -515,19 +506,16 @@ describe("Review Focus #2 — Conditional Modeless Approval Pop-Up & Deduplicati
       hiddenPanel.setVisible(false);
       expect(host.isAnyPanelVisible()).toBe(false);
 
-      // 4. Resolve approval from Modeless client -> calls runtime.resolveApproval and broadcasts cleared null
       approvalClient.resolveApproval("req-1", "approve");
       expect(mock.mocks.resolveApproval).toHaveBeenCalledWith("req-1", "approve");
       expect(approvalClient.getSnapshot().pendingApproval).toBeNull();
       expect(hiddenPanel.getSnapshot().pendingApproval).toBeNull();
 
-      // 5. A NEW requestId arrives while panel is still hidden -> MUST pop Modeless again!
       bus.requestOpenExtension.mockClear();
       mock.setSnapshot({ pendingApproval: createApprovalRequest("req-2") });
       expect(bus.requestOpenExtension).toHaveBeenCalledTimes(1);
       expect(bus.requestOpenExtension).toHaveBeenCalledWith(approvalId, "");
 
-      // Duplicate snapshot for req-2 still deduplicated
       mock.emitCurrentSnapshot();
       expect(bus.requestOpenExtension).toHaveBeenCalledTimes(1);
 
@@ -553,7 +541,6 @@ describe("Review Focus #3 — Malformed CSEvent Resilience & Command Correlation
     const responseListener = vi.fn();
     bus.addEventListener(events.response, responseListener);
 
-    // Malformed payloads on command and presence channels
     const badPayloads: unknown[] = [
       "{not-valid-json",
       "null",
@@ -563,7 +550,7 @@ describe("Review Focus #3 — Malformed CSEvent Resilience & Command Correlation
       null,
       123,
       JSON.stringify({ app: "premiere", requestId: "wrong-app", command: "sync_state" }),
-      JSON.stringify({ app: "after-effects", command: "sync_state" }), // missing requestId
+      JSON.stringify({ app: "after-effects", command: "sync_state" }),
     ];
 
     for (const data of badPayloads) {
@@ -574,7 +561,6 @@ describe("Review Focus #3 — Malformed CSEvent Resilience & Command Correlation
     expect(responseListener).not.toHaveBeenCalled();
     expect(host.isAnyPanelVisible()).toBe(false);
 
-    // Valid presence with non-boolean visible or wrong app must not flip visibility
     bus.dispatchEvent({
       type: events.presence,
       data: JSON.stringify({ app: "premiere", panelId: "p1", visible: true }),
@@ -607,7 +593,6 @@ describe("Review Focus #3 — Malformed CSEvent Resilience & Command Correlation
       }
     });
 
-    // 1. Unknown command sent over raw CSEvent -> correlated error response
     bus.dispatchEvent({
       type: events.command,
       data: JSON.stringify({
@@ -617,7 +602,6 @@ describe("Review Focus #3 — Malformed CSEvent Resilience & Command Correlation
       }),
     });
 
-    // Wait a microtask tick for async command handler
     await Promise.resolve();
     expect(responses).toContainEqual({
       app: "after-effects",
@@ -626,7 +610,6 @@ describe("Review Focus #3 — Malformed CSEvent Resilience & Command Correlation
       error: "Unknown IPC command: destroy_universe",
     });
 
-    // 2. Rejecting async command through CepIpcPanelController rejects cleanly instead of hanging
     const panel = new CepIpcPanelController({
       app: "after-effects",
       bus,
@@ -638,12 +621,10 @@ describe("Review Focus #3 — Malformed CSEvent Resilience & Command Correlation
 
     await expect(panel.startPairing("claude-code")).rejects.toThrow("DPAPI unavailable");
 
-    // 3. Unsupported createCheckpoint on AE runtime rejects cleanly
     await expect(panel.createCheckpoint("snap")).rejects.toThrow(
       /createCheckpoint is not supported/i,
     );
 
-    // 4. Subsequent commands still work cleanly after earlier failures
     mock.mocks.startPairing.mockResolvedValueOnce({
       clientId: "codex",
       pin: "654321",
@@ -661,7 +642,6 @@ describe("Review Focus #3 — Malformed CSEvent Resilience & Command Correlation
     vi.useFakeTimers();
     const bus = createMockCepBus();
 
-    // Start panel BEFORE keepalive host exists (initial presence & sync_state are dropped)
     const panel = new CepIpcPanelController({
       app: "premiere",
       bus,
@@ -674,7 +654,6 @@ describe("Review Focus #3 — Malformed CSEvent Resilience & Command Correlation
     await panel.start();
     expect(panel.getSnapshot().connectionState).toBe("pairing_required");
 
-    // Keepalive boots 150ms later and broadcasts initial state -> panel hydrates and re-announces presence
     const mock = createMockRuntime({ connectionState: "listening", port: 19421 });
     const host = new KeepAliveIpcHost({
       app: "premiere",
@@ -688,12 +667,10 @@ describe("Review Focus #3 — Malformed CSEvent Resilience & Command Correlation
     expect(panel.getSnapshot().port).toBe(19421);
     expect(host.isAnyPanelVisible()).toBe(true);
 
-    // Confirm Modeless approval is suppressed because the open Panel recovered its presence
     bus.requestOpenExtension.mockClear();
     mock.setSnapshot({ pendingApproval: createApprovalRequest("req-late-visible") });
     expect(bus.requestOpenExtension).not.toHaveBeenCalled();
 
-    // Stopping host leaves an in-flight command hanging until panel.stop() rejects it cleanly
     host.stop();
     const pendingPromise = panel.rescanEffects();
     const stopPromise = panel.stop();
@@ -723,7 +700,6 @@ describe("Review Focus #3 — Malformed CSEvent Resilience & Command Correlation
     expect(countDispatched(events.presence)).toBe(1);
     expect(panel.getSnapshot().connectionState).toBe("pairing_required");
 
-    // Host boots at t=200ms while its initial state broadcast is missed/dropped (panel remains unhydrated)
     vi.advanceTimersByTime(200);
     const mock = createMockRuntime({ connectionState: "listening", port: 19421 });
     let dropStateBroadcasts = true;
@@ -747,13 +723,11 @@ describe("Review Focus #3 — Malformed CSEvent Resilience & Command Correlation
     host.start();
     dropStateBroadcasts = false;
 
-    // Before 300ms: still unhydrated and host has not yet seen panel presence
     vi.advanceTimersByTime(99);
     expect(panel.getSnapshot().connectionState).toBe("pairing_required");
     expect(host.isAnyPanelVisible()).toBe(false);
     expect(countDispatched(events.command)).toBe(1);
 
-    // At t=300ms: retry timer fires -> re-announces presence + retries sync_state -> hydrates panel & registers presence
     vi.advanceTimersByTime(1);
     expect(countDispatched(events.command)).toBe(2);
     expect(countDispatched(events.presence)).toBeGreaterThanOrEqual(2);
@@ -761,7 +735,6 @@ describe("Review Focus #3 — Malformed CSEvent Resilience & Command Correlation
     expect(panel.getSnapshot().port).toBe(19421);
     expect(host.isAnyPanelVisible()).toBe(true);
 
-    // Confirm Modeless approval is suppressed after 300ms retry recovery
     bus.requestOpenExtension.mockClear();
     mock.setSnapshot({ pendingApproval: createApprovalRequest("req-retry-visible") });
     expect(bus.requestOpenExtension).not.toHaveBeenCalled();
@@ -792,7 +765,6 @@ describe("Review Focus #3 — Malformed CSEvent Resilience & Command Correlation
     const listener = vi.fn();
     const unsubscribe = panel.subscribe(listener);
 
-    // Intercept initial sync_state and return a malformed snapshot response
     let syncRequestId: string | null = null;
     const syncSpy = (evt: CepIpcEventLike) => {
       if (typeof evt.data === "string") {
@@ -826,11 +798,10 @@ describe("Review Focus #3 — Malformed CSEvent Resilience & Command Correlation
       (evt) => evt.type === events.presence,
     ).length;
 
-    // Dispatch malformed/partial state events -> all must be ignored cleanly
     const badSnapshots: unknown[] = [
       { broken: true },
       { connectionState: "bogus_state", pendingApproval: null, connectedClients: [] },
-      { connectionState: "listening", connectedClients: [] }, // missing pendingApproval
+      { connectionState: "listening", connectedClients: [] },
       { connectionState: "listening", pendingApproval: null, connectedClients: "not-an-array" },
     ];
     for (const bad of badSnapshots) {
@@ -846,7 +817,6 @@ describe("Review Focus #3 — Malformed CSEvent Resilience & Command Correlation
       presenceBefore,
     );
 
-    // Now dispatch a valid snapshot -> panel hydrates, updates state, notifies, and re-announces presence
     const valid = createInitialSnapshot({
       connectionState: "connected",
       port: 19422,
@@ -864,7 +834,6 @@ describe("Review Focus #3 — Malformed CSEvent Resilience & Command Correlation
       presenceBefore + 1,
     );
 
-    // Subsequent malformed snapshot must NOT overwrite the valid snapshot
     bus.dispatchEvent({
       type: events.state,
       data: JSON.stringify({ app: "after-effects", snapshot: { broken: true } }),

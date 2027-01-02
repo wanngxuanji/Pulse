@@ -6,15 +6,15 @@ import type { MediaProber } from "./probe.js";
 export interface AudioMixTrackInput {
   id?: string;
   path: string;
-  volume?: number; // linear gain; default 1.0
-  startSec?: number; // timeline start in seconds; default 0
-  durationSec?: number; // optional clip duration in seconds
+  volume?: number;
+  startSec?: number;
+  durationSec?: number;
 }
 
 export interface AudioMixPreflightOptions {
-  targetDurationSec?: number; // composition/sequence duration in seconds
-  maxSafeVolume?: number; // default 1.0
-  requireAtLeastOneTrack?: boolean; // default true
+  targetDurationSec?: number;
+  maxSafeVolume?: number;
+  requireAtLeastOneTrack?: boolean;
 }
 
 export interface AudioMixPreflightResult {
@@ -25,11 +25,6 @@ export interface AudioMixPreflightResult {
 
 const DEFAULT_MAX_SAFE_VOLUME = 1.0;
 
-/**
- * Validates multi-track audio mix inputs fail-closed before rendering.
- * Hard errors fail validation (`valid: false`); clipping and out-of-range
- * start times emit explicit warnings while preserving `valid: true`.
- */
 export function validateAudioMixInputs(
   tracks: AudioMixTrackInput[],
   opts: AudioMixPreflightOptions = {},
@@ -131,10 +126,6 @@ export function validateAudioMixInputs(
   };
 }
 
-/**
- * Validates multi-track audio mix inputs and throws `PulseError("ERR_INVALID_PARAMS")`
- * if any hard validation error is detected.
- */
 export function assertValidAudioMixInputs(
   tracks: AudioMixTrackInput[],
   opts: AudioMixPreflightOptions = {},
@@ -149,10 +140,6 @@ export function assertValidAudioMixInputs(
   return result;
 }
 
-/**
- * Runs fail-closed audio stream preflight via `analyzeLoudness`, rejecting missing
- * audio streams (`ERR_INVALID_PARAMS`) and silent / `-inf LUFS` audio (`ERR_HOST_EXECUTION`).
- */
 export async function preflightAudioStream(
   runner: FfmpegRunner,
   prober: MediaProber,

@@ -116,9 +116,7 @@ function runWindowsDpapi(
       if (!settled) {
         try {
           child.kill();
-        } catch {
-          // Ignore kill failures on already-exited subprocesses.
-        }
+        } catch {}
         fail("ERR_TIMEOUT", "DPAPI subprocess timed out");
       }
     }, timeoutMs);
@@ -127,7 +125,7 @@ function runWindowsDpapi(
     child.stdout.on("data", (chunk: Buffer) => {
       stdoutChunks.push(chunk);
     });
-    // Drain stderr without retaining or surfacing raw PowerShell output.
+
     child.stderr.on("data", () => {});
     child.stdin.on("error", () => {});
     child.once("error", () => fail(failureCode, failureMessage));
@@ -162,12 +160,10 @@ function runWindowsDpapi(
       }
     });
 
-    // Pipe base64 bytes exclusively over stdin so secrets never appear on process command lines.
     child.stdin.end(input.toString("base64"), "utf8");
   });
 }
 
-/** SecretStore backed by Windows CurrentUser DPAPI blobs under `<storageDir>`. */
 export class WindowsDpapiSecretStore implements SecretStore {
   private readonly storageDir: string;
   private readonly timeoutMs: number;

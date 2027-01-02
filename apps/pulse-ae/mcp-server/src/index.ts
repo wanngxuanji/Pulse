@@ -24,10 +24,6 @@ export interface CreatePulseAgentInvokerOptions {
   client: PulseAgentClient;
 }
 
-/**
- * Creates an `AeRpcInvoker` that lazily connects, tracks connection generations,
- * and retries `ERR_HOST_UNREACHABLE` once only for idempotent `read` requests.
- */
 export function createPulseAgentInvoker(opts: CreatePulseAgentInvokerOptions): AeRpcInvoker {
   let connected = false;
   let connectionGen = 0;
@@ -103,10 +99,6 @@ export interface CreateAeMcpServerOptions {
   version?: string;
 }
 
-/**
- * Creates an `McpServer` configured with all 28 dedicated After Effects and vision tools
- * plus the live context MCP resource (`pulse://ae/live-context`).
- */
 export function createAeMcpServer(opts: CreateAeMcpServerOptions): McpServer {
   const server = new McpServer({
     name: opts.name ?? "pulse-ae-mcp",

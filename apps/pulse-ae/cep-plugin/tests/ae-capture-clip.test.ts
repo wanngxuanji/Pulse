@@ -697,14 +697,13 @@ describe("ae.render_overlay render_preview_clip ExtendScript host handler", () =
 
   it("clamps timeSpanStart and timeSpanDuration to comp.duration on fractional-duration comps (e.g. .toFixed(4) upward rounding)", async () => {
     const bundle = await fs.readFile(hostBundlePath, "utf8");
-    const fractionalDur = 20 / 30; // 0.6666666666666666 -> rounded up to 0.6667 by .toFixed(4)
+    const fractionalDur = 20 / 30;
     const env = createPreviewRenderVm(bundle, {
       compDuration: fractionalDur,
       compFrameRate: 30,
       enforceDurationBounds: true,
     });
 
-    // Case 1: full-comp rounded duration 0.6667 > 20/30
     const res1 = JSON.parse(
       env.dispatch(
         JSON.stringify({
@@ -727,7 +726,6 @@ describe("ae.render_overlay render_preview_clip ExtendScript host handler", () =
     ).toBeLessThanOrEqual(fractionalDur);
     expect(res1.data?.durationSec).toBeLessThanOrEqual(fractionalDur);
 
-    // Case 2: non-zero startSec where startSec + durationSec > comp.duration
     const res2 = JSON.parse(
       env.dispatch(
         JSON.stringify({
@@ -748,7 +746,6 @@ describe("ae.render_overlay render_preview_clip ExtendScript host handler", () =
       (env.getState().capturedStart ?? 0) + (env.getState().capturedDur ?? 0),
     ).toBeLessThanOrEqual(fractionalDur);
 
-    // Case 3: startSec >= comp.duration clamped safely below comp.duration
     const res3 = JSON.parse(
       env.dispatch(
         JSON.stringify({
@@ -795,7 +792,7 @@ describe("ae.render_overlay render_preview_clip ExtendScript host handler", () =
     expect(raw.ok).toBe(false);
     expect(raw.error?.code).toBe("ERR_HOST_EXECUTION");
     expect(raw.error?.message).toContain("item(2)");
-    // Item 1 was disabled before item 2 threw; finally MUST have restored it to true
+
     expect(env.existingQueuedItem.render).toBe(true);
     expect(env.rqItems).toHaveLength(2);
     expect(env.saveSpy).not.toHaveBeenCalled();
@@ -854,7 +851,6 @@ describe("aerender-runner", () => {
           exitCode: 1,
           stderr: "aerender ERROR: GPU render failure (code: 19969) out of VRAM",
           onSpawn: async () => {
-            // Simulate partial corrupt file written before GPU crash
             await fs.writeFile(outFile, Buffer.from("partial"));
           },
         });
@@ -863,7 +859,6 @@ describe("aerender-runner", () => {
         exitCode: 0,
         stdout: "FINISHED rendering frame 0..59",
         onSpawn: async () => {
-          // Verify partial file was cleaned up before retry
           await expect(fs.access(outFile)).rejects.toThrow();
           await fs.writeFile(outFile, Buffer.from("valid-mp4-bytes"));
         },
@@ -970,7 +965,6 @@ describe("aerender-runner", () => {
         stderr: "aerender ERROR: GPU render failure (code: 19969)",
         delayMs: 5,
         onSpawn: () => {
-          // Advance wall clock past the total budget before first attempt exits
           clockMs = realNow + 5000;
         },
       }),
@@ -1056,7 +1050,6 @@ describe("aerender-runner", () => {
     await fs.writeFile(realProjectPath, realProjectBytes);
     const outFile = path.join(dir, "temp-copy-out.mp4");
 
-    // Success path
     let seenTempProjectPath = "";
     let seenBytesDuringSpawn: Buffer | null = null;
     const okSpawn = vi.fn((_cmd: string, args: readonly string[]) => {
@@ -1088,7 +1081,6 @@ describe("aerender-runner", () => {
     await expect(fs.access(path.dirname(seenTempProjectPath))).rejects.toThrow();
     expect(await fs.readFile(realProjectPath)).toEqual(realProjectBytes);
 
-    // Failure path (preserves .aepx extension and still cleans up temp dir)
     const realAepxPath = path.join(dir, "LiveSession.aepx");
     await fs.writeFile(realAepxPath, realProjectBytes);
     let failedTempProjectPath = "";
@@ -1422,7 +1414,6 @@ describe("AeCepHostAdapter ae.get_live_context & ae.capture_clip", () => {
       throw new Error(`Unexpected method ${method}`);
     });
 
-    // Case A: missing aerender binary
     const missingAdapter = new AeCepHostAdapter({
       evalScript,
       tempDir: dir,
@@ -1440,7 +1431,6 @@ describe("AeCepHostAdapter ae.get_live_context & ae.capture_clip", () => {
     expect(missingRes.clipPath).toBeNull();
     expect((missingRes.warnings as string[]).some((w) => /aerender/i.test(w))).toBe(true);
 
-    // Case B: aerender writes partial output then fails
     const failingAdapter = new AeCepHostAdapter({
       evalScript,
       tempDir: dir,
@@ -1463,10 +1453,9 @@ describe("AeCepHostAdapter ae.get_live_context & ae.capture_clip", () => {
     );
     expect(failRes.mode).toBe("filmstrip_fallback");
     expect(failRes.clipPath).toBeNull();
-    // Partial file MUST have been deleted
+
     await expect(fs.access(partialOut)).rejects.toThrow();
 
-    // Case C: allowFilmstripFallback: false throws ERR_HOST_EXECUTION and deletes partial file
     await expect(
       failingAdapter.execute(
         AE_METHODS.CAPTURE_CLIP,
@@ -1487,7 +1476,6 @@ describe("AeCepHostAdapter ae.get_live_context & ae.capture_clip", () => {
     const previewDir = path.join(dir, "previews");
     await fs.mkdir(previewDir, { recursive: true });
 
-    // Pre-populate 22 older preview clips so pruning keeps newest 20 (including new clip)
     const now = Date.now();
     for (let i = 0; i < 22; i += 1) {
       const f = path.join(previewDir, `pulse_ae_clip_${1000 + i}.mp4`);
@@ -1623,7 +1611,6 @@ describe("AeCepHostAdapter ae.get_live_context & ae.capture_clip", () => {
       findAerenderImpl: async () => null,
     });
 
-    // Case 1: unsaved project (projectPath === null)
     const unsavedRes = await adapter.execute<Record<string, unknown>, Record<string, unknown>>(
       AE_METHODS.CAPTURE_CLIP,
       {
@@ -1639,7 +1626,6 @@ describe("AeCepHostAdapter ae.get_live_context & ae.capture_clip", () => {
     expect(unsavedRes.clipPath).toBeNull();
     expect(await fs.readFile(existingPath)).toEqual(originalBytes);
 
-    // Case 2: saved project but aerender binary missing
     currentProjectPath = "D:\\Projects\\Safe.aep";
     const missingBinRes = await adapter.execute<Record<string, unknown>, Record<string, unknown>>(
       AE_METHODS.CAPTURE_CLIP,
@@ -2142,7 +2128,6 @@ describe("AeCepHostAdapter ae.get_live_context & ae.capture_clip", () => {
       qaAnalyzer,
     });
 
-    // Case 1: unsaved project (projectPath: null) -> uses render_preview_clip, NOT aerender
     const unsavedMp4 = await adapter.execute<Record<string, unknown>, Record<string, unknown>>(
       AE_METHODS.CAPTURE_CLIP,
       { startSec: 0, endSec: 2, includeFilmstrip: true, filmstripCount: 3 },
@@ -2159,7 +2144,6 @@ describe("AeCepHostAdapter ae.get_live_context & ae.capture_clip", () => {
     expect(previewRenderCalls).toHaveLength(1);
     expect(qaAnalyzer).toHaveBeenCalledTimes(1);
 
-    // Case 2: saved but dirty project (projectPath !== null, projectDirty: true) -> uses render_preview_clip, NOT aerender
     liveProjectPath = "D:\\Projects\\Dirty.aep";
     liveProjectDirty = true;
     const dirtyMp4 = await adapter.execute<Record<string, unknown>, Record<string, unknown>>(
@@ -2174,7 +2158,6 @@ describe("AeCepHostAdapter ae.get_live_context & ae.capture_clip", () => {
     expect(previewRenderCalls).toHaveLength(2);
     expect(qaAnalyzer).toHaveBeenCalledTimes(2);
 
-    // Case 3: saved and clean project (projectPath !== null, projectDirty: false) -> uses aerender, NOT render_preview_clip
     liveProjectDirty = false;
     const cleanMp4 = await adapter.execute<Record<string, unknown>, Record<string, unknown>>(
       AE_METHODS.CAPTURE_CLIP,

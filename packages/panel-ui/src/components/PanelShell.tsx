@@ -93,7 +93,6 @@ function useActiveCountdownMs(targetTimestamp: number | null | undefined): numbe
 
 type CopyStatus = "idle" | "copied" | "failed";
 
-/** Builds a secret-free MCP client config JSON snippet for the given host app. */
 export function buildDefaultMcpConfigSnippet(app: PulseAppId): string {
   const serverKey = app === "after-effects" ? "pulse-ae" : "pulse-premiere";
   const serverEntryPath =
@@ -146,9 +145,7 @@ async function copyTextWithFallback(text: string): Promise<boolean> {
     try {
       await navigator.clipboard.writeText(text);
       return true;
-    } catch {
-      // Fall through to execCommand for CEP file:// webviews.
-    }
+    } catch {}
   }
   return copyWithExecCommand(text);
 }

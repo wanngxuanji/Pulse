@@ -480,14 +480,14 @@ function createRichAeVm(bundle: string) {
         set: (v: unknown) => {
           textDocSetterLog.push({ prop: key, value: v });
           state[key] = v;
-          // Real After Effects automatically re-enables applyStroke when strokeWidth or strokeColor is written
+
           if (key === "strokeWidth" || key === "strokeColor") {
             state.applyStroke = true;
           }
         },
       });
     }
-    // Real After Effects throws if allCaps or smallCaps are assigned directly (read-only attributes)
+
     Object.defineProperty(doc, "allCaps", {
       enumerable: true,
       configurable: true,
@@ -1141,7 +1141,6 @@ describe("AE 2025 Pro Motion ES3 host handlers", () => {
     const env = createRichAeVm(bundle);
     env.call(AE_METHODS.ADD_LAYER, { kind: "solid", name: "BG" });
 
-    // Invalid parameter name should remove the newly added effect and return error
     const badNameRes = env.call(AE_METHODS.APPLY_EFFECT, {
       layerIndex: 1,
       action: "add",
@@ -1152,7 +1151,6 @@ describe("AE 2025 Pro Motion ES3 host handlers", () => {
     const effectsParade = env.mainComp.layer(1)!.property("ADBE Effect Parade") as MockGroup;
     expect(effectsParade.numProperties).toBe(0);
 
-    // Invalid parameter value after a valid param (partial params) should roll back cleanly
     const partialFailRes = env.call(AE_METHODS.APPLY_EFFECT, {
       layerIndex: 1,
       action: "add",
@@ -1162,7 +1160,6 @@ describe("AE 2025 Pro Motion ES3 host handlers", () => {
     expect(partialFailRes.ok).toBe(false);
     expect(effectsParade.numProperties).toBe(0);
 
-    // Invalid parameter value (throws inside setValue) should also roll back cleanly
     const badValRes = env.call(AE_METHODS.APPLY_EFFECT, {
       layerIndex: 1,
       action: "add",
@@ -1172,7 +1169,6 @@ describe("AE 2025 Pro Motion ES3 host handlers", () => {
     expect(badValRes.ok).toBe(false);
     expect(effectsParade.numProperties).toBe(0);
 
-    // Valid add with inline params succeeds, then set / disable / enable / remove work
     const okAdd = env.call<{ effectIndex: number; paramsApplied: string[] }>(
       AE_METHODS.APPLY_EFFECT,
       {
@@ -1214,7 +1210,6 @@ describe("AE 2025 Pro Motion ES3 host handlers", () => {
     if (removeRes.ok) expect(removeRes.data.removed).toBe(true);
     expect(effectsParade.numProperties).toBe(0);
 
-    // .ffx preset application
     const presetRes = env.call(AE_METHODS.APPLY_EFFECT, {
       layerIndex: 1,
       action: "add",
@@ -1227,7 +1222,6 @@ describe("AE 2025 Pro Motion ES3 host handlers", () => {
   it("Review Focus #5b: ae_batch validates $stepId refs upfront without mutating comp, rejects nested batch, and closes undo group on mid-batch error", () => {
     const env = createRichAeVm(bundle);
 
-    // Unknown $missing.layerIndex fails upfront BEFORE mutating comp or opening undo group
     const unknownRefRes = env.call(AE_METHODS.BATCH_EXECUTE, {
       steps: [
         {
@@ -1252,7 +1246,6 @@ describe("AE 2025 Pro Motion ES3 host handlers", () => {
     expect(env.mainComp.numLayers).toBe(0);
     expect(env.undoEvents).toEqual([]);
 
-    // Forward reference ($later.layerIndex) fails upfront without mutating comp
     const forwardRefRes = env.call(AE_METHODS.BATCH_EXECUTE, {
       steps: [
         {
@@ -1273,7 +1266,6 @@ describe("AE 2025 Pro Motion ES3 host handlers", () => {
     expect(env.mainComp.numLayers).toBe(0);
     expect(env.undoEvents).toEqual([]);
 
-    // Nested ae.batch_execute rejected upfront
     const nestedRes = env.call(AE_METHODS.BATCH_EXECUTE, {
       steps: [{ method: AE_METHODS.BATCH_EXECUTE, params: { steps: [] } }],
     });
@@ -1283,7 +1275,6 @@ describe("AE 2025 Pro Motion ES3 host handlers", () => {
     }
     expect(env.undoEvents).toEqual([]);
 
-    // Mid-batch error closes undo group in finally and reports failedStepIndex cleanly
     const midErrRes = env.call<{
       ok: boolean;
       completedSteps: number;
@@ -1317,7 +1308,6 @@ describe("AE 2025 Pro Motion ES3 host handlers", () => {
   it("ae_add_layer resets NEUTRAL_TEXT before textStyle, uses addBoxText for boxSize, and creates camera/light/precomp/footage/shape", () => {
     const env = createRichAeVm(bundle);
 
-    // Box text with neutral text reset + textStyle override
     const textRes = env.call(AE_METHODS.ADD_LAYER, {
       kind: "text",
       name: "Headline",
@@ -1350,7 +1340,6 @@ describe("AE 2025 Pro Motion ES3 host handlers", () => {
     expect(textDoc.allCaps).toBe(false);
     expect(textDoc.smallCaps).toBe(false);
 
-    // Camera, light, precomp, footage, and vector shape
     expect(
       env.call(AE_METHODS.ADD_LAYER, { kind: "camera", name: "MainCam", focalLength: 50 }).ok,
     ).toBe(true);
@@ -1399,7 +1388,6 @@ describe("AE 2025 Pro Motion ES3 host handlers", () => {
     const env = createRichAeVm(bundle);
     env.call(AE_METHODS.ADD_LAYER, { kind: "solid", name: "Card" });
 
-    // Numeric index 1 => ADBE Transform Group, index 5 => ADBE Opacity
     const springRes = env.call<{
       propertyPath: Array<string | number>;
       applied: { keyframesSet: number; expressionSet: boolean };
@@ -1426,7 +1414,6 @@ describe("AE 2025 Pro Motion ES3 host handlers", () => {
       expect(springRes.data.expressionError).toBeNull();
     }
 
-    // Expression error readback
     opacityProp.expressionError = "SyntaxError: unexpected token";
     const exprErrRes = env.call<{ expressionError: string | null }>(AE_METHODS.SET_PROPERTY, {
       layerIndex: 1,
@@ -1477,7 +1464,6 @@ describe("AE 2025 Pro Motion ES3 host handlers", () => {
     env.call(AE_METHODS.ADD_LAYER, { kind: "solid", name: "Matte" });
     env.call(AE_METHODS.ADD_LAYER, { kind: "text", name: "Hero", text: "Motion" });
 
-    // Modify layer (update + comp settings)
     const modRes = env.call<{ updatedFields: string[] }>(AE_METHODS.MODIFY_LAYER, {
       layerIndex: 1,
       blendMode: "screen",
@@ -1496,7 +1482,6 @@ describe("AE 2025 Pro Motion ES3 host handlers", () => {
     expect(env.mainComp.shutterAngle).toBe(210);
     expect(env.mainComp.bgColor).toEqual([0.05, 0.05, 0.08]);
 
-    // Text animate with clipToBoundsMask
     const animRes = env.call<{ animatorName: string; clipMaskAdded: boolean }>(
       AE_METHODS.TEXT_ANIMATE,
       {
@@ -1513,7 +1498,6 @@ describe("AE 2025 Pro Motion ES3 host handlers", () => {
       expect(animRes.data.clipMaskAdded).toBe(true);
     }
 
-    // Mask and track matte (AE 23+ setTrackMatte)
     const maskRes = env.call<{ maskIndex: number; matteLayerIndex: number }>(
       AE_METHODS.MASK_AND_MATTE,
       {
@@ -1534,7 +1518,6 @@ describe("AE 2025 Pro Motion ES3 host handlers", () => {
     }
     expect(env.mainComp.layer(1)!.trackMatteType).toBe(TRACK_MATTE_TYPE.ALPHA);
 
-    // Precompose
     const preRes = env.call<{ movedLayerCount: number; precomp: { name: string } }>(
       AE_METHODS.PRECOMPOSE,
       {
@@ -1549,7 +1532,6 @@ describe("AE 2025 Pro Motion ES3 host handlers", () => {
       expect(preRes.data.precomp.name).toBe("HeroComp");
     }
 
-    // Batch execute with $stepId refs and reviewMotion: true
     env.undoEvents.length = 0;
     const batchRes = env.call<{
       ok: boolean;
@@ -1594,7 +1576,7 @@ describe("AE 2025 Pro Motion ES3 host handlers", () => {
       expect(codes).toContain("unison_start_times");
     }
     expect(env.undoEvents).toEqual(["begin:Pulse: hero scene", "end"]);
-    // Literal currency strings like "$99.99" are NOT treated as $stepId references
+
     const priceBatch = env.call<{ ok: boolean; completedSteps: number }>(AE_METHODS.BATCH_EXECUTE, {
       steps: [
         {
@@ -1610,7 +1592,6 @@ describe("AE 2025 Pro Motion ES3 host handlers", () => {
       expect(priceBatch.data.completedSteps).toBe(1);
     }
 
-    // End-to-end schema validation through AeCepHostAdapter -> real ES3 VM bundle
     const e2eEnv = createRichAeVm(bundle);
     const e2eAdapter = new AeCepHostAdapter({
       evalScript: async (script) => {
@@ -1718,8 +1699,6 @@ describe("AE 2025 Pro Motion ES3 host handlers", () => {
   it("Round 1 Review Regressions: read-only allCaps/smallCaps, stroke disable order, separated Position/parented/camera reviewMotion, and clipToBoundsMask sample time", () => {
     const env = createRichAeVm(bundle);
 
-    // Regression #1: applyTextStyleToDocument with applyStroke: false + strokeWidth does NOT re-enable stroke,
-    // and allCaps/smallCaps use fontCapsOption without throwing on read-only getters
     env.call(AE_METHODS.ADD_LAYER, { kind: "text", name: "CapsText", text: "CAPS" });
     const styleRes = env.call<{ appliedProperties: string[] }>(AE_METHODS.STYLE_TEXT, {
       layerIndex: 1,
@@ -1737,7 +1716,6 @@ describe("AE 2025 Pro Motion ES3 host handlers", () => {
     expect(capsDoc.applyStroke).toBe(false);
     expect(capsDoc.allCaps).toBe(true);
 
-    // Regression #4: clipToBoundsMask samples sourceRectAtTime at startTime + duration (settled reveal time)
     env.mainComp.time = 0;
     env.sourceRectAtTimeCalls.length = 0;
     const animRes = env.call<{ clipMaskAdded: boolean }>(AE_METHODS.TEXT_ANIMATE, {
@@ -1751,8 +1729,6 @@ describe("AE 2025 Pro Motion ES3 host handlers", () => {
     expect(env.sourceRectAtTimeCalls).toHaveLength(1);
     expect(env.sourceRectAtTimeCalls[0]!.time).toBeCloseTo(0.7, 6);
 
-    // Regression #3: reviewMotion handles separated Position dimensions (throwing posProp.value)
-    // and skips off_screen_bounds on parented layers, cameras, and lights
     const batchEnv = createRichAeVm(bundle);
     const reviewBatch = batchEnv.call<{
       ok: boolean;
@@ -1819,7 +1795,6 @@ describe("AE 2025 Pro Motion ES3 host handlers", () => {
       env.vmCtx,
     );
 
-    // 1. Chain across $steps[0].layerIndex, $steps.<id>.<field>, $<id>.<field>, array brackets [0], dot-index .0., and read-only get_live_context / get_edit_context
     const chainRes = env.call<{
       ok: boolean;
       completedSteps: number;
@@ -1911,7 +1886,6 @@ describe("AE 2025 Pro Motion ES3 host handlers", () => {
       });
     }
 
-    // 2. Upfront rejection BEFORE opening any undo group (forward, self, unknown, negative, non-int, malformed, prototype keys)
     const invalidCases: Array<{
       label: string;
       steps: Array<{ id?: string; method: string; params: Record<string, unknown> }>;
@@ -2073,7 +2047,6 @@ describe("AE 2025 Pro Motion ES3 host handlers", () => {
       expect(env.undoEvents, `${tc.label} must not open undo group`).toEqual([]);
     }
 
-    // 3. Runtime resolution errors under stopOnError: false fail cleanly in step receipts
     const runtimeFailRes = env.call<{
       ok: boolean;
       completedSteps: number;
@@ -2134,7 +2107,6 @@ describe("AE 2025 Pro Motion ES3 host handlers", () => {
   it("handles ae.get_edit_context across idle state, maxLayers truncation, maxSelectedInspect truncation, includeLayerProperties: false, and AeCepHostAdapter", async () => {
     const env = createRichAeVm(bundle);
 
-    // 1. Idle state (no active comp)
     env.project.activeItem = null as unknown as typeof env.mainComp;
     const idleRes = env.call(AE_METHODS.GET_EDIT_CONTEXT, {});
     expect(idleRes.ok).toBe(true);
@@ -2149,7 +2121,6 @@ describe("AE 2025 Pro Motion ES3 host handlers", () => {
       });
     }
 
-    // 2. Active comp with 5 layers and 3 selected layers
     env.project.activeItem = env.mainComp;
     for (let i = 1; i <= 5; i += 1) {
       env.call(AE_METHODS.ADD_LAYER, { kind: "solid", name: `Layer ${i}` });
@@ -2172,7 +2143,6 @@ describe("AE 2025 Pro Motion ES3 host handlers", () => {
       expect(parsed.truncatedSelectedDetails).toBe(false);
     }
 
-    // 3. maxLayers truncation
     const truncLayersRes = env.call(AE_METHODS.GET_EDIT_CONTEXT, { maxLayers: 2 });
     expect(truncLayersRes.ok).toBe(true);
     if (truncLayersRes.ok) {
@@ -2183,7 +2153,6 @@ describe("AE 2025 Pro Motion ES3 host handlers", () => {
       expect(parsed.truncatedSelectedDetails).toBe(false);
     }
 
-    // 4. maxSelectedInspect truncation
     const truncSelectedRes = env.call(AE_METHODS.GET_EDIT_CONTEXT, { maxSelectedInspect: 2 });
     expect(truncSelectedRes.ok).toBe(true);
     if (truncSelectedRes.ok) {
@@ -2194,7 +2163,6 @@ describe("AE 2025 Pro Motion ES3 host handlers", () => {
       expect(parsed.truncatedSelectedDetails).toBe(true);
     }
 
-    // 5. includeLayerProperties: false skips layer property inspection
     const noPropsRes = env.call(AE_METHODS.GET_EDIT_CONTEXT, { includeLayerProperties: false });
     expect(noPropsRes.ok).toBe(true);
     if (noPropsRes.ok) {
@@ -2204,7 +2172,6 @@ describe("AE 2025 Pro Motion ES3 host handlers", () => {
       expect(parsed.truncatedSelectedDetails).toBe(false);
     }
 
-    // 6. End-to-end through AeCepHostAdapter (tier: "read", allowUndefinedParams: true)
     const adapter = new AeCepHostAdapter({
       evalScript: async (script) => {
         const argLiteral = script.slice("__pulseAeDispatch(".length, -1);
@@ -2249,8 +2216,6 @@ describe("Pure-JS PNG Contact Sheet & AeCepHostAdapter M3", () => {
     const sheet = stitchPngContactSheet(frames, { columns: 2, maxTileWidth: 32 });
     const decoded = decodePngAndVerifyCrc(sheet);
 
-    // 2x2 grid of 32x18 tiles with 2px dark borders around/between:
-    // width = 2*32 + 3*2 = 70, height = 2*18 + 3*2 = 42
     expect(decoded.width).toBe(70);
     expect(decoded.height).toBe(42);
     expect(decoded.colorType).toBe(6);
@@ -2265,16 +2230,14 @@ describe("Pure-JS PNG Contact Sheet & AeCepHostAdapter M3", () => {
       ];
     };
 
-    // Border pixel [24, 24, 28, 255]
     expect(pixelAt(0, 0)).toEqual([24, 24, 28, 255]);
     expect(pixelAt(34, 20)).toEqual([24, 24, 28, 255]);
-    // Tile centers: TL red, TR green, BL blue, BR yellow
+
     expect(pixelAt(10, 10)).toEqual([255, 0, 0, 255]);
     expect(pixelAt(44, 10)).toEqual([0, 255, 0, 255]);
     expect(pixelAt(10, 28)).toEqual([0, 0, 255, 255]);
     expect(pixelAt(44, 28)).toEqual([255, 255, 0, 255]);
 
-    // Filter type 2 (Up) also decodes cleanly
     const filter2Sheet = stitchPngContactSheet([
       {
         png: createSolidPng(16, 16, [12, 34, 56, 255], { colorType: 6, filterType: 2 }),
@@ -2283,7 +2246,6 @@ describe("Pure-JS PNG Contact Sheet & AeCepHostAdapter M3", () => {
     ]);
     expect(decodePngAndVerifyCrc(filter2Sheet).width).toBe(20);
 
-    // Bounded inflateSync rejects decompression bomb (2x2 IHDR with 64KB deflated payload)
     const bombIhdr = Buffer.alloc(13);
     bombIhdr.writeUInt32BE(2, 0);
     bombIhdr.writeUInt32BE(2, 4);
@@ -2318,7 +2280,6 @@ describe("Pure-JS PNG Contact Sheet & AeCepHostAdapter M3", () => {
       }),
     ).toBe("destructive");
 
-    // Regression #2: $stepId indirection in action/delete fails closed to "destructive"
     expect(
       resolveAeMethodTier(AE_METHODS.BATCH_EXECUTE, {
         steps: [
@@ -2385,7 +2346,6 @@ describe("Pure-JS PNG Contact Sheet & AeCepHostAdapter M3", () => {
     );
     expect(evalSpy).not.toHaveBeenCalled();
 
-    // Multi-timestamp CAPTURE_FRAME -> contact sheet
     const tempDir = await makeTempDir();
     const frameColors: Array<[number, number, number, number]> = [
       [220, 40, 40, 255],
@@ -2477,7 +2437,6 @@ describe("Pure-JS PNG Contact Sheet & AeCepHostAdapter M3", () => {
       expect(regularErr).toMatchObject({ code: "ERR_TIMEOUT" });
       expect((regularErr as Error).message).toContain("15000ms");
 
-      // batch_execute taking 30s (> 15s default, < 75s batch budget) succeeds cleanly
       const slowBatchAdapter = new AeCepHostAdapter({
         evalScript: () =>
           new Promise<string>((resolve) => {
@@ -2514,7 +2473,6 @@ describe("Pure-JS PNG Contact Sheet & AeCepHostAdapter M3", () => {
       expect(slowBatchResult.ok).toBe(true);
       expect(slowBatchResult.completedSteps).toBe(1);
 
-      // Hung batch_execute stays pending past 15s and times out precisely at 75s
       const hungBatchAdapter = new AeCepHostAdapter({
         evalScript: () => new Promise<string>(() => undefined),
       });

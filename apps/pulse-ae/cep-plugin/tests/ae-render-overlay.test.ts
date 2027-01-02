@@ -329,7 +329,6 @@ describe("ae.render_overlay ES3 ExtendScript host handler", () => {
     expect(addedCount).toBe(1);
     expect(removedCount).toBe(1);
 
-    // Must still remove RQ item in finally when outputModule(1) throws
     shouldThrowOnOutputModule = true;
     const errRes = JSON.parse(
       dispatch(
@@ -457,7 +456,6 @@ describe("ae.render_overlay ES3 ExtendScript host handler", () => {
       warnings: [],
     });
 
-    // Returns ERR_HOST_EXECUTION when export returns false and file is missing/empty
     exportReturnValue = false;
     fileState.exists = false;
     fileState.length = 0;
@@ -475,7 +473,6 @@ describe("ae.render_overlay ES3 ExtendScript host handler", () => {
     expect(failedRes.ok).toBe(false);
     expect(failedRes.error.code).toBe("ERR_HOST_EXECUTION");
 
-    // Tolerates false return when fresh non-empty file exists (AE 27.0 quirk)
     fileState.exists = true;
     fileState.length = 2048;
     fileState.modified = new Date();
@@ -494,7 +491,6 @@ describe("ae.render_overlay ES3 ExtendScript host handler", () => {
     expect(falseNegRes.data.exported).toBe(true);
     expect(falseNegRes.data.warnings.length).toBeGreaterThan(0);
 
-    // Returns ERR_HOST_EXECUTION when method does not exist on comp
     delete comp.exportAsMotionGraphicsTemplate;
     const unsupportedRes = JSON.parse(
       dispatch(
@@ -511,7 +507,6 @@ describe("ae.render_overlay ES3 ExtendScript host handler", () => {
     expect(unsupportedRes.error.code).toBe("ERR_HOST_EXECUTION");
     expect(unsupportedRes.error.message).toContain("exportAsMotionGraphicsTemplate");
 
-    // Missing outputPath -> ERR_INVALID_PARAMS
     const missingPathRes = JSON.parse(
       dispatch(
         JSON.stringify({
@@ -921,7 +916,6 @@ describe("AeCepHostAdapter ae.render_overlay", () => {
       };
     });
 
-    // Case 1: opaque pixel format + dimension/fps mismatch
     const opaqueAdapter = new AeCepHostAdapter({
       evalScript,
       tempDir: dir,
@@ -949,7 +943,6 @@ describe("AeCepHostAdapter ae.render_overlay", () => {
     expect(opaqueWarnings.some((w) => /1280x720.*1920x1080/i.test(w))).toBe(true);
     expect(opaqueWarnings.some((w) => /frame rate/i.test(w))).toBe(true);
 
-    // Case 2: ffprobe missing -> non-fatal alphaVerified: null + warning
     const missingFfprobeAdapter = new AeCepHostAdapter({
       evalScript,
       tempDir: dir,
@@ -1166,7 +1159,6 @@ describe("AeCepHostAdapter ae.render_overlay", () => {
 
     const adapter = new AeCepHostAdapter({ evalScript, tempDir: dir });
 
-    // 1. Unsaved project fails fast before invoking export_mogrt
     projectPath = null;
     await expect(
       adapter.execute(
@@ -1180,7 +1172,6 @@ describe("AeCepHostAdapter ae.render_overlay", () => {
     });
     expect(lastHostParams).toBeNull();
 
-    // 2. Saved project captures poster frame BEFORE export_mogrt, patches thumb.png, and returns updated byteLength
     projectPath = savedProject;
     callOrder.length = 0;
     const essentialProps = [
@@ -1238,7 +1229,6 @@ describe("AeCepHostAdapter ae.render_overlay", () => {
     expect(patchedThumb!.readUInt32BE(20)).toBe(2);
     expect(patchedThumb!.equals(oldThumbPng)).toBe(false);
 
-    // 3. Stale mtime on pre-existing file when host doesn't rewrite is rejected
     const staleDate = new Date(Date.now() - 10_000);
     await fs.utimes(expectedActualPath, staleDate, staleDate);
     skipWriteOnOverwrite = true;
@@ -1341,7 +1331,7 @@ describe("AeCepHostAdapter ae.render_overlay", () => {
         format: "mogrt",
         outputPath: outPath,
         outputDir: outDir,
-        posterTimeSec: 12, // beyond duration -> clamped with warning
+        posterTimeSec: 12,
       },
       mutateCtx,
     );
@@ -1394,7 +1384,7 @@ describe("AeCepHostAdapter ae.render_overlay", () => {
       }
       if (method === AE_METHODS.RENDER_OVERLAY && params.mode === "export_mogrt") {
         hostExportCalls += 1;
-        // Simulate host returning without rewriting the stale file
+
         return JSON.stringify({
           ok: true,
           data: {
@@ -1415,7 +1405,6 @@ describe("AeCepHostAdapter ae.render_overlay", () => {
 
     const adapter = new AeCepHostAdapter({ evalScript, tempDir: dir });
 
-    // 1. overwrite: false rejects pre-invocation when <comp.name>.mogrt already exists
     await expect(
       adapter.execute(
         AE_METHODS.RENDER_OVERLAY,
@@ -1426,7 +1415,6 @@ describe("AeCepHostAdapter ae.render_overlay", () => {
     expect(hostExportCalls).toBe(0);
     expect(await fs.readFile(compFallbackPath)).toEqual(originalFallbackBytes);
 
-    // 2. overwrite: true catches stale mtime on <comp.name>.mogrt and preserves existing bytes
     await expect(
       adapter.execute(
         AE_METHODS.RENDER_OVERLAY,
@@ -1440,7 +1428,6 @@ describe("AeCepHostAdapter ae.render_overlay", () => {
     expect(hostExportCalls).toBe(1);
     expect(await fs.readFile(compFallbackPath)).toEqual(originalFallbackBytes);
 
-    // 3. Mismatched actualOutputPath from host with post-export error never deletes unrelated pre-existing file
     const emptyUnexpectedPath = path.join(outDir, "EmptyUnexpected.mogrt");
     await fs.writeFile(emptyUnexpectedPath, Buffer.alloc(0));
     hostReturnedPath = emptyUnexpectedPath;
@@ -1513,7 +1500,6 @@ describe("AeCepHostAdapter ae.render_overlay", () => {
       aerenderRunner,
     });
 
-    // 1. Path traversal escape -> ERR_PERMISSION_DENIED
     await expect(
       adapter.execute(
         AE_METHODS.RENDER_OVERLAY,
@@ -1526,7 +1512,6 @@ describe("AeCepHostAdapter ae.render_overlay", () => {
       ),
     ).rejects.toMatchObject({ code: "ERR_PERMISSION_DENIED" });
 
-    // 2. Wrong extension rejected -> ERR_INVALID_PARAMS
     await expect(
       adapter.execute(
         AE_METHODS.RENDER_OVERLAY,
@@ -1549,7 +1534,6 @@ describe("AeCepHostAdapter ae.render_overlay", () => {
       ),
     ).rejects.toMatchObject({ code: "ERR_INVALID_PARAMS" });
 
-    // 3. Relative path rejected -> ERR_INVALID_PARAMS
     await expect(
       adapter.execute(
         AE_METHODS.RENDER_OVERLAY,
@@ -1558,7 +1542,6 @@ describe("AeCepHostAdapter ae.render_overlay", () => {
       ),
     ).rejects.toMatchObject({ code: "ERR_INVALID_PARAMS" });
 
-    // 4. overwrite: false preserves existing file and never invokes aerender
     await expect(
       adapter.execute(
         AE_METHODS.RENDER_OVERLAY,
@@ -1574,7 +1557,6 @@ describe("AeCepHostAdapter ae.render_overlay", () => {
     expect(await fs.readFile(existingFile)).toEqual(originalBytes);
     expect(aerenderRunner).not.toHaveBeenCalled();
 
-    // 5. Unsaved .aep rejected for video overlay formats without touching existing file
     projectPath = null;
     await expect(
       adapter.execute(
@@ -1594,8 +1576,6 @@ describe("AeCepHostAdapter ae.render_overlay", () => {
     expect(await fs.readFile(existingFile)).toEqual(originalBytes);
     expect(aerenderRunner).not.toHaveBeenCalled();
 
-    // 6. Pre-invocation ERR_DEPENDENCY_MISSING preserves pre-existing file even when overwrite:true,
-    // while mid-render failure cleans up newly created partial file
     projectPath = path.join(dir, "Saved.aep");
     const preInvokeAdapter = new AeCepHostAdapter({
       evalScript,

@@ -236,7 +236,6 @@ describe("verify-red-green.mjs library exports", () => {
       "tests/sample.test.ts::new feature > enforces cap",
     ]);
 
-    // Skipping a RED-failing test in GREEN must still fail pair check even with allowSkipped: true
     const skippedRedTestGreen = parseJunitXml(`<?xml version="1.0" encoding="UTF-8" ?>
       <testsuites tests="2" failures="0" errors="0">
         <testsuite name="tests/sample.test.ts" tests="2" failures="0" errors="0" skipped="1">

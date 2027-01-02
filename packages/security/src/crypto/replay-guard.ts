@@ -9,7 +9,6 @@ export interface ReplayGuardOptions {
   maxEntries?: number;
 }
 
-/** Tracks seen nonces per clientId within a bounded clock-skew window, failing closed on saturation. */
 export class ReplayGuard {
   private readonly maxSkewMs: number;
   private readonly maxEntries: number;
