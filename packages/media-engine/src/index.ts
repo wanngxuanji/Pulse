@@ -92,3 +92,19 @@ export {
   type BatchKeyframeCaptureResult,
   type CapturedKeyframeEntry,
 } from "./batch-capture.js";
+
+export {
+  MAX_JSON_PLAN_BYTES,
+  assertNoClobberOutputPath,
+  decodeStrictUtf8,
+  parseBoundedJsonPlan,
+  resolveNoClobberOutputPath,
+  validateResolutionMatch,
+  type AssertNoClobberOptions,
+  type CanvasResolution,
+  type MediaResolutionSource,
+  type ParseBoundedJsonPlanOptions,
+  type ResolutionMatchOptions,
+  type ResolutionMatchResult,
+  type ResolveNoClobberOptions,
+} from "./input-triage.js";
