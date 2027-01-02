@@ -25,7 +25,9 @@
 
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
+import { createRequire } from "node:module";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -41,7 +43,69 @@ const FORBIDDEN_ARTIFACT_FILE_PATTERNS = [
   /\.dpapi$/i,
   /(?:^|\/)research(?:\/|$)/i,
   /(?:^|\/)\.superpowers(?:\/|$)/i,
+  /(?:^|\/)docs\/superpowers(?:\/|$)/i,
 ];
+
+/** @type {import("esbuild") | null} */
+let cachedEsbuild = null;
+
+/**
+ * Resolves `esbuild` from already-installed workspace devDependencies (zero native
+ * runtime addons in produced bundles; used strictly at packaging time).
+ *
+ * @param {string} [repoRoot]
+ */
+function loadEsbuild(repoRoot = DEFAULT_REPO_ROOT) {
+  if (cachedEsbuild !== null) {
+    return cachedEsbuild;
+  }
+
+  const roots = [repoRoot];
+  if (path.resolve(repoRoot) !== DEFAULT_REPO_ROOT) {
+    roots.push(DEFAULT_REPO_ROOT);
+  }
+
+  const anchorCandidates = [];
+  for (const root of roots) {
+    anchorCandidates.push(
+      path.join(root, "apps", "pulse-premiere", "uxp-plugin", "package.json"),
+      path.join(root, "apps", "pulse-premiere", "cep-plugin", "package.json"),
+      path.join(root, "apps", "pulse-ae", "cep-plugin", "package.json"),
+      path.join(root, "package.json"),
+    );
+  }
+
+  for (const anchor of anchorCandidates) {
+    if (!fsSync.existsSync(anchor)) {
+      continue;
+    }
+    try {
+      const req = createRequire(anchor);
+      const mod = req("esbuild");
+      if (mod && typeof mod.build === "function") {
+        cachedEsbuild = mod;
+        return cachedEsbuild;
+      }
+    } catch {
+      // Try next anchor
+    }
+  }
+
+  try {
+    const req = createRequire(import.meta.url);
+    const mod = req("esbuild");
+    if (mod && typeof mod.build === "function") {
+      cachedEsbuild = mod;
+      return cachedEsbuild;
+    }
+  } catch {
+    // Fall through to explicit error
+  }
+
+  throw new Error(
+    "Unable to resolve 'esbuild' from workspace devDependencies. Run 'pnpm install' first.",
+  );
+}
 
 const USAGE_TEXT = [
   "Usage: node scripts/package-release-artifacts.mjs --out-dir <dir> [--version <v>] [options]",
@@ -346,8 +410,10 @@ async function packageCepZip(options) {
 }
 
 /**
- * Packages a compiled MCP server `dist/` directory into a deterministic `.mcpb`
- * archive with a clean `manifest.json` and root `LICENSE` (if present).
+ * Packages a compiled MCP server `dist/` directory into a deterministic, 100%
+ * standalone `.mcpb` archive containing a single-file CJS Node bundle
+ * (`server/cli.cjs` via esbuild, with `node:*` built-ins external and zero native
+ * addons), a clean `manifest.json`, and root `LICENSE` (if present).
  *
  * @param {{
  *   name: string;
@@ -357,10 +423,12 @@ async function packageCepZip(options) {
  *   distDir: string;
  *   licenseBytes: Buffer | null;
  *   outputPath: string;
+ *   repoRoot?: string;
  * }} options
  */
-async function packageMcpBundle(options) {
-  const { name, displayName, description, version, distDir, licenseBytes, outputPath } = options;
+export async function packageMcpBundle(options) {
+  const { name, displayName, description, version, distDir, licenseBytes, outputPath, repoRoot } =
+    options;
   const serverEntries = await collectDirectoryEntries(distDir, {
     archivePrefix: "server",
     label: `${name} dist`,
@@ -370,6 +438,32 @@ async function packageMcpBundle(options) {
   if (!cliEntry || cliEntry.data.length === 0) {
     throw new Error(`Invalid MCP server dist (${name}): missing compiled server/cli.js`);
   }
+
+  const esbuild = loadEsbuild(repoRoot);
+  const entryPoint = path.join(distDir, "cli.js");
+  const buildResult = await esbuild.build({
+    entryPoints: [entryPoint],
+    absWorkingDir: distDir,
+    bundle: true,
+    platform: "node",
+    format: "cjs",
+    target: "node20",
+    write: false,
+    external: ["node:*"],
+    define: {
+      "import.meta.url": "__pulse_import_meta_url",
+    },
+    banner: {
+      js: 'const __pulse_import_meta_url = require("node:url").pathToFileURL(__filename).href;',
+    },
+    logLevel: "silent",
+  });
+
+  const bundledFile = buildResult.outputFiles?.[0];
+  if (!bundledFile || bundledFile.contents.length === 0) {
+    throw new Error(`esbuild produced empty standalone bundle for MCP server (${name})`);
+  }
+  const bundledCliBytes = Buffer.from(bundledFile.contents);
 
   const manifest = {
     dxt_version: "0.1",
@@ -381,10 +475,10 @@ async function packageMcpBundle(options) {
     license: "SEE LICENSE IN LICENSE",
     server: {
       type: "node",
-      entry_point: "server/cli.js",
+      entry_point: "server/cli.cjs",
       mcp_config: {
         command: "node",
-        args: ["${__dirname}/server/cli.js"],
+        args: ["${__dirname}/server/cli.cjs"],
       },
     },
   };
@@ -396,7 +490,11 @@ async function packageMcpBundle(options) {
       data: Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, "utf8"),
       mode: 0o644,
     },
-    ...serverEntries,
+    {
+      name: "server/cli.cjs",
+      data: bundledCliBytes,
+      mode: 0o755,
+    },
   ];
 
   if (licenseBytes !== null) {
@@ -600,6 +698,7 @@ export async function packageReleaseArtifacts(options) {
       distDir: premiereMcpDistDir,
       licenseBytes,
       outputPath: path.join(outputDir, `pulse-premiere-mcp-v${version}.mcpb`),
+      repoRoot,
     }),
   );
 
@@ -612,6 +711,7 @@ export async function packageReleaseArtifacts(options) {
       distDir: aeMcpDistDir,
       licenseBytes,
       outputPath: path.join(outputDir, `pulse-ae-mcp-v${version}.mcpb`),
+      repoRoot,
     }),
   );
 

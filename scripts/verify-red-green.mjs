@@ -16,7 +16,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
 /**
  * Unescapes XML named and numeric character entities in a single pass
@@ -672,14 +672,15 @@ export function main(argv = process.argv.slice(2)) {
 }
 
 function isMainModule() {
-  if (!process.argv[1]) {
+  if (typeof process.argv[1] !== "string" || process.argv[1].length === 0) {
     return false;
   }
-  try {
-    return import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
-  } catch {
-    return false;
+  const entryPath = path.resolve(process.argv[1]);
+  const selfPath = path.resolve(fileURLToPath(import.meta.url));
+  if (process.platform === "win32") {
+    return entryPath.toLowerCase() === selfPath.toLowerCase();
   }
+  return entryPath === selfPath;
 }
 
 if (isMainModule()) {

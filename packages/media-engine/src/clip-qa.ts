@@ -370,20 +370,11 @@ export function parseVisualQaStderr(stderrText: string): VisualQaMetrics {
   };
 }
 
-/**
- * Runs the single-pass FFmpeg visual QA filtergraph (`blackdetect` + `signalstats` +
- * `tblend=all_mode=difference`), caching results in a bounded stat-keyed LRU cache.
- */
-export async function analyzeVideoVisualQa(
+async function analyzeVideoVisualQaWithKey(
   runner: FfmpegRunner,
   filePath: string,
-  opts: ClipQaOptions = {},
+  cacheKey: string | null,
 ): Promise<VisualQaMetrics> {
-  if (typeof filePath !== "string" || filePath.trim().length === 0) {
-    throw new PulseError("ERR_INVALID_PARAMS", "filePath must be a non-empty string");
-  }
-
-  const cacheKey = opts.bypassCache ? null : await computeStatCacheKey(filePath);
   if (cacheKey !== null) {
     const cached = lruGet(visualQaCache, cacheKey);
     if (cached !== undefined) {
@@ -418,10 +409,28 @@ export async function analyzeVideoVisualQa(
 }
 
 /**
+ * Runs the single-pass FFmpeg visual QA filtergraph (`blackdetect` + `signalstats` +
+ * `tblend=all_mode=difference`), caching results in a bounded stat-keyed LRU cache.
+ */
+export async function analyzeVideoVisualQa(
+  runner: FfmpegRunner,
+  filePath: string,
+  opts: ClipQaOptions = {},
+): Promise<VisualQaMetrics> {
+  if (typeof filePath !== "string" || filePath.trim().length === 0) {
+    throw new PulseError("ERR_INVALID_PARAMS", "filePath must be a non-empty string");
+  }
+
+  const cacheKey = opts.bypassCache ? null : await computeStatCacheKey(filePath);
+  return analyzeVideoVisualQaWithKey(runner, filePath, cacheKey);
+}
+
+/**
  * Unified clip QA helper combining cached single-pass visual QA (`blackdetect`,
  * `signalstats`, `tblend` freeze detection) with audio loudness analysis.
  * Keeps loudness fields `null` on silent/video-only clips while rethrowing
- * `ERR_DEPENDENCY_MISSING` cleanly.
+ * `ERR_DEPENDENCY_MISSING` cleanly and skipping `clipQaCache` writes on transient
+ * `ERR_TIMEOUT` loudness failures.
  */
 export async function analyzeClipQa(
   runner: FfmpegRunner,
@@ -441,11 +450,12 @@ export async function analyzeClipQa(
     }
   }
 
-  const visual = await analyzeVideoVisualQa(runner, filePath, opts);
+  const visual = await analyzeVideoVisualQaWithKey(runner, filePath, cacheKey);
 
   let isClipping: boolean | null = null;
   let integratedLufs: number | null = null;
   let truePeakDbtp: number | null = null;
+  let loudnessTimedOut = false;
   const qaWarnings = [...visual.qaWarnings];
 
   try {
@@ -462,7 +472,10 @@ export async function analyzeClipQa(
     if (err instanceof PulseError && err.code === "ERR_DEPENDENCY_MISSING") {
       throw err;
     }
-    // Silent or video-only preview: leave audio loudness fields null
+    if (err instanceof PulseError && err.code === "ERR_TIMEOUT") {
+      loudnessTimedOut = true;
+    }
+    // Silent, video-only, or timed-out loudness pass: leave audio loudness fields null
   }
 
   const summary = CaptureClipQaSummarySchema.parse({
@@ -481,7 +494,7 @@ export async function analyzeClipQa(
     qaWarnings,
   });
 
-  if (cacheKey !== null) {
+  if (cacheKey !== null && !loudnessTimedOut) {
     lruSet(clipQaCache, cacheKey, cloneClipQaSummary(summary));
   }
 

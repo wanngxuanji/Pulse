@@ -183,7 +183,7 @@ export async function captureKeyframesBatch(
   } catch (err) {
     // Discard any partial/truncated files written before a failed batch exit
     await cleanupBatchFiles(outputPaths);
-    if (isFatalRunnerError(err)) {
+    if (opts?.signal?.aborted || isFatalRunnerError(err)) {
       throw err;
     }
     usedFallback = true;
@@ -203,6 +203,13 @@ export async function captureKeyframesBatch(
   }
 
   if (missingIndices.length > 0) {
+    if (opts?.signal?.aborted) {
+      await cleanupBatchFiles(outputPaths);
+      throw new PulseError("ERR_TIMEOUT", "Batch keyframe capture aborted by signal", {
+        filePath,
+      });
+    }
+
     if (!usedFallback) {
       usedFallback = true;
       warnings.push(
@@ -211,6 +218,14 @@ export async function captureKeyframesBatch(
     }
 
     for (const idx of missingIndices) {
+      if (opts?.signal?.aborted) {
+        await cleanupBatchFiles(outputPaths);
+        throw new PulseError("ERR_TIMEOUT", "Batch keyframe capture aborted by signal", {
+          filePath,
+          frameIndex: idx,
+        });
+      }
+
       const singleArgs = [
         "-y",
         "-ss",
@@ -227,7 +242,7 @@ export async function captureKeyframesBatch(
         await runner.runFfmpeg(singleArgs, runOpts);
       } catch (err) {
         await cleanupBatchFiles(outputPaths);
-        if (isFatalRunnerError(err)) {
+        if (opts?.signal?.aborted || isFatalRunnerError(err)) {
           throw err;
         }
         const reason = err instanceof Error ? err.message : String(err);

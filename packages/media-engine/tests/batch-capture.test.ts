@@ -388,6 +388,65 @@ describe("captureKeyframesBatch", () => {
     expect(timeoutCalls).toBe(1);
   });
 
+  it("treats aborted AbortSignal as non-retryable and never spawns per-frame fallback processes", async () => {
+    // Case 1: signal aborts just as batch FFmpeg exits non-zero (race with ERR_HOST_EXECUTION)
+    const abortCtrl1 = new AbortController();
+    let calls1 = 0;
+    const raceFailDir = path.join(tempDir, "abort-race-fail");
+    const spawnRaceFail: SpawnFn = vi.fn((_command, args) => {
+      calls1 += 1;
+      const fake = makeFakeChild();
+      void (async () => {
+        const outputs = extractOutputPngArgs(args);
+        if (outputs[0]) {
+          await writeFile(outputs[0], Buffer.alloc(64, 0xaa));
+        }
+        fake.close(1);
+        abortCtrl1.abort();
+      })();
+      return fake.child;
+    });
+
+    const runner1 = new FfmpegRunner({ spawnImpl: spawnRaceFail, killTreeImpl: () => {} });
+    await expect(
+      captureKeyframesBatch(runner1, sourcePath, [0, 1], {
+        outputDir: raceFailDir,
+        signal: abortCtrl1.signal,
+      }),
+    ).rejects.toBeInstanceOf(PulseError);
+    expect(calls1).toBe(1);
+    expect(await readdir(raceFailDir)).toEqual([]);
+
+    // Case 2: signal aborts after batch FFmpeg exits 0 with a missing frame (before fallback loop)
+    const abortCtrl2 = new AbortController();
+    let calls2 = 0;
+    const raceMissingDir = path.join(tempDir, "abort-race-missing");
+    const spawnRaceMissing: SpawnFn = vi.fn((_command, args) => {
+      calls2 += 1;
+      const fake = makeFakeChild();
+      void (async () => {
+        const outputs = extractOutputPngArgs(args);
+        if (outputs[0]) {
+          await writeFile(outputs[0], Buffer.alloc(64, 0xbb));
+        }
+        // Leave outputs[1] missing, then abort signal right as batch completes
+        fake.close(0);
+        abortCtrl2.abort();
+      })();
+      return fake.child;
+    });
+
+    const runner2 = new FfmpegRunner({ spawnImpl: spawnRaceMissing, killTreeImpl: () => {} });
+    await expect(
+      captureKeyframesBatch(runner2, sourcePath, [0, 1], {
+        outputDir: raceMissingDir,
+        signal: abortCtrl2.signal,
+      }),
+    ).rejects.toMatchObject({ code: "ERR_TIMEOUT" });
+    expect(calls2).toBe(1);
+    expect(await readdir(raceMissingDir)).toEqual([]);
+  });
+
   it("rejects invalid inputs fail-closed with zero FFmpeg calls and sanitizes filenamePrefix", async () => {
     const spawnImpl = vi.fn<SpawnFn>(() => {
       throw new Error("should not spawn");

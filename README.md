@@ -28,7 +28,7 @@ Pulse connects local AI coding agents (Claude Code, Antigravity, Codex) to runni
 Both MCP servers return rendered frames directly to the agent as PNG images so edits can be verified against the actual timeline output.
 
 - Single frames and multi-frame contact sheets via `premiere_capture_frame` and `ae_capture_frame`.
-- Short MP4 clip exports with stitched filmstrip fallbacks via `premiere_capture_clip` and `ae_capture_clip` (including unsaved/dirty `.aep` scratch-copy support, `aerender` GPU-OOM software fallback, and single-pass `signalstats` + `tblend` visual QA for black-frame, contrast, and freeze checks).
+- Short MP4 clip exports with stitched filmstrip fallbacks via `premiere_capture_clip` and `ae_capture_clip` (including in-host Render Queue MP4 preview for unsaved/dirty projects (`render_preview_clip`), `aerender` GPU-OOM software fallback, and single-pass `signalstats` + `tblend` visual QA for black-frame, contrast, and freeze checks).
 
 ![Four-frame contact sheet rendered out of Adobe After Effects 2025 via ae_capture_frame](docs/assets/ae-glitch-contact-sheet.png)
 

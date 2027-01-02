@@ -156,11 +156,19 @@ export async function main(argv = process.argv.slice(2)) {
   }
 }
 
-const isDirectExecution =
-  typeof process.argv[1] === "string" &&
-  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+function isDirectExecution() {
+  if (typeof process.argv[1] !== "string" || process.argv[1].length === 0) {
+    return false;
+  }
+  const entryPath = path.resolve(process.argv[1]);
+  const selfPath = path.resolve(fileURLToPath(import.meta.url));
+  if (process.platform === "win32") {
+    return entryPath.toLowerCase() === selfPath.toLowerCase();
+  }
+  return entryPath === selfPath;
+}
 
-if (isDirectExecution) {
+if (isDirectExecution()) {
   main()
     .then((code) => {
       process.exitCode = code;

@@ -2,7 +2,7 @@
   "manifestVersion": 5,
   "id": "com.pulse.premiere.uxp",
   "name": "Pulse — Premiere Pro (UXP)",
-  "version": "1.2.0",
+  "version": "1.4.0",
   "main": "index.html",
   "host": {
     "app": "premierepro",

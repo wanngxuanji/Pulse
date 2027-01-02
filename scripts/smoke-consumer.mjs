@@ -34,7 +34,9 @@ import path from "node:path";
 import process from "node:process";
 import { clearTimeout, setTimeout } from "node:timers";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { gunzipSync } from "node:zlib";
+import { gunzipSync, inflateRawSync } from "node:zlib";
+import { verifyZipArchive } from "./build-uxp-ccx.mjs";
+import { packageMcpBundle } from "./package-release-artifacts.mjs";
 
 const DEFAULT_REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DEFAULT_TIMEOUT_MS = 20_000;
@@ -75,10 +77,11 @@ const FORBIDDEN_TAR_PATTERNS = [
 ];
 
 const USAGE_TEXT = [
-  "Usage: node scripts/smoke-consumer.mjs [--skip-pack] [--timeout-ms <ms>] [--json]",
+  "Usage: node scripts/smoke-consumer.mjs [--skip-pack] [--mcpb-dir <dir>] [--timeout-ms <ms>] [--json]",
   "",
   "Options:",
-  "  --skip-pack          Skip pnpm/npm pack tarball checks; run MCP stdio handshakes only",
+  "  --skip-pack          Skip pnpm/npm pack tarball checks; run MCP stdio + .mcpb handshakes only",
+  "  --mcpb-dir <dir>     Directory containing built pulse-ae-mcp-v*.mcpb & pulse-premiere-mcp-v*.mcpb",
   "  --timeout-ms <ms>    Per-server MCP handshake timeout in milliseconds (default: 20000)",
   "  --repo-root <dir>    Pulse monorepo root (default: auto-detected)",
   "  --json               Emit machine-readable JSON output",
@@ -450,6 +453,7 @@ async function packWorkspacePackage(packageDir, destDir, timeoutMs) {
  *   StdioClientTransport: new (params: {
  *     command: string;
  *     args?: string[];
+ *     cwd?: string;
  *     env?: Record<string, string>;
  *     stderr?: "pipe" | "inherit" | "ignore";
  *   }) => {
@@ -571,6 +575,74 @@ function withTimeout(promise, timeoutMs, label) {
 }
 
 /**
+ * Pure-Node ZIP extraction helper for verified `.mcpb` archives.
+ * Validates archive integrity via `verifyZipArchive` before writing files.
+ *
+ * @param {Buffer} zipBuffer
+ * @param {string} destDir
+ * @returns {Promise<string[]>}
+ */
+async function extractVerifiedZip(zipBuffer, destDir) {
+  verifyZipArchive(zipBuffer);
+
+  const resolvedDest = path.resolve(destDir);
+  const normDest = process.platform === "win32" ? resolvedDest.toLowerCase() : resolvedDest;
+
+  // Locate End of Central Directory record
+  const minEocdOffset = Math.max(0, zipBuffer.length - 22 - 0xffff);
+  let eocdOffset = -1;
+  for (let offset = zipBuffer.length - 22; offset >= minEocdOffset; offset -= 1) {
+    if (zipBuffer.readUInt32LE(offset) === 0x06054b50) {
+      const commentLen = zipBuffer.readUInt16LE(offset + 20);
+      if (offset + 22 + commentLen === zipBuffer.length) {
+        eocdOffset = offset;
+        break;
+      }
+    }
+  }
+  if (eocdOffset < 0) {
+    throw new Error("Invalid ZIP archive: EOCD record not found");
+  }
+
+  const totalEntries = zipBuffer.readUInt16LE(eocdOffset + 10);
+  const cdOffset = zipBuffer.readUInt32LE(eocdOffset + 16);
+  let cursor = cdOffset;
+  /** @type {string[]} */
+  const extracted = [];
+
+  for (let i = 0; i < totalEntries; i += 1) {
+    const method = zipBuffer.readUInt16LE(cursor + 10);
+    const compressedSize = zipBuffer.readUInt32LE(cursor + 20);
+    const nameLen = zipBuffer.readUInt16LE(cursor + 28);
+    const extraLen = zipBuffer.readUInt16LE(cursor + 30);
+    const commentLen = zipBuffer.readUInt16LE(cursor + 32);
+    const lfhOffset = zipBuffer.readUInt32LE(cursor + 42);
+    const entryName = zipBuffer.subarray(cursor + 46, cursor + 46 + nameLen).toString("utf8");
+
+    const lfhNameLen = zipBuffer.readUInt16LE(lfhOffset + 26);
+    const lfhExtraLen = zipBuffer.readUInt16LE(lfhOffset + 28);
+    const dataStart = lfhOffset + 30 + lfhNameLen + lfhExtraLen;
+    const compressed = zipBuffer.subarray(dataStart, dataStart + compressedSize);
+    const data = method === 8 ? inflateRawSync(compressed) : Buffer.from(compressed);
+
+    const outPath = path.resolve(resolvedDest, ...entryName.split("/"));
+    const normOut = process.platform === "win32" ? outPath.toLowerCase() : outPath;
+    const rel = path.relative(normDest, normOut);
+    if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
+      throw new Error(`Unsafe ZIP entry escapes extraction root: '${entryName}'`);
+    }
+
+    await fs.mkdir(path.dirname(outPath), { recursive: true });
+    await fs.writeFile(outPath, data);
+    extracted.push(entryName);
+
+    cursor += 46 + nameLen + extraLen + commentLen;
+  }
+
+  return extracted;
+}
+
+/**
  * Spawns one built MCP server via `StdioClientTransport`, performs `initialize` +
  * `tools/list`, asserts expected tool count and required tools, and guarantees clean
  * child teardown in `finally`.
@@ -578,6 +650,7 @@ function withTimeout(promise, timeoutMs, label) {
  * @param {{
  *   server: "ae" | "premiere";
  *   cliPath: string;
+ *   cwd?: string;
  *   expectedToolCount: number;
  *   requiredTools: readonly string[];
  *   isolatedDiscoveryFile: string;
@@ -589,6 +662,7 @@ async function smokeMcpServer(options) {
   const {
     server,
     cliPath,
+    cwd,
     expectedToolCount,
     requiredTools,
     isolatedDiscoveryFile,
@@ -612,6 +686,7 @@ async function smokeMcpServer(options) {
       "--discovery-file",
       isolatedDiscoveryFile,
     ],
+    ...(cwd !== undefined ? { cwd } : {}),
     env: buildIsolatedServerEnv(isolatedDiscoveryFile),
     stderr: "pipe",
   });
@@ -676,12 +751,112 @@ async function smokeMcpServer(options) {
 }
 
 /**
+ * Extracts a standalone `.mcpb` bundle into an isolated temp directory outside
+ * the workspace (`os.tmpdir()/pulse-mcpb-smoke-...`, with zero parent `node_modules/`),
+ * validates `manifest.json`, and runs a live `StdioClientTransport` `initialize` +
+ * `tools/list` handshake against the extracted `server/cli.cjs`.
+ *
+ * @param {{
+ *   server: "ae" | "premiere";
+ *   mcpbPath: string;
+ *   expectedToolCount: number;
+ *   requiredTools: readonly string[];
+ *   isolatedDiscoveryFile?: string;
+ *   timeoutMs?: number;
+ *   repoRoot?: string;
+ *   sdk?: Awaited<ReturnType<typeof loadMcpSdkClient>>;
+ * }} options
+ */
+export async function smokeStandaloneMcpbBundle(options) {
+  const {
+    server,
+    mcpbPath,
+    expectedToolCount,
+    requiredTools,
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+    repoRoot = DEFAULT_REPO_ROOT,
+  } = options;
+
+  const resolvedMcpbPath = path.resolve(mcpbPath);
+  const zipBytes = await fs.readFile(resolvedMcpbPath);
+  const extractDir = await fs.mkdtemp(path.join(os.tmpdir(), `pulse-mcpb-smoke-${server}-`));
+  const discoveryFile =
+    options.isolatedDiscoveryFile ?? path.join(extractDir, "isolated-endpoints.json");
+
+  let result;
+  try {
+    await extractVerifiedZip(zipBytes, extractDir);
+
+    const manifestPath = path.join(extractDir, "manifest.json");
+    const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+    const entryPoint = manifest?.server?.entry_point;
+    const mcpArgs = manifest?.server?.mcp_config?.args;
+
+    if (entryPoint !== "server/cli.cjs") {
+      throw new Error(
+        `Invalid .mcpb manifest (${resolvedMcpbPath}): expected server.entry_point 'server/cli.cjs', got '${String(entryPoint)}'`,
+      );
+    }
+    if (!Array.isArray(mcpArgs) || mcpArgs[0] !== "${__dirname}/server/cli.cjs") {
+      throw new Error(
+        `Invalid .mcpb manifest (${resolvedMcpbPath}): expected server.mcp_config.args ['\${__dirname}/server/cli.cjs']`,
+      );
+    }
+
+    const cliPath = path.resolve(mcpArgs[0].replace("${__dirname}", extractDir));
+    const sdk = options.sdk ?? (await loadMcpSdkClient(repoRoot));
+
+    result = await smokeMcpServer({
+      server,
+      cliPath,
+      cwd: extractDir,
+      expectedToolCount,
+      requiredTools,
+      isolatedDiscoveryFile: discoveryFile,
+      timeoutMs,
+      sdk,
+    });
+  } finally {
+    await fs.rm(extractDir, { recursive: true, force: true });
+  }
+
+  return {
+    ...result,
+    mcpbPath: resolvedMcpbPath,
+    entryPoint: "server/cli.cjs",
+    extractDirCleaned: !fsSync.existsSync(extractDir),
+  };
+}
+
+/**
+ * Resolves a single matching `.mcpb` filename inside `dirPath`.
+ *
+ * @param {string} dirPath
+ * @param {string} prefix
+ * @returns {Promise<string>}
+ */
+async function findMcpbInDir(dirPath, prefix) {
+  const entries = await fs.readdir(dirPath);
+  const matches = entries
+    .filter((name) => name.startsWith(prefix) && name.endsWith(".mcpb"))
+    .sort();
+  if (matches.length !== 1) {
+    throw new Error(
+      `Expected exactly 1 '${prefix}*.mcpb' archive in '${dirPath}', found ${matches.length}`,
+    );
+  }
+  return path.join(dirPath, matches[0]);
+}
+
+/**
  * Runs the full isolated consumer smoke test (tarball pack + hygiene check + live
- * `StdioClientTransport` MCP handshakes against `@pulse/ae-mcp` and `@pulse/premiere-mcp`).
+ * `StdioClientTransport` MCP handshakes against both workspace dist servers and
+ * extracted standalone `.mcpb` bundles in an isolated `os.tmpdir()` directory).
  *
  * @param {{
  *   repoRoot?: string;
  *   skipPack?: boolean;
+ *   mcpbDir?: string;
  *   timeoutMs?: number;
  * }} [options]
  */
@@ -700,6 +875,8 @@ export async function runConsumerSmokeTest(options = {}) {
   const packedTarballs = [];
   let aeResult;
   let premiereResult;
+  let aeMcpbResult;
+  let premiereMcpbResult;
 
   try {
     if (!skipPack) {
@@ -747,6 +924,65 @@ export async function runConsumerSmokeTest(options = {}) {
       timeoutMs,
       sdk,
     });
+
+    // Verify standalone .mcpb bundles extracted outside the repo (zero parent node_modules)
+    let aeMcpbPath;
+    let premiereMcpbPath;
+    if (options.mcpbDir !== undefined) {
+      const resolvedMcpbDir = path.resolve(options.mcpbDir);
+      aeMcpbPath = await findMcpbInDir(resolvedMcpbDir, "pulse-ae-mcp-v");
+      premiereMcpbPath = await findMcpbInDir(resolvedMcpbDir, "pulse-premiere-mcp-v");
+    } else {
+      const mcpbTempDir = path.join(tempDir, "mcpb-bundles");
+      await fs.mkdir(mcpbTempDir, { recursive: true });
+      aeMcpbPath = path.join(mcpbTempDir, "pulse-ae-mcp-smoke.mcpb");
+      premiereMcpbPath = path.join(mcpbTempDir, "pulse-premiere-mcp-smoke.mcpb");
+
+      await packageMcpBundle({
+        name: "pulse-ae-mcp",
+        displayName: "Pulse — After Effects MCP",
+        description: "Local stdio MCP server for Adobe After Effects motion graphics (28 tools).",
+        version: "0.0.0-smoke",
+        distDir: path.join(repoRoot, "apps", "pulse-ae", "mcp-server", "dist"),
+        licenseBytes: null,
+        outputPath: aeMcpbPath,
+        repoRoot,
+      });
+
+      await packageMcpBundle({
+        name: "pulse-premiere-mcp",
+        displayName: "Pulse — Premiere Pro MCP",
+        description:
+          "Local stdio MCP server for Adobe Premiere Pro and FFmpeg/SFX media tooling (33 tools).",
+        version: "0.0.0-smoke",
+        distDir: path.join(repoRoot, "apps", "pulse-premiere", "mcp-server", "dist"),
+        licenseBytes: null,
+        outputPath: premiereMcpbPath,
+        repoRoot,
+      });
+    }
+
+    aeMcpbResult = await smokeStandaloneMcpbBundle({
+      server: "ae",
+      mcpbPath: aeMcpbPath,
+      expectedToolCount: EXPECTED_AE_TOOL_COUNT,
+      requiredTools: REQUIRED_AE_TOOLS,
+      isolatedDiscoveryFile,
+      timeoutMs,
+      repoRoot,
+      sdk,
+    });
+
+    premiereMcpbResult = await smokeStandaloneMcpbBundle({
+      server: "premiere",
+      mcpbPath: premiereMcpbPath,
+      expectedToolCount: EXPECTED_PREMIERE_TOOL_COUNT,
+      requiredTools: REQUIRED_PREMIERE_TOOLS,
+      isolatedDiscoveryFile,
+      timeoutMs,
+      repoRoot,
+      sdk,
+    });
   } finally {
     await fs.rm(tempDir, { recursive: true, force: true });
   }
@@ -760,6 +996,10 @@ export async function runConsumerSmokeTest(options = {}) {
     mcpServers: {
       ae: aeResult,
       premiere: premiereResult,
+    },
+    mcpbBundles: {
+      ae: aeMcpbResult,
+      premiere: premiereMcpbResult,
     },
     tempDirCleaned,
   };
@@ -776,6 +1016,8 @@ function parseCliArgs(argv) {
   let timeoutMs;
   /** @type {string | undefined} */
   let repoRoot;
+  /** @type {string | undefined} */
+  let mcpbDir;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i] ?? "";
@@ -785,6 +1027,15 @@ function parseCliArgs(argv) {
       json = true;
     } else if (arg === "-h" || arg === "--help") {
       help = true;
+    } else if (arg === "--mcpb-dir" || arg.startsWith("--mcpb-dir=")) {
+      const raw = arg === "--mcpb-dir" ? argv[i + 1] : arg.slice("--mcpb-dir=".length);
+      if (raw === undefined || raw.length === 0) {
+        throw new CliUsageError("Missing value for --mcpb-dir");
+      }
+      if (arg === "--mcpb-dir") {
+        i += 1;
+      }
+      mcpbDir = raw;
     } else if (arg === "--timeout-ms" || arg.startsWith("--timeout-ms=")) {
       const raw = arg === "--timeout-ms" ? argv[i + 1] : arg.slice("--timeout-ms=".length);
       if (raw === undefined || raw.length === 0) {
@@ -814,7 +1065,7 @@ function parseCliArgs(argv) {
     }
   }
 
-  return { skipPack, json, help, timeoutMs, repoRoot };
+  return { skipPack, json, help, timeoutMs, repoRoot, mcpbDir };
 }
 
 /**
@@ -845,6 +1096,7 @@ export async function main(argv = process.argv.slice(2)) {
   try {
     const result = await runConsumerSmokeTest({
       skipPack: parsed.skipPack,
+      ...(parsed.mcpbDir !== undefined ? { mcpbDir: parsed.mcpbDir } : {}),
       ...(parsed.timeoutMs !== undefined ? { timeoutMs: parsed.timeoutMs } : {}),
       ...(parsed.repoRoot !== undefined ? { repoRoot: parsed.repoRoot } : {}),
     });
@@ -853,7 +1105,7 @@ export async function main(argv = process.argv.slice(2)) {
       process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     } else {
       process.stdout.write(
-        `Consumer smoke test PASSED (tarballs=${result.packedTarballs.length}, ae=${result.mcpServers.ae.toolCount} tools, premiere=${result.mcpServers.premiere.toolCount} tools)\n`,
+        `Consumer smoke test PASSED (tarballs=${result.packedTarballs.length}, ae=${result.mcpServers.ae.toolCount} tools, premiere=${result.mcpServers.premiere.toolCount} tools, mcpb-ae=${result.mcpbBundles.ae.toolCount} tools, mcpb-premiere=${result.mcpbBundles.premiere.toolCount} tools)\n`,
       );
     }
     return 0;

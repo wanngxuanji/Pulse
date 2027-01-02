@@ -725,5 +725,50 @@ describe("scripts/sign-cep.mjs", () => {
         }),
       ).rejects.toThrow(/empty|non-empty/i);
     });
+
+    it("preserves an existing .zxp at outputZxpPath when certBase64 is malformed or certPath is missing", async () => {
+      const mod = await loadSigner();
+      const sourceDir = await createMockCepBundle(workDir);
+      const { binaryPath, sha256: binarySha256 } = await createMockZxpBinary(workDir);
+      const outputZxpPath = path.join(workDir, "existing-valid.zxp");
+      const originalBytes = Buffer.from("PK\x03\x04previous-valid-signed-zxp", "utf8");
+      await writeFile(outputZxpPath, originalBytes);
+
+      const execFileImpl = vi.fn<ExecFileImpl>();
+
+      // Case 1: malformed base64 certificate payload
+      await expect(
+        mod.signCepBundle({
+          sourceDir,
+          outputZxpPath,
+          certBase64: "!!!not-valid-base64!!!",
+          certPassword: "pw",
+          zxpSignCmdPath: binaryPath,
+          expectedZxpSha256: binarySha256,
+          execFileImpl,
+        }),
+      ).rejects.toThrow(/base64/i);
+
+      expect(await pathExists(outputZxpPath)).toBe(true);
+      expect(await readFile(outputZxpPath)).toEqual(originalBytes);
+      expect(execFileImpl).not.toHaveBeenCalled();
+
+      // Case 2: missing certPath on disk
+      await expect(
+        mod.signCepBundle({
+          sourceDir,
+          outputZxpPath,
+          certPath: path.join(workDir, "does-not-exist.p12"),
+          certPassword: "pw",
+          zxpSignCmdPath: binaryPath,
+          expectedZxpSha256: binarySha256,
+          execFileImpl,
+        }),
+      ).rejects.toThrow(/ENOENT|no such file/i);
+
+      expect(await pathExists(outputZxpPath)).toBe(true);
+      expect(await readFile(outputZxpPath)).toEqual(originalBytes);
+      expect(execFileImpl).not.toHaveBeenCalled();
+    });
   });
 });

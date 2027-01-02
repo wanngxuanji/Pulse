@@ -38,7 +38,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import process from "node:process";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
 export const DEFAULT_TSA_URL = "http://timestamp.digicert.com";
 
@@ -545,10 +545,6 @@ export async function signCepBundle(options) {
 
   const execImpl = options.execFileImpl ?? defaultExecFile;
 
-  // Prepare output parent directory and remove any stale .zxp before signing
-  await mkdir(path.dirname(resolvedOutputZxp), { recursive: true });
-  await rm(resolvedOutputZxp, { force: true });
-
   /** @type {string | null} */
   let stagedTempDir = null;
   /** @type {(() => Promise<void>) | null} */
@@ -576,6 +572,10 @@ export async function signCepBundle(options) {
       resolvedCertPath = staged.certPath;
       tempCertCleanup = staged.cleanup;
     }
+
+    // Prepare output parent directory and remove any stale .zxp only after cert validation succeeds
+    await mkdir(path.dirname(resolvedOutputZxp), { recursive: true });
+    await rm(resolvedOutputZxp, { force: true });
 
     const args = [
       "-sign",
@@ -821,14 +821,15 @@ export async function main(argv = process.argv.slice(2)) {
 }
 
 function isMainModule() {
-  if (!process.argv[1]) {
+  if (typeof process.argv[1] !== "string" || process.argv[1].length === 0) {
     return false;
   }
-  try {
-    return import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
-  } catch {
-    return false;
+  const entryPath = path.resolve(process.argv[1]);
+  const selfPath = path.resolve(fileURLToPath(import.meta.url));
+  if (process.platform === "win32") {
+    return entryPath.toLowerCase() === selfPath.toLowerCase();
   }
+  return entryPath === selfPath;
 }
 
 if (isMainModule()) {

@@ -585,4 +585,86 @@ describe("analyzeVideoVisualQa & analyzeClipQa (single-pass + stat-keyed LRU cac
     await analyzeVideoVisualQa(runner, filePaths[0]!);
     expect(ffmpegCalls).toBe(66);
   });
+
+  it("does not poison clipQaCache on transient ERR_TIMEOUT from analyzeLoudness and retries on the next call", async () => {
+    const healthyStderr = buildVisualQaStderr({
+      mainFrames: [
+        { yavg: 120, uavg: 128, vavg: 128, satmax: 35 },
+        { yavg: 124, uavg: 128, vavg: 128, satmax: 38 },
+        { yavg: 128, uavg: 128, vavg: 128, satmax: 40 },
+      ],
+      diffYavgs: [4.0, 4.2],
+    });
+
+    let visualCalls = 0;
+    let loudnessCalls = 0;
+
+    const spawnImpl: SpawnFn = vi.fn((command, args) => {
+      const fake = makeFakeChild();
+      if (command === "ffprobe") {
+        queueMicrotask(() => {
+          fake.stdout.write(makeFfprobeOutput({ hasAudio: true }));
+          fake.close(0);
+        });
+        return fake.child;
+      }
+      if (args.includes("-filter_complex")) {
+        visualCalls += 1;
+        queueMicrotask(() => {
+          fake.stderr.write(healthyStderr);
+          fake.close(0);
+        });
+        return fake.child;
+      }
+      if (args.includes("-af")) {
+        loudnessCalls += 1;
+        if (loudnessCalls === 1) {
+          // Hang first loudness call so defaultTimeoutMs triggers ERR_TIMEOUT
+          return fake.child;
+        }
+        queueMicrotask(() => {
+          fake.stderr.write(
+            JSON.stringify({
+              input_i: "-14.2",
+              input_tp: "-1.5",
+              input_lra: "6.0",
+            }),
+          );
+          fake.close(0);
+        });
+        return fake.child;
+      }
+      queueMicrotask(() => fake.close(1));
+      return fake.child;
+    });
+
+    const runner = new FfmpegRunner({
+      spawnImpl,
+      killTreeImpl: () => {},
+      defaultTimeoutMs: 25,
+    });
+    const prober = new MediaProber(runner);
+
+    // 1. First call: visual succeeds and caches in visualQaCache, loudness hits transient ERR_TIMEOUT
+    const first = await analyzeClipQa(runner, prober, clipPath);
+    expect(first.integratedLufs).toBeNull();
+    expect(first.truePeakDbtp).toBeNull();
+    expect(first.isClipping).toBeNull();
+    expect(visualCalls).toBe(1);
+    expect(loudnessCalls).toBe(1);
+
+    // 2. Second call: clipQaCache was NOT poisoned -> retries loudness while reusing visualQaCache
+    const second = await analyzeClipQa(runner, prober, clipPath);
+    expect(second.integratedLufs).toBe(-14.2);
+    expect(second.truePeakDbtp).toBe(-1.5);
+    expect(second.isClipping).toBe(false);
+    expect(visualCalls).toBe(1);
+    expect(loudnessCalls).toBe(2);
+
+    // 3. Third call: valid combined summary is now cached -> 0 additional visual or loudness spawns
+    const third = await analyzeClipQa(runner, prober, clipPath);
+    expect(third).toEqual(second);
+    expect(visualCalls).toBe(1);
+    expect(loudnessCalls).toBe(2);
+  });
 });

@@ -70,6 +70,54 @@ jobs:
           fi
           echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
 
+      - name: Verify tag matches workspace and plugin manifests
+        if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("node:fs");
+            const expected = process.env.RELEASE_VERSION;
+            const pkgFiles = [
+              "apps/pulse-ae/cep-plugin/package.json",
+              "apps/pulse-ae/mcp-server/package.json",
+              "apps/pulse-premiere/cep-plugin/package.json",
+              "apps/pulse-premiere/mcp-server/package.json",
+              "apps/pulse-premiere/uxp-plugin/package.json",
+              "packages/media-engine/package.json",
+              "packages/panel-ui/package.json",
+              "packages/protocol/package.json",
+              "packages/security/package.json",
+              "packages/skill-manager/package.json",
+              "tools/installer/package.json",
+            ];
+            const cepManifests = [
+              "apps/pulse-ae/cep-plugin/CSXS/manifest.xml",
+              "apps/pulse-premiere/cep-plugin/CSXS/manifest.xml",
+            ];
+            const uxpManifest = "apps/pulse-premiere/uxp-plugin/uxp-bundle/manifest.json";
+            const mismatches = [];
+            for (const file of pkgFiles) {
+              const actual = JSON.parse(fs.readFileSync(file, "utf8")).version;
+              if (actual !== expected) mismatches.push(`${file}: ${actual} !== ${expected}`);
+            }
+            for (const file of cepManifests) {
+              const xml = fs.readFileSync(file, "utf8");
+              const m = /ExtensionBundleVersion="([^"]+)"/.exec(xml);
+              const actual = m ? m[1] : "<missing>";
+              if (actual !== expected) mismatches.push(`${file}: ${actual} !== ${expected}`);
+            }
+            const uxpActual = JSON.parse(fs.readFileSync(uxpManifest, "utf8")).version;
+            if (uxpActual !== expected) mismatches.push(`${uxpManifest}: ${uxpActual} !== ${expected}`);
+            if (mismatches.length > 0) {
+              console.error("Tag version mismatch (fail-closed):\n" + mismatches.map((x) => "  - " + x).join("\n"));
+              process.exit(1);
+            }
+            console.log(`Verified ${pkgFiles.length} workspace packages, ${cepManifests.length} CEP manifests, and 1 UXP manifest match v${expected}.`);
+          '
+
       - name: Sign & verify CEP bundles
         id: sign
         shell: bash
@@ -77,6 +125,7 @@ jobs:
           PULSE_CEP_CERT_P12_BASE64: ${{ secrets.PULSE_CEP_CERT_P12_BASE64 }}
           PULSE_CEP_CERT_PASSWORD: ${{ secrets.PULSE_CEP_CERT_PASSWORD }}
           PULSE_ZXPSIGNCMD_PATH: ${{ secrets.PULSE_ZXPSIGNCMD_PATH }}
+          PULSE_ZXPSIGNCMD_URL: ${{ secrets.PULSE_ZXPSIGNCMD_URL }}
           PULSE_ZXPSIGNCMD_SHA256: ${{ secrets.PULSE_ZXPSIGNCMD_SHA256 }}
           PULSE_CEP_TSA_URL: ${{ secrets.PULSE_CEP_TSA_URL }}
           ALLOW_UNSIGNED_DRY_RUN: ${{ inputs.allow_unsigned_dry_run }}
@@ -88,12 +137,24 @@ jobs:
           PREMIERE_ZXP="dist-signed/pulse-premiere-cep-v${RELEASE_VERSION}.zxp"
           AE_ZXP="dist-signed/pulse-ae-cep-v${RELEASE_VERSION}.zxp"
 
+          HAS_ZXP_SOURCE=false
+          if [[ -n "${PULSE_ZXPSIGNCMD_PATH:-}" || -n "${PULSE_ZXPSIGNCMD_URL:-}" ]]; then
+            HAS_ZXP_SOURCE=true
+          fi
+
           HAS_SECRETS=false
-          if [[ -n "${PULSE_CEP_CERT_P12_BASE64:-}" && -n "${PULSE_CEP_CERT_PASSWORD:-}" && -n "${PULSE_ZXPSIGNCMD_PATH:-}" && -n "${PULSE_ZXPSIGNCMD_SHA256:-}" ]]; then
+          if [[ -n "${PULSE_CEP_CERT_P12_BASE64:-}" && -n "${PULSE_CEP_CERT_PASSWORD:-}" && "${HAS_ZXP_SOURCE}" == "true" && -n "${PULSE_ZXPSIGNCMD_SHA256:-}" ]]; then
             HAS_SECRETS=true
           fi
 
           if [[ "${HAS_SECRETS}" == "true" ]]; then
+            if [[ -z "${PULSE_ZXPSIGNCMD_PATH:-}" && -n "${PULSE_ZXPSIGNCMD_URL:-}" ]]; then
+              ZXP_BIN_PATH="${RUNNER_TEMP:-/tmp}/ZXPSignCmd"
+              curl -fsSL --proto '=https' --tlsv1.2 -o "${ZXP_BIN_PATH}" "${PULSE_ZXPSIGNCMD_URL}"
+              chmod +x "${ZXP_BIN_PATH}"
+              export PULSE_ZXPSIGNCMD_PATH="${ZXP_BIN_PATH}"
+            fi
+
             node scripts/sign-cep.mjs \
               --source apps/pulse-premiere/cep-plugin/dist/cep \
               --out "${PREMIERE_ZXP}" \
@@ -117,6 +178,7 @@ jobs:
             echo "ae_zxp=${AE_ZXP}" >> "${GITHUB_OUTPUT}"
           elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && "${ALLOW_UNSIGNED_DRY_RUN}" == "true" ]]; then
             echo "::warning::Running unsigned dry-run packaging; GitHub Release publication will be skipped."
+            unset PULSE_CEP_CERT_P12_BASE64 PULSE_CEP_CERT_PASSWORD PULSE_ZXPSIGNCMD_PATH PULSE_ZXPSIGNCMD_URL PULSE_ZXPSIGNCMD_SHA256 PULSE_CEP_TSA_URL
             node scripts/sign-cep.mjs \
               --source apps/pulse-premiere/cep-plugin/dist/cep \
               --out "${PREMIERE_ZXP}" \
@@ -129,7 +191,7 @@ jobs:
               --json
             echo "signed=false" >> "${GITHUB_OUTPUT}"
           else
-            echo "::error::Missing required CEP signing secrets (PULSE_CEP_CERT_P12_BASE64, PULSE_CEP_CERT_PASSWORD, PULSE_ZXPSIGNCMD_PATH, PULSE_ZXPSIGNCMD_SHA256). Tag releases fail closed."
+            echo "::error::Missing required CEP signing secrets (PULSE_CEP_CERT_P12_BASE64, PULSE_CEP_CERT_PASSWORD, PULSE_ZXPSIGNCMD_PATH or PULSE_ZXPSIGNCMD_URL, PULSE_ZXPSIGNCMD_SHA256). Tag releases fail closed."
             exit 1
           fi
 
@@ -160,7 +222,7 @@ jobs:
             --json
 
       - name: Run isolated consumer smoke test
-        run: node scripts/smoke-consumer.mjs --json
+        run: node scripts/smoke-consumer.mjs --mcpb-dir dist-release --json
 
       - name: Upload release artifacts
         uses: actions/upload-artifact@v4

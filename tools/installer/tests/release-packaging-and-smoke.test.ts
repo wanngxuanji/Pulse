@@ -81,6 +81,12 @@ interface ServerSmokeResult {
   toolNames: string[];
 }
 
+interface McpbSmokeResult extends ServerSmokeResult {
+  mcpbPath: string;
+  entryPoint: string;
+  extractDirCleaned: boolean;
+}
+
 interface ConsumerSmokeResult {
   ok: boolean;
   skipPack: boolean;
@@ -88,6 +94,10 @@ interface ConsumerSmokeResult {
   mcpServers: {
     ae: ServerSmokeResult;
     premiere: ServerSmokeResult;
+  };
+  mcpbBundles: {
+    ae: McpbSmokeResult;
+    premiere: McpbSmokeResult;
   };
   tempDirCleaned: boolean;
 }
@@ -98,9 +108,19 @@ interface SmokeConsumerModule {
     tgzPath: string,
     options?: { requiredEntries?: string[] },
   ) => Promise<TarballInspectionResult>;
+  smokeStandaloneMcpbBundle: (options: {
+    server: "ae" | "premiere";
+    mcpbPath: string;
+    expectedToolCount: number;
+    requiredTools: readonly string[];
+    isolatedDiscoveryFile?: string;
+    timeoutMs?: number;
+    repoRoot?: string;
+  }) => Promise<McpbSmokeResult>;
   runConsumerSmokeTest: (options?: {
     repoRoot?: string;
     skipPack?: boolean;
+    mcpbDir?: string;
     timeoutMs?: number;
   }) => Promise<ConsumerSmokeResult>;
   main: (argv?: string[]) => Promise<number>;
@@ -434,12 +454,13 @@ describe("packageReleaseArtifacts (scripts/package-release-artifacts.mjs)", () =
     expect(verifiedPremiereCep.entries.map((e) => e.name)).toContain("META-INF/signatures.xml");
     expect(verifiedPremiereCep.entries.map((e) => e.name)).toContain("CSXS/manifest.xml");
 
-    // Verify .mcpb manifest.json schema and LICENSE inclusion
+    // Verify .mcpb manifest.json schema, standalone server/cli.cjs bundle, and LICENSE inclusion
     const aeMcpbBytes = await fs.readFile(path.join(outDirA, "pulse-ae-mcp-v1.5.0.mcpb"));
     const verifiedAeMcpb = verifyZipArchive(aeMcpbBytes);
     const aeMcpbNames = verifiedAeMcpb.entries.map((e) => e.name);
     expect(aeMcpbNames).toContain("manifest.json");
-    expect(aeMcpbNames).toContain("server/cli.js");
+    expect(aeMcpbNames).toContain("server/cli.cjs");
+    expect(aeMcpbNames).not.toContain("server/cli.js");
     expect(aeMcpbNames).toContain("LICENSE");
 
     const manifestJson = JSON.parse(
@@ -462,11 +483,37 @@ describe("packageReleaseArtifacts (scripts/package-release-artifacts.mjs)", () =
     expect(manifestJson.version).toBe("1.5.0");
     expect(manifestJson.license).toBe("SEE LICENSE IN LICENSE");
     expect(manifestJson.server.type).toBe("node");
-    expect(manifestJson.server.entry_point).toBe("server/cli.js");
+    expect(manifestJson.server.entry_point).toBe("server/cli.cjs");
     expect(manifestJson.server.mcp_config).toEqual({
       command: "node",
-      args: ["${__dirname}/server/cli.js"],
+      args: ["${__dirname}/server/cli.cjs"],
     });
+  });
+
+  it("rejects forbidden docs/superpowers internal files inside packaged directories", async () => {
+    const { packageReleaseArtifacts } = await loadReleasePacker();
+    const fixtureRoot = await makeTempDir("pulse-release-forbidden-");
+    const fixtures = await createMockReleaseFixtures(fixtureRoot);
+    const outDir = await makeTempDir("pulse-release-forbidden-out-");
+
+    await fs.mkdir(path.join(fixtures.cepPremiereDir, "docs", "superpowers"), { recursive: true });
+    await fs.writeFile(
+      path.join(fixtures.cepPremiereDir, "docs", "superpowers", "internal-plan.md"),
+      "internal\n",
+    );
+
+    await expect(
+      packageReleaseArtifacts({
+        repoRoot: REPO_ROOT,
+        outputDir: outDir,
+        version: "1.5.0",
+        cepPremiereDir: fixtures.cepPremiereDir,
+        cepAeDir: fixtures.cepAeDir,
+        uxpPremiereDir: fixtures.uxpPremiereDir,
+        aeMcpDistDir: fixtures.aeMcpDistDir,
+        premiereMcpDistDir: fixtures.premiereMcpDistDir,
+      }),
+    ).rejects.toThrow(/forbidden.*docs\/superpowers/i);
   });
 
   it("rejects invalid semver versions and missing CSXS/manifest.xml", async () => {
@@ -593,12 +640,22 @@ describe("consumer smoke test & tarball hygiene (scripts/smoke-consumer.mjs)", (
     expect(result.forbiddenEntries).toEqual(["package/research/秘密-メモ.md"]);
   });
 
-  it("runConsumerSmokeTest completes live StdioClientTransport MCP handshakes for AE (28 tools) and Premiere (33 tools)", async () => {
+  it("runConsumerSmokeTest completes live StdioClientTransport MCP handshakes for workspace dist and standalone extracted .mcpb bundles (AE 28 tools, Premiere 33 tools)", async () => {
+    const { packageReleaseArtifacts } = await loadReleasePacker();
     const { runConsumerSmokeTest } = await loadSmokeConsumer();
+
+    // Package real built MCP servers into standalone .mcpb archives in an isolated output dir
+    const releaseOutDir = await makeTempDir("pulse-real-mcpb-release-");
+    await packageReleaseArtifacts({
+      repoRoot: REPO_ROOT,
+      outputDir: releaseOutDir,
+      version: "1.4.0",
+    });
 
     const result = await runConsumerSmokeTest({
       repoRoot: REPO_ROOT,
       skipPack: true,
+      mcpbDir: releaseOutDir,
       timeoutMs: 20_000,
     });
 
@@ -632,7 +689,18 @@ describe("consumer smoke test & tarball hygiene (scripts/smoke-consumer.mjs)", (
         "premiere_batch_execute",
       ]),
     );
-  }, 30_000);
+
+    // Standalone .mcpb bundles extracted outside the repo (zero parent node_modules)
+    expect(result.mcpbBundles.ae.toolCount).toBe(28);
+    expect(result.mcpbBundles.ae.entryPoint).toBe("server/cli.cjs");
+    expect(result.mcpbBundles.ae.requiredToolsPresent).toBe(true);
+    expect(result.mcpbBundles.ae.extractDirCleaned).toBe(true);
+
+    expect(result.mcpbBundles.premiere.toolCount).toBe(33);
+    expect(result.mcpbBundles.premiere.entryPoint).toBe("server/cli.cjs");
+    expect(result.mcpbBundles.premiere.requiredToolsPresent).toBe(true);
+    expect(result.mcpbBundles.premiere.extractDirCleaned).toBe(true);
+  }, 45_000);
 });
 
 describe("GitHub Release workflow (.github/workflows/release.yml)", () => {
@@ -657,16 +725,24 @@ describe("GitHub Release workflow (.github/workflows/release.yml)", () => {
     expect(publishIndex).toBeGreaterThan(jobsIndex);
     expect(yaml.indexOf("contents: write")).toBeGreaterThan(publishIndex);
 
-    // Verification gate, signing, packaging, smoke test, release publish
+    // Verification gate, tag-vs-manifest version consistency, signing (PATH + URL + dry-run unset), packaging, smoke test, release publish
     expect(yaml).toContain("pnpm lint");
     expect(yaml).toContain("pnpm format:check");
     expect(yaml).toContain("pnpm typecheck");
     expect(yaml).toContain("pnpm build");
     expect(yaml).toContain("pnpm test");
+    expect(yaml).toContain("apps/pulse-premiere/uxp-plugin/uxp-bundle/manifest.json");
+    expect(yaml).toContain("ExtensionBundleVersion");
+    expect(yaml).toContain("PULSE_ZXPSIGNCMD_URL");
+    expect(yaml).toContain("chmod +x");
+    expect(yaml).toContain(
+      "unset PULSE_CEP_CERT_P12_BASE64 PULSE_CEP_CERT_PASSWORD PULSE_ZXPSIGNCMD_PATH PULSE_ZXPSIGNCMD_URL PULSE_ZXPSIGNCMD_SHA256 PULSE_CEP_TSA_URL",
+    );
     expect(yaml).toContain("scripts/sign-cep.mjs");
     expect(yaml).toContain("scripts/verify-cep-signature.mjs");
     expect(yaml).toContain("scripts/package-release-artifacts.mjs");
     expect(yaml).toContain("scripts/smoke-consumer.mjs");
+    expect(yaml).toContain("--mcpb-dir dist-release");
     expect(yaml).toContain("softprops/action-gh-release@v2");
     expect(yaml).toContain("contains(github.ref_name, '-')");
     expect(yaml).toContain("startsWith(github.ref, 'refs/tags/v')");
