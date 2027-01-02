@@ -73,3 +73,22 @@ export {
   type PlannedDuckKeyframe,
   type SpeechRegion,
 } from "./ducking-planner.js";
+
+export {
+  assertValidAudioMixInputs,
+  preflightAudioStream,
+  validateAudioMixInputs,
+  type AudioMixPreflightOptions,
+  type AudioMixPreflightResult,
+  type AudioMixTrackInput,
+} from "./audio-preflight.js";
+
+export {
+  DEFAULT_MAX_BATCH_CAPTURE_BYTES,
+  DEFAULT_MAX_FRAME_CAPTURE_BYTES,
+  MAX_BATCH_CAPTURE_FRAMES,
+  captureKeyframesBatch,
+  type BatchKeyframeCaptureOptions,
+  type BatchKeyframeCaptureResult,
+  type CapturedKeyframeEntry,
+} from "./batch-capture.js";
