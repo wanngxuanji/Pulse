@@ -137,34 +137,47 @@ function isPathInsideRoot(candidateRealPath: string, rootRealPath: string): bool
 async function openDirectoryBundleReader(dirPath: string): Promise<BundleReader> {
   const realRoot = await fs.realpath(dirPath);
   const fileMap = new Map<string, string>();
+  const activeDirs = new Set<string>();
+  const toDirKey = (p: string): string =>
+    process.platform === "win32" || process.platform === "darwin" ? p.toLowerCase() : p;
 
   async function walk(currentDir: string, prefix: string): Promise<void> {
-    const entries = await fs.readdir(currentDir, { withFileTypes: true });
-    entries.sort((a, b) => compareCodeUnits(a.name, b.name));
+    const dirKey = toDirKey(currentDir);
+    if (activeDirs.has(dirKey)) {
+      throw new Error(`Unsafe symlink cycle detected at '${prefix || "."}'`);
+    }
+    activeDirs.add(dirKey);
 
-    for (const entry of entries) {
-      if (entry.name.includes("\0") || entry.name.includes("/") || entry.name.includes("\\")) {
-        throw new Error(`Unsafe directory entry name '${entry.name}'`);
-      }
-      const absPath = path.join(currentDir, entry.name);
-      const relPath = prefix.length > 0 ? `${prefix}/${entry.name}` : entry.name;
+    try {
+      const entries = await fs.readdir(currentDir, { withFileTypes: true });
+      entries.sort((a, b) => compareCodeUnits(a.name, b.name));
 
-      if (entry.isSymbolicLink()) {
-        const realTarget = await fs.realpath(absPath);
-        if (!isPathInsideRoot(realTarget, realRoot)) {
-          throw new Error(`Unsafe symlink '${relPath}' escapes CEP bundle root`);
+      for (const entry of entries) {
+        if (entry.name.includes("\0") || entry.name.includes("/") || entry.name.includes("\\")) {
+          throw new Error(`Unsafe directory entry name '${entry.name}'`);
         }
-        const targetStat = await fs.stat(realTarget);
-        if (targetStat.isDirectory()) {
-          await walk(realTarget, relPath);
-        } else if (targetStat.isFile()) {
-          fileMap.set(validateBundleRelativePath(relPath, "bundle file"), realTarget);
+        const absPath = path.join(currentDir, entry.name);
+        const relPath = prefix.length > 0 ? `${prefix}/${entry.name}` : entry.name;
+
+        if (entry.isSymbolicLink()) {
+          const realTarget = await fs.realpath(absPath);
+          if (!isPathInsideRoot(realTarget, realRoot)) {
+            throw new Error(`Unsafe symlink '${relPath}' escapes CEP bundle root`);
+          }
+          const targetStat = await fs.stat(realTarget);
+          if (targetStat.isDirectory()) {
+            await walk(realTarget, relPath);
+          } else if (targetStat.isFile()) {
+            fileMap.set(validateBundleRelativePath(relPath, "bundle file"), realTarget);
+          }
+        } else if (entry.isDirectory()) {
+          await walk(absPath, relPath);
+        } else if (entry.isFile()) {
+          fileMap.set(validateBundleRelativePath(relPath, "bundle file"), absPath);
         }
-      } else if (entry.isDirectory()) {
-        await walk(absPath, relPath);
-      } else if (entry.isFile()) {
-        fileMap.set(validateBundleRelativePath(relPath, "bundle file"), absPath);
       }
+    } finally {
+      activeDirs.delete(dirKey);
     }
   }
 
@@ -375,7 +388,7 @@ function parseZipArchive(
       content = Buffer.from(rawSlice);
     } else if (entry.compressionMethod === 8) {
       try {
-        content = inflateRawSync(rawSlice, { maxOutputLength: entryBudget });
+        content = inflateRawSync(rawSlice, { maxOutputLength: Math.max(1, entryBudget) });
       } catch (err) {
         const code = (err as NodeJS.ErrnoException).code;
         if (code === "ERR_BUFFER_TOO_LARGE") {
@@ -1453,20 +1466,28 @@ export async function verifyCepSignature(
         }
       }
 
-      const c14nSignedInfo = canonicalizeElement(signedInfoElem, c14nMode, inclusivePrefixes);
-      const verifyKey =
-        sigAlg.kind === "ecdsa"
-          ? { key: x509.publicKey, dsaEncoding: "ieee-p1363" as const }
-          : x509.publicKey;
+      const expectedKeyType = sigAlg.kind === "rsa" ? "rsa" : "ec";
+      const actualKeyType = x509.publicKey.asymmetricKeyType;
+      if (actualKeyType !== expectedKeyType) {
+        xmlDsigErrors.push(
+          `Signing certificate key type '${actualKeyType ?? "unknown"}' does not match SignatureMethod '${sigAlgUri}' (expected '${expectedKeyType}')`,
+        );
+      } else {
+        const c14nSignedInfo = canonicalizeElement(signedInfoElem, c14nMode, inclusivePrefixes);
+        const verifyKey =
+          sigAlg.kind === "ecdsa"
+            ? { key: x509.publicKey, dsaEncoding: "ieee-p1363" as const }
+            : x509.publicKey;
 
-      const sigVerified = cryptoVerify(
-        sigAlg.nodeHash,
-        Buffer.from(c14nSignedInfo, "utf8"),
-        verifyKey,
-        signatureBytes,
-      );
-      if (!sigVerified) {
-        xmlDsigErrors.push("XMLDSig cryptographic signature verification failed");
+        const sigVerified = cryptoVerify(
+          sigAlg.nodeHash,
+          Buffer.from(c14nSignedInfo, "utf8"),
+          verifyKey,
+          signatureBytes,
+        );
+        if (!sigVerified) {
+          xmlDsigErrors.push("XMLDSig cryptographic signature verification failed");
+        }
       }
     } catch (err) {
       xmlDsigErrors.push(

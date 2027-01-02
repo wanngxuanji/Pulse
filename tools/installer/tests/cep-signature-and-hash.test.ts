@@ -108,6 +108,7 @@ interface TestSigningIdentity {
   privateKey: ReturnType<typeof generateKeyPairSync>["privateKey"];
   certBase64: string;
   commonName: string;
+  kind: "rsa" | "ec";
 }
 
 function createSelfSignedRsaCert(commonName = "Pulse Test Signer"): TestSigningIdentity {
@@ -131,6 +132,31 @@ function createSelfSignedRsaCert(commonName = "Pulse Test Signer"): TestSigningI
     privateKey,
     certBase64: certDer.toString("base64"),
     commonName,
+    kind: "rsa",
+  };
+}
+
+function createSelfSignedEcCert(commonName = "Pulse EC Test Signer"): TestSigningIdentity {
+  const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const spkiDer = publicKey.export({ type: "spki", format: "der" }) as Buffer;
+
+  // ecdsa-with-SHA256 = 1.2.840.10045.4.3.2 (no parameters per RFC 5758)
+  const algId = derSequence([derOid("1.2.840.10045.4.3.2")]);
+  const name = derSequence([derSet([derSequence([derOid("2.5.4.3"), derUtf8String(commonName)])])]);
+  const validity = derSequence([derUtcTime("250101000000Z"), derUtcTime("350101000000Z")]);
+  const version = derTag(0xa0, derInteger(Buffer.from([2])));
+  const serial = derInteger(Buffer.from([0x02, 0x34, 0x56, 0x78]));
+
+  const tbsCertificate = derSequence([version, serial, algId, name, validity, name, spkiDer]);
+
+  const certSig = cryptoSign("sha256", tbsCertificate, privateKey);
+  const certDer = derSequence([tbsCertificate, algId, derBitString(certSig)]);
+
+  return {
+    privateKey,
+    certBase64: certDer.toString("base64"),
+    commonName,
+    kind: "ec",
   };
 }
 
@@ -227,7 +253,11 @@ function buildZipBuffer(entries: ZipFixtureEntry[]): Buffer {
   return Buffer.concat([...localParts, cdBuf, eocd]);
 }
 
-async function packDirectoryToZxp(dirPath: string, outZxpPath: string): Promise<void> {
+async function packDirectoryToZxp(
+  dirPath: string,
+  outZxpPath: string,
+  forceMethod?: 0 | 8,
+): Promise<void> {
   const entries: ZipFixtureEntry[] = [];
   async function walk(current: string, prefix: string): Promise<void> {
     const items = await fs.readdir(current, { withFileTypes: true });
@@ -241,7 +271,7 @@ async function packDirectoryToZxp(dirPath: string, outZxpPath: string): Promise<
         entries.push({
           name: rel,
           data: await fs.readFile(full),
-          method: entries.length % 2 === 0 ? 8 : 0, // Exercise both Deflate & Store
+          method: forceMethod ?? (entries.length % 2 === 0 ? 8 : 0), // Exercise both Deflate & Store
         });
       }
     }
@@ -257,7 +287,14 @@ async function packDirectoryToZxp(dirPath: string, outZxpPath: string): Promise<
 async function createCepBundle(
   bundleDir: string,
   app: "premiere" | "after-effects",
-  options: { version?: string; signed?: boolean; identity?: TestSigningIdentity } = {},
+  options: {
+    version?: string;
+    signed?: boolean;
+    identity?: TestSigningIdentity;
+    extraFiles?: Record<string, string>;
+    signatureMethodOverride?: string;
+    ecdsaDsaEncoding?: "ieee-p1363" | "der";
+  } = {},
 ): Promise<TestSigningIdentity | null> {
   const bundleId = app === "premiere" ? "com.pulse.premiere" : "com.pulse.ae";
   const version = options.version ?? "1.5.0";
@@ -275,6 +312,7 @@ async function createCepBundle(
     "panel-runtime.cjs": `// pulse runtime ${bundleId} v${version}\nmodule.exports = { version: "${version}" };\n`,
     [`host/${jsxName}`]: `// pulse host ${bundleId} v${version}\n`,
     "index.html": `<!doctype html><html><title>${bundleId}</title></html>\n`,
+    ...(options.extraFiles ?? {}),
   };
 
   for (const [relPath, content] of Object.entries(files)) {
@@ -288,6 +326,11 @@ async function createCepBundle(
   }
 
   const identity = options.identity ?? createSelfSignedRsaCert();
+  const signatureMethodUri =
+    options.signatureMethodOverride ??
+    (identity.kind === "ec"
+      ? "http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha256"
+      : "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256");
   const sortedRelPaths = Object.keys(files).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
   const manifestRefsXml = sortedRelPaths
@@ -309,7 +352,7 @@ async function createCepBundle(
   const signedInfoC14n =
     `<SignedInfo xmlns="http://www.w3.org/2000/09/xmldsig#">` +
     `<CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"></CanonicalizationMethod>` +
-    `<SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"></SignatureMethod>` +
+    `<SignatureMethod Algorithm="${signatureMethodUri}"></SignatureMethod>` +
     `<Reference URI="#packageContents">` +
     `<Transforms><Transform Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"></Transform></Transforms>` +
     `<DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"></DigestMethod>` +
@@ -317,10 +360,14 @@ async function createCepBundle(
     `</Reference>` +
     `</SignedInfo>`;
 
+  const signKey =
+    identity.kind === "ec"
+      ? { key: identity.privateKey, dsaEncoding: options.ecdsaDsaEncoding ?? "ieee-p1363" }
+      : identity.privateKey;
   const signatureValue = cryptoSign(
     "sha256",
     Buffer.from(signedInfoC14n, "utf8"),
-    identity.privateKey,
+    signKey,
   ).toString("base64");
 
   // Author XML with realistic formatting, self-closing tags, and inherited xmlns on <Signature>
@@ -341,7 +388,7 @@ async function createCepBundle(
     '  <Signature xmlns="http://www.w3.org/2000/09/xmldsig#" Id="PackageSignature">',
     "    <SignedInfo>" +
       '<CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/>' +
-      '<SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"/>' +
+      `<SignatureMethod Algorithm="${signatureMethodUri}"/>` +
       '<Reference URI="#packageContents">' +
       '<Transforms><Transform Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/></Transforms>' +
       '<DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/>' +
@@ -557,6 +604,85 @@ describe("Pure-Node CEP signature, SHA-256 manifest, and ZIP/ZXP verifier", () =
     const bombRes = await verifyCepSignature(bombZxp, { maxUncompressedBytes: 64 * 1024 });
     expect(bombRes.valid).toBe(false);
     expect(bombRes.errors.join(" ")).toMatch(/size|limit|exceed/i);
+  });
+
+  it("verifies signed .zxp archives containing a 0-byte deflated file cleanly", async () => {
+    const root = await makeTempDir("pulse-cep-empty-deflate-");
+    const bundleDir = path.join(root, "com.pulse.premiere");
+    const zxpPath = path.join(root, "com.pulse.premiere.zxp");
+
+    await createCepBundle(bundleDir, "premiere", {
+      version: "1.5.0",
+      signed: true,
+      extraFiles: { "assets/.gitkeep": "" },
+    });
+    // Force Deflate (method 8) for every entry including the 0-byte file
+    await packDirectoryToZxp(bundleDir, zxpPath, 8);
+
+    const res = await verifyCepSignature(zxpPath);
+    expect(res.valid).toBe(true);
+    expect(res.verifiedFileCount).toBe(5);
+    expect(res.xmlDsigValid).toBe(true);
+    expect(res.errors).toEqual([]);
+  });
+
+  it("verifies valid ECDSA-SHA256 signatures and rejects key-type vs SignatureMethod algorithm confusion", async () => {
+    const root = await makeTempDir("pulse-cep-ecdsa-alg-");
+    const ecIdentity = createSelfSignedEcCert("Pulse EC Test Signer");
+
+    // 1. Valid ECDSA-SHA256 bundle (IEEE P1363) passes
+    const validEcDir = path.join(root, "valid-ec");
+    await createCepBundle(validEcDir, "premiere", {
+      version: "1.5.0",
+      signed: true,
+      identity: ecIdentity,
+    });
+    const validEcRes = await verifyCepSignature(validEcDir);
+    expect(validEcRes.valid).toBe(true);
+    expect(validEcRes.xmlDsigValid).toBe(true);
+    expect(validEcRes.certificateSubject).toContain("Pulse EC Test Signer");
+
+    // 2. Algorithm confusion: EC cert + DER EC signature declaring rsa-sha256 MUST fail
+    const confusedDir = path.join(root, "alg-confusion");
+    await createCepBundle(confusedDir, "premiere", {
+      version: "1.5.0",
+      signed: true,
+      identity: ecIdentity,
+      signatureMethodOverride: "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256",
+      ecdsaDsaEncoding: "der",
+    });
+    const confusedRes = await verifyCepSignature(confusedDir);
+    expect(confusedRes.valid).toBe(false);
+    expect(confusedRes.xmlDsigValid).toBe(false);
+    expect(confusedRes.errors.join(" ")).toMatch(/key type|mismatch|SignatureMethod/i);
+  });
+
+  it("rejects internal directory symlink cycles cleanly without unbounded recursion", async () => {
+    const root = await makeTempDir("pulse-cep-symlink-cycle-");
+    const bundleDir = path.join(root, "cyclic-bundle");
+    await createCepBundle(bundleDir, "premiere", { signed: true });
+
+    const subDir = path.join(bundleDir, "sub");
+    await fs.mkdir(subDir, { recursive: true });
+    const loopLink = path.join(subDir, "loop");
+
+    if (process.platform === "win32") {
+      try {
+        await fs.symlink(subDir, loopLink, "dir");
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === "EPERM") {
+          await fs.symlink(subDir, loopLink, "junction");
+        } else {
+          throw err;
+        }
+      }
+    } else {
+      await fs.symlink(subDir, loopLink, "dir");
+    }
+
+    const res = await verifyCepSignature(bundleDir);
+    expect(res.valid).toBe(false);
+    expect(res.errors.join(" ")).toMatch(/cycle|symlink/i);
   });
 });
 
