@@ -594,7 +594,7 @@ function getDefaultUpiaPaths(platform: NodeJS.Platform, env: NodeJS.ProcessEnv):
     const programFiles = env.ProgramFiles?.trim() || "C:\\Program Files";
     const programFilesX86 = env["ProgramFiles(x86)"]?.trim() || "C:\\Program Files (x86)";
     const candidates = [
-      path.win32.join(
+      path.join(
         programFiles,
         "Common Files",
         "Adobe",
@@ -604,7 +604,7 @@ function getDefaultUpiaPaths(platform: NodeJS.Platform, env: NodeJS.ProcessEnv):
         "UnifiedPluginInstallerAgent",
         "UnifiedPluginInstallerAgent.exe",
       ),
-      path.win32.join(
+      path.join(
         programFilesX86,
         "Common Files",
         "Adobe",

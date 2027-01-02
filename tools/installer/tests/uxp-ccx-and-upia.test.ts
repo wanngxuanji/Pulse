@@ -586,8 +586,14 @@ describe("zero-UDT UnifiedPluginInstallerAgent (UPIA) discovery and installer", 
       platform: "win32",
       env: { ProgramFiles: pfRoot, "ProgramFiles(x86)": path.join(root, "missing-x86") },
     });
-    expect(envFound.found).toBe(true);
-    expect(envFound.path?.toLowerCase()).toBe(expectedWinUpia.toLowerCase());
+    expect(envFound).toEqual({ found: true, path: expectedWinUpia });
+
+    // Verify %ProgramFiles(x86)% fallback when %ProgramFiles% does not contain UPIA
+    const x86Found = await detectUpiaBinary({
+      platform: "win32",
+      env: { ProgramFiles: path.join(root, "missing-pf"), "ProgramFiles(x86)": pfRoot },
+    });
+    expect(x86Found).toEqual({ found: true, path: expectedWinUpia });
   });
 
   it("installs a .ccx via UPIA passing space-separated ['--install', resolvedCcxPath] and supports dryRun", async () => {
