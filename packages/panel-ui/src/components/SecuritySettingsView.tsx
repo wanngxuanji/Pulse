@@ -16,6 +16,14 @@ function formatTtl(remainingMs: number): string {
   return `Expires in ${seconds}s`;
 }
 
+function formatPin(pin: string): string {
+  const clean = pin.trim();
+  if (clean.length === 6) {
+    return `${clean.slice(0, 3)} ${clean.slice(3)}`;
+  }
+  return clean;
+}
+
 function useCountdownMs(targetTimestamp: number | null | undefined): number {
   const [, setTick] = useState(0);
 
@@ -184,11 +192,11 @@ export function SecuritySettingsView({
 
   return (
     <section className="pulse-section" aria-label="Security settings">
-      <div className="pulse-card">
+      <div className="pulse-sheet">
         <label className="pulse-switch-row" htmlFor={confirmId}>
           <span className="pulse-switch-copy">
-            <span className="pulse-switch-label">Confirm Mode</span>
-            <span className="pulse-switch-desc">Ask before editing project</span>
+            <span className="pulse-switch-label">Confirm before edit</span>
+            <span className="pulse-switch-desc">Ask approval before changing project</span>
           </span>
           <span className="pulse-switch">
             <input
@@ -204,8 +212,8 @@ export function SecuritySettingsView({
 
         <label className="pulse-switch-row" htmlFor={destructiveId}>
           <span className="pulse-switch-copy">
-            <span className="pulse-switch-label">Allow Destructive</span>
-            <span className="pulse-switch-desc">Allow deletes after approval</span>
+            <span className="pulse-switch-label">Allow destructive</span>
+            <span className="pulse-switch-desc">Allow deletes after confirmation</span>
           </span>
           <span className="pulse-switch pulse-switch--danger">
             <input
@@ -218,138 +226,131 @@ export function SecuritySettingsView({
             <span className="pulse-switch-track" aria-hidden="true" />
           </span>
         </label>
-
-        {approveAllRemainingMs > 0 ? (
-          <div className="pulse-notice" aria-live="off">
-            Approve All window active ({formatTtl(approveAllRemainingMs)})
-          </div>
-        ) : null}
       </div>
 
-      <div className="pulse-card">
-        <h2 className="pulse-card-title">Pair client</h2>
-
-        <div className="pulse-toolbar-row">
-          <input
-            id={clientInputId}
-            type="text"
-            className="pulse-input pulse-mono"
-            aria-label="Client ID"
-            placeholder="claude-code"
-            value={clientIdInput}
-            onChange={(event) => setClientIdInput(event.target.value)}
-          />
-          <button
-            type="button"
-            className="pulse-btn pulse-btn--primary"
-            disabled={trimmedClientId.length === 0}
-            onClick={handleStartPairingClick}
-          >
-            Start Pairing
-          </button>
+      {approveAllRemainingMs > 0 ? (
+        <div className="pulse-notice" aria-live="off">
+          Approve All window active ({formatTtl(approveAllRemainingMs)})
         </div>
+      ) : null}
 
-        <div className="pulse-preset-row" role="group" aria-label="Client ID presets">
-          {CLIENT_PRESETS.map((preset) => (
+      <div className="pulse-section-block">
+        <h2 className="pulse-section-label">Pair new client</h2>
+        <div className="pulse-card">
+          <div className="pulse-toolbar-row">
+            <input
+              id={clientInputId}
+              type="text"
+              className="pulse-input pulse-input--recessed pulse-mono"
+              aria-label="Client ID"
+              placeholder="claude-code"
+              value={clientIdInput}
+              onChange={(event) => setClientIdInput(event.target.value)}
+            />
             <button
-              key={preset}
               type="button"
-              className="pulse-filter-pill pulse-mono"
-              aria-pressed={trimmedClientId === preset}
-              onClick={() => setClientIdInput(preset)}
+              className="pulse-btn pulse-btn--primary"
+              disabled={trimmedClientId.length === 0}
+              onClick={handleStartPairingClick}
             >
-              {preset}
+              Pair
             </button>
-          ))}
-        </div>
-
-        {securityError ? (
-          <div className="pulse-error-box" role="alert">
-            {securityError}
           </div>
-        ) : null}
 
-        {activePairing ? (
-          <div className="pulse-pairing-box" aria-live="off">
-            <div className="pulse-pairing-header">
-              <span className="pulse-mono">{activePairing.clientId}</span>
-              <span
-                className={`pulse-tag ${
-                  pairingRemainingMs > 0 ? "pulse-tag--warning" : "pulse-tag--danger"
-                }`}
-                role={pairingRemainingMs <= 0 ? "status" : undefined}
-              >
-                {formatTtl(pairingRemainingMs)}
-              </span>
-            </div>
-
-            <div className="pulse-pairing-pin" aria-label="Pairing PIN">
-              {activePairing.pin}
-            </div>
-
-            <div className="pulse-pairing-key-row">
-              <code className="pulse-pairing-key">{activePairing.pairingKey}</code>
+          <div className="pulse-preset-row" role="group" aria-label="Client ID presets">
+            {CLIENT_PRESETS.map((preset) => (
               <button
+                key={preset}
                 type="button"
-                className="pulse-btn pulse-btn--sm"
-                onClick={() => {
-                  void handleCopyKey(activePairing.pairingKey);
-                }}
+                className="pulse-filter-pill pulse-mono"
+                aria-pressed={trimmedClientId === preset}
+                onClick={() => setClientIdInput(preset)}
               >
-                {copyStatus === "copied"
-                  ? "Copied"
-                  : copyStatus === "failed"
-                    ? "Copy failed"
-                    : "Copy"}
+                {preset}
               </button>
-            </div>
-
-            {copyStatus === "copied" ? (
-              <span className="pulse-summary-line" role="status">
-                Key copied
-              </span>
-            ) : null}
-            {copyStatus === "failed" ? (
-              <span className="pulse-error-box" role="status">
-                Copy failed — select and copy manually
-              </span>
-            ) : null}
+            ))}
           </div>
-        ) : null}
+
+          {securityError ? (
+            <div className="pulse-error-box" role="alert">
+              {securityError}
+            </div>
+          ) : null}
+
+          {activePairing ? (
+            <div className="pulse-pairing-box" aria-live="off">
+              <div className="pulse-pairing-header">
+                <span className="pulse-mono">PIN · {activePairing.clientId}</span>
+                <span
+                  className={
+                    pairingRemainingMs > 0
+                      ? "pulse-log-right pulse-log-right--warning pulse-mono"
+                      : "pulse-log-right pulse-log-right--danger pulse-mono"
+                  }
+                  role={pairingRemainingMs <= 0 ? "status" : undefined}
+                >
+                  {formatTtl(pairingRemainingMs)}
+                </span>
+              </div>
+
+              <div className="pulse-pairing-pin" aria-label="Pairing PIN">
+                {formatPin(activePairing.pin)}
+              </div>
+
+              <div className="pulse-pairing-key-row">
+                <code className="pulse-pairing-key">{activePairing.pairingKey}</code>
+                <button
+                  type="button"
+                  className="pulse-link-btn"
+                  onClick={() => {
+                    void handleCopyKey(activePairing.pairingKey);
+                  }}
+                >
+                  {copyStatus === "copied"
+                    ? "Copied"
+                    : copyStatus === "failed"
+                      ? "Copy failed"
+                      : "Copy key"}
+                </button>
+              </div>
+
+              {copyStatus === "copied" ? (
+                <span className="pulse-summary-line" role="status">
+                  Key copied
+                </span>
+              ) : null}
+              {copyStatus === "failed" ? (
+                <span className="pulse-error-box" role="status">
+                  Copy failed, select and copy manually
+                </span>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
       </div>
 
-      <div className="pulse-card">
-        <h2 className="pulse-card-title">Paired clients</h2>
-
+      <div className="pulse-section-block">
+        <h2 className="pulse-section-label">Paired clients</h2>
         {pairedClients.length === 0 ? (
-          <div className="pulse-muted" style={{ fontSize: "12px" }}>
-            None yet
-          </div>
+          <div className="pulse-empty">No paired clients</div>
         ) : (
-          <ul className="pulse-client-list">
+          <ul className="pulse-sheet">
             {pairedClients.map((clientId) => {
               const isConnected = connectedSet.has(clientId);
               return (
                 <li key={clientId} className="pulse-client-row">
                   <div className="pulse-client-info">
                     <span
-                      className={`pulse-client-dot ${
-                        isConnected ? "pulse-dot--success" : "pulse-dot--muted"
+                      className={`pulse-dot ${
+                        isConnected ? "pulse-dot--accent" : "pulse-dot--muted"
                       }`}
                       aria-hidden="true"
                     />
                     <span className="pulse-client-name">{clientId}</span>
-                    <span
-                      className={`pulse-tag ${
-                        isConnected ? "pulse-tag--success" : "pulse-tag--muted"
-                      }`}
-                    >
-                      {isConnected ? "Connected" : "Paired"}
-                    </span>
                   </div>
                   <button
                     type="button"
-                    className="pulse-btn pulse-btn--sm pulse-btn--danger"
+                    className="pulse-btn pulse-btn--text-danger"
                     aria-label={`Revoke ${clientId}`}
                     onClick={() => handleRevokeClick(clientId)}
                   >
@@ -363,57 +364,8 @@ export function SecuritySettingsView({
       </div>
 
       {capabilities ? (
-        <div className="pulse-card">
-          <div className="pulse-header-meta">
-            <h2 className="pulse-card-title">Host</h2>
-            <span className="pulse-summary-line">
-              {capabilities.hostVersion} · {capabilities.adapterKind}
-            </span>
-          </div>
-          <div className="pulse-cap-grid">
-            <div className="pulse-cap-item">
-              <span className="pulse-muted">Atomic undo</span>
-              <span
-                className={`pulse-tag ${
-                  capabilities.supportsAtomicUndoGroup ? "pulse-tag--success" : "pulse-tag--muted"
-                }`}
-              >
-                {capabilities.supportsAtomicUndoGroup ? "Yes" : "No"}
-              </span>
-            </div>
-            <div className="pulse-cap-item">
-              <span className="pulse-muted">Frame capture</span>
-              <span
-                className={`pulse-tag ${
-                  capabilities.canCaptureFrame ? "pulse-tag--success" : "pulse-tag--muted"
-                }`}
-              >
-                {capabilities.canCaptureFrame ? "Yes" : "No"}
-              </span>
-            </div>
-            <div className="pulse-cap-item">
-              <span className="pulse-muted">Effect enum</span>
-              <span
-                className={`pulse-tag ${
-                  capabilities.canEnumerateInstalledEffects
-                    ? "pulse-tag--success"
-                    : "pulse-tag--muted"
-                }`}
-              >
-                {capabilities.canEnumerateInstalledEffects ? "Yes" : "No"}
-              </span>
-            </div>
-            <div className="pulse-cap-item">
-              <span className="pulse-muted">Snapshots</span>
-              <span
-                className={`pulse-tag ${
-                  capabilities.supportsSequenceSnapshot ? "pulse-tag--success" : "pulse-tag--muted"
-                }`}
-              >
-                {capabilities.supportsSequenceSnapshot ? "Yes" : "No"}
-              </span>
-            </div>
-          </div>
+        <div className="pulse-summary-line">
+          Host {capabilities.hostVersion} · {capabilities.adapterKind}
         </div>
       ) : null}
     </section>

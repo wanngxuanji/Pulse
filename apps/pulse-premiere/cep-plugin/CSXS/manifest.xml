@@ -3,7 +3,7 @@
   Version="12.0"
   ExtensionBundleId="com.pulse.premiere"
   ExtensionBundleVersion="1.5.0"
-  ExtensionBundleName="Shanying — Premiere Pro"
+  ExtensionBundleName="Shanying"
   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
 >
   <ExtensionList>
@@ -64,7 +64,7 @@
         </Lifecycle>
         <UI>
           <Type>Panel</Type>
-          <Menu>Shanying — Premiere Pro</Menu>
+          <Menu>Shanying</Menu>
           <Geometry>
             <Size>
               <Height>640</Height>

@@ -45,6 +45,46 @@ function formatActionError(error: unknown): string {
   return "Action failed";
 }
 
+function RefreshIcon() {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+      <path
+        d="M13 8a5 5 0 11-1.2-3.2M13 3v2.5h-2.5"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function QuickActionIcon({ label }: { label: string }) {
+  if (/undo/i.test(label)) {
+    return (
+      <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+        <path
+          d="M4.5 6.5H10a3 3 0 010 6H7M4.5 6.5L7 4M4.5 6.5L7 9"
+          stroke="currentColor"
+          strokeWidth="1.4"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+      <path
+        d="M4.5 2.5h7a1 1 0 011 1v10L8 10.75 3.5 13.5v-10a1 1 0 011-1z"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 export function LiveContextBar({
   app,
   context,
@@ -115,17 +155,12 @@ export function LiveContextBar({
   return (
     <section className="pulse-context-bar" aria-label="Live context">
       <div className="pulse-context-row">
-        <div className="pulse-context-target" title={target.label}>
-          <span
-            className={`pulse-context-dot${target.active ? " pulse-context-dot--active" : ""}`}
-            aria-hidden="true"
-          />
-          <span
-            className={`pulse-context-name${target.active ? "" : " pulse-context-name--empty"}`}
-          >
-            {target.label}
-          </span>
-        </div>
+        <span
+          className={`pulse-context-name${target.active ? "" : " pulse-context-name--empty"}`}
+          title={target.label}
+        >
+          {target.label}
+        </span>
 
         <span className="pulse-context-timecode pulse-mono">{timecode}</span>
       </div>
@@ -140,22 +175,26 @@ export function LiveContextBar({
             {onRefresh ? (
               <button
                 type="button"
-                className="pulse-btn pulse-btn--sm pulse-btn--ghost"
+                className="pulse-icon-btn pulse-icon-btn--bare"
+                aria-label="Refresh"
+                title="Refresh"
                 disabled={refreshBusy}
                 onClick={handleRefreshClick}
               >
-                {refreshBusy ? "Refreshing..." : "Refresh"}
+                <RefreshIcon />
               </button>
             ) : null}
 
             {onQuickAction ? (
               <button
                 type="button"
-                className="pulse-btn pulse-btn--sm pulse-btn--ghost"
+                className="pulse-icon-btn pulse-icon-btn--bare"
+                aria-label={resolvedQuickLabel}
+                title={resolvedQuickLabel}
                 disabled={quickActionPending}
                 onClick={handleQuickActionClick}
               >
-                {resolvedQuickLabel}
+                <QuickActionIcon label={resolvedQuickLabel} />
               </button>
             ) : null}
           </div>

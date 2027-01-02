@@ -1861,7 +1861,7 @@ describe("CEP 12 Premiere Pro 3-extension build bundle (Review Focus #4)", () =>
     expect(panelBlock).not.toContain("<ScriptPath>");
     expect(panelBlock).toContain("<AutoVisible>true</AutoVisible>");
     expect(panelBlock).toContain("<Type>Panel</Type>");
-    expect(panelBlock).toContain("<Menu>Shanying — Premiere Pro</Menu>");
+    expect(panelBlock).toContain("<Menu>Shanying</Menu>");
 
     const approvalBlock = extractDispatchBlock("com.pulse.premiere.approval");
     expect(approvalBlock).toContain("<MainPath>./approval.html</MainPath>");

@@ -3,64 +3,53 @@ import type { PulseAppId } from "@pulse/protocol";
 import type { ConnectionState, PanelShellProps, PanelTab } from "../types.js";
 import { LiveContextBar } from "./LiveContextBar.js";
 
-const APP_TITLES: Record<PulseAppId, string> = {
-  "after-effects": "Shanying · After Effects",
-  premiere: "Shanying · Premiere Pro",
-};
-
 const CONNECTION_META: Record<
   ConnectionState,
   { label: string; tone: "success" | "info" | "warning" | "danger" }
 > = {
-  connected: { label: "Connected · Encrypted", tone: "success" },
+  connected: { label: "Connected", tone: "success" },
   listening: { label: "Listening", tone: "info" },
   locked: { label: "Locked", tone: "warning" },
-  pairing_required: { label: "Pairing Required", tone: "warning" },
+  pairing_required: { label: "Pair required", tone: "warning" },
   error: { label: "Error", tone: "danger" },
 };
 
 const TAB_ORDER: Array<{ id: PanelTab; label: string }> = [
-  { id: "activity", label: "Activity Log" },
+  { id: "activity", label: "Activity" },
   { id: "plugins", label: "Plugins" },
   { id: "security", label: "Security" },
 ];
 
-function TabIcon({ id }: { id: PanelTab }) {
-  if (id === "activity") {
+function LockIcon({ locked }: { locked: boolean }) {
+  if (locked) {
     return (
       <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
-        <path
-          d="M2 8.5h2.5l1.7-4 2.6 7 1.8-3H14"
+        <rect
+          x="3.5"
+          y="7"
+          width="9"
+          height="6.5"
+          rx="1.5"
           stroke="currentColor"
-          strokeWidth="1.5"
-          strokeLinecap="round"
-          strokeLinejoin="round"
+          strokeWidth="1.4"
         />
-      </svg>
-    );
-  }
-  if (id === "plugins") {
-    return (
-      <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
         <path
-          d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"
+          d="M5.5 7V5a2.5 2.5 0 015 0v2"
           stroke="currentColor"
-          strokeWidth="1.5"
+          strokeWidth="1.4"
           strokeLinecap="round"
         />
-        <circle cx="6" cy="4.5" r="1.4" fill="currentColor" />
-        <circle cx="10.5" cy="8" r="1.4" fill="currentColor" />
-        <circle cx="7" cy="11.5" r="1.4" fill="currentColor" />
       </svg>
     );
   }
   return (
     <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+      <rect x="3.5" y="7" width="9" height="6.5" rx="1.5" stroke="currentColor" strokeWidth="1.4" />
       <path
-        d="M8 2l5 2v3.8c0 3-2 5.4-5 6.2-3-.8-5-3.2-5-6.2V4l5-2z"
+        d="M5.5 7V5a2.5 2.5 0 014.8-1"
         stroke="currentColor"
-        strokeWidth="1.5"
-        strokeLinejoin="round"
+        strokeWidth="1.4"
+        strokeLinecap="round"
       />
     </svg>
   );
@@ -102,10 +91,9 @@ function useActiveCountdownMs(targetTimestamp: number | null | undefined): numbe
   return Math.max(0, targetTimestamp - Date.now());
 }
 
-type ReadinessStatus = "pass" | "warn" | "fail";
 type CopyStatus = "idle" | "copied" | "failed";
 
-/** Builds a secret-free MCP client config JSON snippet for the given Pulse host app. */
+/** Builds a secret-free MCP client config JSON snippet for the given host app. */
 export function buildDefaultMcpConfigSnippet(app: PulseAppId): string {
   const serverKey = app === "after-effects" ? "pulse-ae" : "pulse-premiere";
   const serverEntryPath =
@@ -175,10 +163,9 @@ export function PanelShell({
   pendingApproval,
   approveAllUntil,
   liveContext,
-  hasActiveProject,
   lockedRefusedCount = 0,
   mcpConfigJson,
-  isRefreshingContext,
+  isRefreshingContext = false,
   onRefreshContext,
   onQuickAction,
   quickActionLabel,
@@ -188,30 +175,27 @@ export function PanelShell({
   effectCount,
   children,
 }: PanelShellProps) {
-  const approvalTitleId = useId();
-  const approvalDescId = useId();
-  const mcpModalTitleId = useId();
-  const tabRefs = useRef<Partial<Record<PanelTab, HTMLButtonElement | null>>>({});
+  const tabRefs = useRef<Record<PanelTab, HTMLButtonElement | null>>({
+    activity: null,
+    plugins: null,
+    security: null,
+  });
+  const [showMcpModal, setShowMcpModal] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<CopyStatus>("idle");
   const copyTimerRef = useRef<number | null>(null);
   const isMountedRef = useRef(true);
 
-  const [showMcpModal, setShowMcpModal] = useState(false);
-  const [copyStatus, setCopyStatus] = useState<CopyStatus>("idle");
+  const approvalTitleId = useId();
+  const approvalDescId = useId();
+  const mcpModalTitleId = useId();
 
   const approveAllRemainingMs = useActiveCountdownMs(approveAllUntil);
   const status = CONNECTION_META[connectionState];
   const isLocked = connectionState === "locked";
   const effectiveMcpConfigJson = mcpConfigJson ?? buildDefaultMcpConfigSnippet(app);
-
-  const bridgeReadiness: ReadinessStatus =
-    connectionState === "connected" || connectionState === "listening"
-      ? "pass"
-      : connectionState === "error"
-        ? "fail"
-        : "warn";
-  const projectReadiness: ReadinessStatus =
-    hasActiveProject === true || liveContext?.hasActiveTarget === true ? "pass" : "warn";
-  const targetReadiness: ReadinessStatus = liveContext?.hasActiveTarget === true ? "pass" : "warn";
+  const showContextBar =
+    activeTab !== "security" &&
+    (liveContext !== undefined || onRefreshContext != null || onQuickAction != null);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -307,48 +291,21 @@ export function PanelShell({
               <path
                 d="M9 1.2L10.9 5.6L14.5 3.5L12.4 7.1L16.8 9L12.4 10.9L14.5 14.5L10.9 12.4L9 16.8L7.1 12.4L3.5 14.5L5.6 10.9L1.2 9L5.6 7.1L3.5 3.5L7.1 5.6Z"
                 stroke="currentColor"
-                strokeWidth="1.3"
+                strokeWidth="1.35"
                 strokeLinejoin="round"
               />
               <path
                 d="M6.8 6.8L11.2 11.2M11.2 6.8L6.8 11.2"
                 stroke="currentColor"
-                strokeWidth="1.3"
+                strokeWidth="1.35"
                 strokeLinecap="round"
               />
             </svg>
-            <h1 className="pulse-title">{APP_TITLES[app]}</h1>
-          </div>
-
-          <div className="pulse-header-actions">
-            <button
-              type="button"
-              className="pulse-btn pulse-btn--sm pulse-btn--ghost"
-              onClick={() => setShowMcpModal(true)}
-            >
-              MCP Config
-            </button>
-            {onToggleLock ? (
-              <button
-                type="button"
-                className="pulse-btn pulse-btn--sm pulse-btn--ghost"
-                aria-label={isLocked ? "Unlock bridge" : "Lock bridge"}
-                aria-pressed={isLocked}
-                onClick={onToggleLock}
-              >
-                {isLocked ? "Unlock" : "Lock"}
-              </button>
-            ) : null}
-          </div>
-        </div>
-
-        <div className="pulse-header-meta">
-          <div className="pulse-header-status-group">
+            <h1 className="pulse-title">Shanying</h1>
             <span className={`pulse-status pulse-status--${status.tone}`} role="status">
               <span className="pulse-status-dot" aria-hidden="true" />
               <span>{status.label}</span>
             </span>
-
             {isLocked && lockedRefusedCount > 0 ? (
               <span className="pulse-refused-badge" data-testid="lock-refused-count">
                 {lockedRefusedCount} refused
@@ -356,36 +313,20 @@ export function PanelShell({
             ) : null}
           </div>
 
-          <span className="pulse-endpoint">
-            {port != null ? `:${port}` : "local"} · {connectedClients.length} live
-          </span>
-        </div>
-
-        <div className="pulse-readiness" role="group" aria-label="Readiness checks">
-          <span
-            className={`pulse-readiness-pill pulse-readiness-pill--${bridgeReadiness}`}
-            data-readiness-check="bridge"
-            data-status={bridgeReadiness}
-          >
-            <span className="pulse-readiness-dot" aria-hidden="true" />
-            <span>Bridge</span>
-          </span>
-          <span
-            className={`pulse-readiness-pill pulse-readiness-pill--${projectReadiness}`}
-            data-readiness-check="project"
-            data-status={projectReadiness}
-          >
-            <span className="pulse-readiness-dot" aria-hidden="true" />
-            <span>Project</span>
-          </span>
-          <span
-            className={`pulse-readiness-pill pulse-readiness-pill--${targetReadiness}`}
-            data-readiness-check="target"
-            data-status={targetReadiness}
-          >
-            <span className="pulse-readiness-dot" aria-hidden="true" />
-            <span>Active Target</span>
-          </span>
+          <div className="pulse-header-actions">
+            {onToggleLock ? (
+              <button
+                type="button"
+                className={`pulse-icon-btn${isLocked ? " pulse-icon-btn--locked" : ""}`}
+                aria-label={isLocked ? "Unlock bridge" : "Lock bridge"}
+                aria-pressed={isLocked}
+                title={isLocked ? "Unlock bridge" : "Lock bridge"}
+                onClick={onToggleLock}
+              >
+                <LockIcon locked={isLocked} />
+              </button>
+            ) : null}
+          </div>
         </div>
 
         {approveAllRemainingMs > 0 ? (
@@ -461,7 +402,7 @@ export function PanelShell({
         </section>
       ) : null}
 
-      {liveContext !== undefined || onRefreshContext || onQuickAction ? (
+      {showContextBar ? (
         <LiveContextBar
           app={app}
           context={liveContext ?? null}
@@ -472,7 +413,7 @@ export function PanelShell({
         />
       ) : null}
 
-      <nav className="pulse-tabs" role="tablist" aria-label="Pulse panel sections">
+      <nav className="pulse-tabs" role="tablist" aria-label="Shanying panel sections">
         {TAB_ORDER.map((tab, index) => {
           const isSelected = activeTab === tab.id;
           return (
@@ -491,8 +432,7 @@ export function PanelShell({
               onClick={() => onTabChange(tab.id)}
               onKeyDown={(event) => handleTabKeyDown(event, index)}
             >
-              <TabIcon id={tab.id} />
-              <span className="pulse-tab-label">{tab.label}</span>
+              <span>{tab.label}</span>
               {tab.id === "activity" && activityAlertCount > 0 ? (
                 <span className="pulse-tab-count pulse-tab-count--alert">{activityAlertCount}</span>
               ) : null}
@@ -511,6 +451,17 @@ export function PanelShell({
         aria-labelledby={`pulse-tab-${activeTab}`}
       >
         {children}
+
+        {activeTab === "security" ? (
+          <footer className="pulse-footer-meta">
+            <span className="pulse-mono">
+              {port != null ? `:${port}` : "local"} · {connectedClients.length} live
+            </span>
+            <button type="button" className="pulse-link-btn" onClick={() => setShowMcpModal(true)}>
+              Copy MCP config
+            </button>
+          </footer>
+        ) : null}
       </main>
 
       {showMcpModal ? (

@@ -139,7 +139,7 @@ export function AeApprovalApp() {
       <header className="pulse-header">
         <div className="pulse-header-top">
           <div className="pulse-brand">
-            <h1 className="pulse-title">Pulse · After Effects</h1>
+            <h1 className="pulse-title">Shanying</h1>
           </div>
           <span className="pulse-tag pulse-tag--warning">Confirm Mode</span>
         </div>

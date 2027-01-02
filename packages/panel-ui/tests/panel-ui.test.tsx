@@ -171,27 +171,31 @@ function createBaseProps(overrides: Partial<PulsePanelProps> = {}): PulsePanelPr
 }
 
 describe("PulsePanelApp", () => {
-  it("renders After Effects title and Connected · Encrypted status pill", () => {
+  it("renders Shanying title and Connected status pill, and moves endpoint meta to Security tab", async () => {
+    const user = userEvent.setup();
     render(<PulsePanelApp {...createBaseProps({ app: "after-effects" })} />);
 
-    expect(screen.getByText("Shanying · After Effects")).toBeInTheDocument();
-    expect(screen.getByText("Connected · Encrypted")).toBeInTheDocument();
+    expect(screen.getByText("Shanying")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("Connected");
+    expect(screen.queryByText(/49210/)).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("tab", { name: /security/i }));
     expect(screen.getByText(/49210/)).toBeInTheDocument();
   });
 
-  it("renders Premiere Pro title and accurate labels for each connection state", () => {
+  it("renders accurate compact labels for each connection state", () => {
     const cases: Array<{ state: PulsePanelProps["connectionState"]; label: string }> = [
       { state: "listening", label: "Listening" },
-      { state: "connected", label: "Connected · Encrypted" },
+      { state: "connected", label: "Connected" },
       { state: "locked", label: "Locked" },
-      { state: "pairing_required", label: "Pairing Required" },
+      { state: "pairing_required", label: "Pair required" },
       { state: "error", label: "Error" },
     ];
 
     const { rerender } = render(
       <PulsePanelApp {...createBaseProps({ app: "premiere", connectionState: "listening" })} />,
     );
-    expect(screen.getByText("Shanying · Premiere Pro")).toBeInTheDocument();
+    expect(screen.getByText("Shanying")).toBeInTheDocument();
 
     for (const { state, label } of cases) {
       rerender(<PulsePanelApp {...createBaseProps({ app: "premiere", connectionState: state })} />);
@@ -199,12 +203,12 @@ describe("PulsePanelApp", () => {
     }
   });
 
-  it("switches between Activity Log, Plugins, and Security tabs with proper ARIA roles", async () => {
+  it("switches between Activity, Plugins, and Security tabs with proper ARIA roles", async () => {
     const user = userEvent.setup();
     render(<PulsePanelApp {...createBaseProps()} />);
 
     const tablist = screen.getByRole("tablist");
-    const activityTab = within(tablist).getByRole("tab", { name: /activity log/i });
+    const activityTab = within(tablist).getByRole("tab", { name: /activity/i });
     const pluginsTab = within(tablist).getByRole("tab", { name: /plugins/i });
     const securityTab = within(tablist).getByRole("tab", { name: /security/i });
 
@@ -218,7 +222,7 @@ describe("PulsePanelApp", () => {
 
     await user.click(securityTab);
     expect(securityTab).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByRole("tabpanel")).toHaveTextContent("Confirm Mode");
+    expect(screen.getByRole("tabpanel")).toHaveTextContent("Confirm before edit");
 
     // Keyboard navigation wraps cleanly within tablist
     securityTab.focus();
@@ -318,39 +322,46 @@ describe("PanelShell approval banner", () => {
 });
 
 describe("ActionLogView", () => {
-  it("renders entries chronologically with clientId, method, durationMs, and status badges", () => {
+  it("renders entries chronologically with method, duration/status, and exposes exactly 4 filters", () => {
     const outOfOrder = [sampleLogs[2]!, sampleLogs[0]!, sampleLogs[1]!];
     render(<ActionLogView entries={outOfOrder} />);
+
+    const filterGroup = screen.getByRole("group", { name: /filter action log by status/i });
+    const filterButtons = within(filterGroup).getAllByRole("button");
+    expect(filterButtons.map((btn) => btn.textContent)).toEqual([
+      "All",
+      "Success",
+      "Blocked",
+      "Failed",
+    ]);
 
     const items = screen.getAllByRole("listitem");
     expect(items).toHaveLength(3);
     expect(items[0]).toHaveTextContent("ae.create_comp");
-    expect(items[0]).toHaveTextContent("claude-code");
     expect(items[0]).toHaveTextContent("48ms");
-    expect(items[0]).toHaveTextContent(/success/i);
 
     expect(items[1]).toHaveTextContent("ae.apply_effect");
-    expect(items[1]).toHaveTextContent("codex");
-    expect(items[1]).toHaveTextContent("120ms");
-    expect(items[1]).toHaveTextContent(/error/i);
+    expect(items[1]).toHaveTextContent(/failed/i);
 
     expect(items[2]).toHaveTextContent("ae.delete_comp");
-    expect(items[2]).toHaveTextContent("antigravity");
-    expect(items[2]).toHaveTextContent("3ms");
     expect(items[2]).toHaveTextContent(/blocked/i);
   });
 
-  it("filters entries by error/blocked status and search text", async () => {
+  it("filters entries by failed/blocked/success status and search text", async () => {
     const user = userEvent.setup();
     render(<ActionLogView entries={sampleLogs} />);
 
-    await user.click(screen.getByRole("button", { name: /^error$/i }));
+    await user.click(screen.getByRole("button", { name: /^failed$/i }));
     expect(screen.getAllByRole("listitem")).toHaveLength(1);
     expect(screen.getByText("ae.apply_effect")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /^blocked$/i }));
     expect(screen.getAllByRole("listitem")).toHaveLength(1);
     expect(screen.getByText("ae.delete_comp")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /^success$/i }));
+    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+    expect(screen.getByText("ae.create_comp")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /^all$/i }));
     await user.type(screen.getByRole("searchbox", { name: /search action log/i }), "MissingGlow");
@@ -377,12 +388,13 @@ describe("ActionLogView", () => {
     await user.click(toggle);
     expect(toggle).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByText("undo-comp-1")).toBeInTheDocument();
+    expect(screen.getByText("claude-code")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /undo/i }));
     expect(onUndoAction).toHaveBeenCalledTimes(1);
     expect(onUndoAction).toHaveBeenCalledWith(sampleLogs[0]);
 
-    await user.click(screen.getByRole("button", { name: /export logs/i }));
+    await user.click(screen.getByRole("button", { name: /^export$/i }));
     expect(onExportLogs).toHaveBeenCalledTimes(1);
   });
 
@@ -423,15 +435,16 @@ describe("ActionLogView", () => {
 });
 
 describe("PluginCatalogView", () => {
-  it("lists effects with displayName, matchName, and Built-in vs 3rd-Party badges", () => {
+  it("lists effects with displayName, matchName metadata, and Built-in vs versioned 3rd-party labels", () => {
     render(<PluginCatalogView effects={sampleEffects} onRescanEffects={vi.fn()} />);
 
     expect(screen.getByText("Gaussian Blur")).toBeInTheDocument();
-    expect(screen.getByText("ADBE Gaussian Blur 2")).toBeInTheDocument();
+    expect(screen.getByText(/ADBE Gaussian Blur 2/)).toBeInTheDocument();
     expect(screen.getByText("Deep Glow")).toBeInTheDocument();
-    expect(screen.getByText("PEDG")).toBeInTheDocument();
+    expect(screen.getByText(/PEDG/)).toBeInTheDocument();
     expect(screen.getAllByText("Built-in")).toHaveLength(2);
-    expect(screen.getAllByText("3rd-Party")).toHaveLength(2);
+    expect(screen.getByText("v1.6.1")).toBeInTheDocument();
+    expect(screen.getByText("v2025.0")).toBeInTheDocument();
   });
 
   it("filters by search and 3rd-party toggle, and triggers onRescanEffects", async () => {
@@ -521,7 +534,7 @@ describe("SecuritySettingsView", () => {
     );
 
     expect(screen.getByText("pk_test_abcdef1234567890")).toBeInTheDocument();
-    expect(screen.getByText("482913")).toBeInTheDocument();
+    expect(screen.getByText("482 913")).toBeInTheDocument();
     expect(screen.getByText(/expires in 2m 5s/i)).toBeInTheDocument();
 
     act(() => {
@@ -529,7 +542,7 @@ describe("SecuritySettingsView", () => {
     });
     expect(screen.getByText(/expires in 2m 0s/i)).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: /start pairing/i }));
+    await user.click(screen.getByRole("button", { name: /^pair$/i }));
     expect(onStartPairing).toHaveBeenCalledTimes(1);
     expect(onStartPairing).toHaveBeenCalledWith("claude-code");
 
@@ -538,7 +551,7 @@ describe("SecuritySettingsView", () => {
     expect(onRevokeClient).toHaveBeenCalledWith("codex");
   });
 
-  it("toggles Confirm Mode and Allow Destructive switches", async () => {
+  it("toggles Confirm before edit and Allow destructive switches", async () => {
     const user = userEvent.setup();
     const onToggleConfirmMutations = vi.fn();
     const onToggleAllowDestructive = vi.fn();
@@ -558,7 +571,7 @@ describe("SecuritySettingsView", () => {
       />,
     );
 
-    const confirmSwitch = screen.getByRole("switch", { name: /confirm mode/i });
+    const confirmSwitch = screen.getByRole("switch", { name: /confirm before edit/i });
     const destructiveSwitch = screen.getByRole("switch", { name: /allow destructive/i });
 
     expect(confirmSwitch).toBeChecked();
@@ -599,7 +612,7 @@ describe("SecuritySettingsView", () => {
       />,
     );
 
-    await user.click(screen.getByRole("button", { name: "Copy" }));
+    await user.click(screen.getByRole("button", { name: "Copy key" }));
     expect(execCommand).toHaveBeenCalledWith("copy");
     expect(screen.getByRole("button", { name: "Copied" })).toBeInTheDocument();
     expect(document.querySelectorAll("textarea")).toHaveLength(0);
@@ -619,7 +632,7 @@ describe("SecuritySettingsView", () => {
         onToggleAllowDestructive={vi.fn()}
       />,
     );
-    expect(screen.getByRole("button", { name: "Copy" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copy key" })).toBeInTheDocument();
 
     // When writeText rejects, fallback still runs
     const writeText = vi.fn().mockRejectedValue(new Error("Denied on file://"));
@@ -629,7 +642,7 @@ describe("SecuritySettingsView", () => {
     });
     execCommand.mockClear();
 
-    await user.click(screen.getByRole("button", { name: "Copy" }));
+    await user.click(screen.getByRole("button", { name: "Copy key" }));
     expect(writeText).toHaveBeenCalledWith("pk_cep_fallback_2");
     expect(execCommand).toHaveBeenCalledWith("copy");
     expect(screen.getByRole("button", { name: "Copied" })).toBeInTheDocument();
@@ -663,7 +676,7 @@ describe("SecuritySettingsView", () => {
       />,
     );
 
-    await user.click(screen.getByRole("button", { name: "Copy" }));
+    await user.click(screen.getByRole("button", { name: "Copy key" }));
     expect(screen.getByRole("status")).toHaveTextContent(/copy failed/i);
     expect(screen.getByRole("button", { name: "Copy failed" })).toBeInTheDocument();
   });
@@ -703,7 +716,7 @@ describe("SecuritySettingsView", () => {
       />,
     );
 
-    await user.click(screen.getByRole("button", { name: "Copy" }));
+    await user.click(screen.getByRole("button", { name: "Copy key" }));
     unmount();
     expect(vi.getTimerCount()).toBe(0);
 
@@ -772,7 +785,7 @@ describe("SecuritySettingsView", () => {
       />,
     );
 
-    await user.click(screen.getByRole("button", { name: /start pairing/i }));
+    await user.click(screen.getByRole("button", { name: /^pair$/i }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Pairing failed: Bridge locked");
 
     await user.click(screen.getByRole("button", { name: /revoke codex/i }));
@@ -914,7 +927,7 @@ describe("LiveContextBar", () => {
   });
 });
 
-describe("PanelShell UX polish (Review Focus #4)", () => {
+describe("PanelShell UX polish (v2 calm Ice Cyan layout)", () => {
   const activeContext: LiveContextSummary = {
     app: "after-effects",
     hasActiveTarget: true,
@@ -926,128 +939,25 @@ describe("PanelShell UX polish (Review Focus #4)", () => {
     updatedAt: 1_735_300_060_000,
   };
 
-  it("renders 3-check readiness strip (Bridge, Project, Active Target) with pass/warn/fail tones", () => {
-    const { rerender } = render(
-      <PanelShell
-        app="after-effects"
-        connectionState="connected"
-        connectedClients={["claude-code"]}
-        activeTab="activity"
-        onTabChange={vi.fn()}
-        pendingApproval={null}
-        onResolveApproval={vi.fn()}
-        hasActiveProject={true}
-        liveContext={activeContext}
-      >
-        <div>Body</div>
-      </PanelShell>,
+  it("hides LiveContextBar on Security tab to keep settings uncluttered while showing it on Activity and Plugins", async () => {
+    const user = userEvent.setup();
+    render(
+      <PulsePanelApp
+        {...createBaseProps({
+          app: "after-effects",
+          liveContext: activeContext,
+          onRefreshContext: vi.fn(),
+        })}
+      />,
     );
 
-    const group = screen.getByRole("group", { name: "Readiness checks" });
-    const bridgePill = group.querySelector('[data-readiness-check="bridge"]');
-    const projectPill = group.querySelector('[data-readiness-check="project"]');
-    const targetPill = group.querySelector('[data-readiness-check="target"]');
+    expect(screen.getByRole("region", { name: /live context/i })).toBeInTheDocument();
 
-    expect(bridgePill).toHaveTextContent("Bridge");
-    expect(bridgePill).toHaveAttribute("data-status", "pass");
-    expect(projectPill).toHaveTextContent("Project");
-    expect(projectPill).toHaveAttribute("data-status", "pass");
-    expect(targetPill).toHaveTextContent("Active Target");
-    expect(targetPill).toHaveAttribute("data-status", "pass");
+    await user.click(screen.getByRole("tab", { name: /plugins/i }));
+    expect(screen.getByRole("region", { name: /live context/i })).toBeInTheDocument();
 
-    // Listening without active project or target -> bridge pass, project warn, target warn
-    rerender(
-      <PanelShell
-        app="after-effects"
-        connectionState="listening"
-        connectedClients={[]}
-        activeTab="activity"
-        onTabChange={vi.fn()}
-        pendingApproval={null}
-        onResolveApproval={vi.fn()}
-        hasActiveProject={false}
-        liveContext={null}
-      >
-        <div>Body</div>
-      </PanelShell>,
-    );
-    expect(group.querySelector('[data-readiness-check="bridge"]')).toHaveAttribute(
-      "data-status",
-      "pass",
-    );
-    expect(group.querySelector('[data-readiness-check="project"]')).toHaveAttribute(
-      "data-status",
-      "warn",
-    );
-    expect(group.querySelector('[data-readiness-check="target"]')).toHaveAttribute(
-      "data-status",
-      "warn",
-    );
-
-    // Locked with active target infers Project pass even when hasActiveProject is omitted
-    rerender(
-      <PanelShell
-        app="after-effects"
-        connectionState="locked"
-        connectedClients={[]}
-        activeTab="activity"
-        onTabChange={vi.fn()}
-        pendingApproval={null}
-        onResolveApproval={vi.fn()}
-        liveContext={activeContext}
-      >
-        <div>Body</div>
-      </PanelShell>,
-    );
-    expect(group.querySelector('[data-readiness-check="bridge"]')).toHaveAttribute(
-      "data-status",
-      "warn",
-    );
-    expect(group.querySelector('[data-readiness-check="project"]')).toHaveAttribute(
-      "data-status",
-      "pass",
-    );
-    expect(group.querySelector('[data-readiness-check="target"]')).toHaveAttribute(
-      "data-status",
-      "pass",
-    );
-
-    // Pairing required -> bridge warn; Error -> bridge fail
-    rerender(
-      <PanelShell
-        app="after-effects"
-        connectionState="pairing_required"
-        connectedClients={[]}
-        activeTab="activity"
-        onTabChange={vi.fn()}
-        pendingApproval={null}
-        onResolveApproval={vi.fn()}
-      >
-        <div>Body</div>
-      </PanelShell>,
-    );
-    expect(group.querySelector('[data-readiness-check="bridge"]')).toHaveAttribute(
-      "data-status",
-      "warn",
-    );
-
-    rerender(
-      <PanelShell
-        app="after-effects"
-        connectionState="error"
-        connectedClients={[]}
-        activeTab="activity"
-        onTabChange={vi.fn()}
-        pendingApproval={null}
-        onResolveApproval={vi.fn()}
-      >
-        <div>Body</div>
-      </PanelShell>,
-    );
-    expect(group.querySelector('[data-readiness-check="bridge"]')).toHaveAttribute(
-      "data-status",
-      "fail",
-    );
+    await user.click(screen.getByRole("tab", { name: /security/i }));
+    expect(screen.queryByRole("region", { name: /live context/i })).not.toBeInTheDocument();
   });
 
   it("displays lock-mode 'N refused' badge only when locked with count > 0 and derives count in PulsePanelApp", () => {
@@ -1124,7 +1034,7 @@ describe("PanelShell UX polish (Review Focus #4)", () => {
     expect(screen.getByTestId("lock-refused-count")).toHaveTextContent("3 refused");
   });
 
-  it("opens accessible MCP Config modal with secret-free JSON, copies with clipboard/fallback, and dismisses via Close and Escape", async () => {
+  it("opens accessible MCP Config modal from Security footer, copies with clipboard/fallback, and dismisses via Close and Escape", async () => {
     const user = userEvent.setup();
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", {
@@ -1157,9 +1067,10 @@ describe("PanelShell UX polish (Review Focus #4)", () => {
 
     const { rerender } = render(<PulsePanelApp {...createBaseProps({ app: "after-effects" })} />);
 
+    await user.click(screen.getByRole("tab", { name: /security/i }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "MCP Config" }));
+    await user.click(screen.getByRole("button", { name: /copy mcp config/i }));
     const dialog = screen.getByRole("dialog", { name: "MCP Client Config" });
     expect(dialog).toHaveAttribute("aria-modal", "true");
     expect(dialog).toHaveTextContent("pulse-ae");
@@ -1180,7 +1091,7 @@ describe("PanelShell UX polish (Review Focus #4)", () => {
     Object.defineProperty(document, "execCommand", { value: execCommand, configurable: true });
 
     rerender(<PulsePanelApp {...createBaseProps({ app: "premiere" })} />);
-    await user.click(screen.getByRole("button", { name: "MCP Config" }));
+    await user.click(screen.getByRole("button", { name: /copy mcp config/i }));
     const prDialog = screen.getByRole("dialog", { name: "MCP Client Config" });
     expect(prDialog).toHaveTextContent("pulse-premiere");
 

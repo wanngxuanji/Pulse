@@ -1655,7 +1655,7 @@ describe("CEP 12 After Effects 3-extension build bundle (Review Focus #4)", () =
     expect(panelBlock).not.toContain("<ScriptPath>");
     expect(panelBlock).toContain("<AutoVisible>true</AutoVisible>");
     expect(panelBlock).toContain("<Type>Panel</Type>");
-    expect(panelBlock).toContain("<Menu>Shanying — After Effects</Menu>");
+    expect(panelBlock).toContain("<Menu>Shanying</Menu>");
 
     const approvalBlock = extractDispatchBlock("com.pulse.ae.approval");
     expect(approvalBlock).toContain("<MainPath>./approval.html</MainPath>");

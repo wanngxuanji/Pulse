@@ -58,17 +58,34 @@ export function PluginCatalogView({
     <section className="pulse-section" aria-label="Installed plugins and effects">
       <div className="pulse-toolbar">
         <div className="pulse-toolbar-row">
-          <input
-            type="search"
-            className="pulse-input"
-            aria-label="Search effects"
-            placeholder="Search"
-            value={searchQuery}
-            onChange={(event) => setSearchQuery(event.target.value)}
-          />
+          <div className="pulse-search-wrap">
+            <svg
+              className="pulse-search-icon"
+              viewBox="0 0 16 16"
+              fill="none"
+              aria-hidden="true"
+              focusable="false"
+            >
+              <circle cx="7.2" cy="7.2" r="4.5" stroke="currentColor" strokeWidth="1.4" />
+              <path
+                d="M10.7 10.7L13.5 13.5"
+                stroke="currentColor"
+                strokeWidth="1.4"
+                strokeLinecap="round"
+              />
+            </svg>
+            <input
+              type="search"
+              className="pulse-input pulse-input--with-icon"
+              aria-label="Search effects"
+              placeholder="Search plugins"
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.target.value)}
+            />
+          </div>
           <button
             type="button"
-            className="pulse-btn pulse-btn--sm"
+            className="pulse-btn"
             disabled={isScanningEffects}
             onClick={handleRescan}
           >
@@ -91,7 +108,7 @@ export function PluginCatalogView({
             <span>3rd-party only</span>
           </label>
           <span className="pulse-summary-line">
-            {filteredEffects.length}/{effects.length}
+            {filteredEffects.length} / {effects.length}
           </span>
         </div>
       </div>
@@ -113,37 +130,35 @@ export function PluginCatalogView({
           {effects.length === 0 ? "No effects discovered yet" : "No matching effects"}
         </div>
       ) : (
-        <ul className="pulse-effect-list">
-          {filteredEffects.map((effect) => (
-            <li key={effect.matchName} className="pulse-effect-item">
-              <span
-                className={`pulse-dot ${
-                  effect.isThirdParty ? "pulse-dot--success" : "pulse-dot--muted"
-                }`}
-                aria-hidden="true"
-              />
+        <ul className="pulse-sheet">
+          {filteredEffects.map((effect) => {
+            const metaParts = [effect.matchName, effect.category].filter(Boolean);
+            const rightLabel = effect.isThirdParty
+              ? effect.version
+                ? `v${effect.version}`
+                : "3rd-party"
+              : "Built-in";
 
-              <div className="pulse-effect-body">
-                <div className="pulse-effect-header">
-                  <span className="pulse-effect-name">{effect.displayName}</span>
+            return (
+              <li key={effect.matchName} className="pulse-effect-item">
+                <span className="pulse-log-dot-col" aria-hidden="true">
                   <span
-                    className={`pulse-tag ${
-                      effect.isThirdParty ? "pulse-tag--success" : "pulse-tag--muted"
+                    className={`pulse-dot ${
+                      effect.isThirdParty ? "pulse-dot--accent" : "pulse-dot--muted"
                     }`}
-                  >
-                    {effect.isThirdParty ? "3rd-Party" : "Built-in"}
-                  </span>
-                </div>
-                <span className="pulse-effect-match">{effect.matchName}</span>
-                {effect.category || effect.version ? (
-                  <div className="pulse-effect-meta">
-                    {effect.category ? <span>{effect.category}</span> : null}
-                    {effect.version ? <span className="pulse-mono">v{effect.version}</span> : null}
+                  />
+                </span>
+
+                <div className="pulse-effect-body">
+                  <div className="pulse-effect-header">
+                    <span className="pulse-effect-name">{effect.displayName}</span>
+                    <span className="pulse-log-right pulse-mono">{rightLabel}</span>
                   </div>
-                ) : null}
-              </div>
-            </li>
-          ))}
+                  <span className="pulse-effect-meta">{metaParts.join(" · ")}</span>
+                </div>
+              </li>
+            );
+          })}
         </ul>
       )}
     </section>

@@ -2,22 +2,14 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { ActionLogEntry, ActionLogStatus } from "@pulse/protocol";
 import type { ActionLogViewProps } from "../types.js";
 
-type StatusFilter = "all" | ActionLogStatus;
+type StatusFilter = "all" | "success" | "blocked" | "error";
 
 const STATUS_FILTERS: Array<{ value: StatusFilter; label: string }> = [
   { value: "all", label: "All" },
-  { value: "running", label: "Running" },
   { value: "success", label: "Success" },
   { value: "blocked", label: "Blocked" },
-  { value: "error", label: "Error" },
+  { value: "error", label: "Failed" },
 ];
-
-const STATUS_TAG_CLASS: Record<ActionLogStatus, string> = {
-  running: "pulse-tag--info",
-  success: "pulse-tag--success",
-  blocked: "pulse-tag--warning",
-  error: "pulse-tag--danger",
-};
 
 const STATUS_DOT_CLASS: Record<ActionLogStatus, string> = {
   running: "pulse-dot--info",
@@ -50,6 +42,19 @@ function formatActionError(error: unknown): string {
     return error.message;
   }
   return "Action failed";
+}
+
+function formatRightMeta(entry: ActionLogEntry): { text: string; toneClass: string } {
+  if (entry.status === "blocked") {
+    return { text: "Blocked", toneClass: " pulse-log-right--warning" };
+  }
+  if (entry.status === "error") {
+    return { text: "Failed", toneClass: " pulse-log-right--danger" };
+  }
+  if (entry.status === "running") {
+    return { text: "Running", toneClass: " pulse-log-right--info" };
+  }
+  return { text: formatDuration(entry.durationMs), toneClass: "" };
 }
 
 export function ActionLogView({ entries, onUndoAction, onExportLogs }: ActionLogViewProps) {
@@ -111,25 +116,43 @@ export function ActionLogView({ entries, onUndoAction, onExportLogs }: ActionLog
       });
   }
 
+  const countLabel =
+    filteredEntries.length === entries.length
+      ? `${entries.length}`
+      : `${filteredEntries.length}/${entries.length}`;
+
   return (
     <section className="pulse-section" aria-label="Activity log">
       <div className="pulse-toolbar">
         <div className="pulse-toolbar-row">
-          <input
-            type="search"
-            className="pulse-input"
-            aria-label="Search action log"
-            placeholder="Search"
-            value={searchQuery}
-            onChange={(event) => setSearchQuery(event.target.value)}
-          />
-          {onExportLogs ? (
-            <button
-              type="button"
-              className="pulse-btn pulse-btn--sm pulse-btn--ghost"
-              onClick={onExportLogs}
+          <div className="pulse-search-wrap">
+            <svg
+              className="pulse-search-icon"
+              viewBox="0 0 16 16"
+              fill="none"
+              aria-hidden="true"
+              focusable="false"
             >
-              Export Logs
+              <circle cx="7.2" cy="7.2" r="4.5" stroke="currentColor" strokeWidth="1.4" />
+              <path
+                d="M10.7 10.7L13.5 13.5"
+                stroke="currentColor"
+                strokeWidth="1.4"
+                strokeLinecap="round"
+              />
+            </svg>
+            <input
+              type="search"
+              className="pulse-input pulse-input--with-icon"
+              aria-label="Search action log"
+              placeholder="Search activity"
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.target.value)}
+            />
+          </div>
+          {onExportLogs ? (
+            <button type="button" className="pulse-btn" onClick={onExportLogs}>
+              Export
             </button>
           ) : null}
         </div>
@@ -148,9 +171,7 @@ export function ActionLogView({ entries, onUndoAction, onExportLogs }: ActionLog
               </button>
             ))}
           </div>
-          <span className="pulse-summary-line">
-            {filteredEntries.length}/{entries.length}
-          </span>
+          <span className="pulse-summary-line">{countLabel}</span>
         </div>
       </div>
 
@@ -165,19 +186,14 @@ export function ActionLogView({ entries, onUndoAction, onExportLogs }: ActionLog
           {entries.length === 0 ? "No activity yet" : "No matching actions"}
         </div>
       ) : (
-        <ul className="pulse-log-list">
+        <ul className="pulse-sheet">
           {filteredEntries.map((entry) => {
             const isExpanded = Boolean(expandedIds[entry.id]);
             const detailsId = `pulse-log-details-${entry.id}`;
-            const itemToneClass =
-              entry.status === "error"
-                ? " pulse-log-item--error"
-                : entry.status === "blocked"
-                  ? " pulse-log-item--blocked"
-                  : "";
+            const rightMeta = formatRightMeta(entry);
 
             return (
-              <li key={entry.id} className={`pulse-log-item${itemToneClass}`}>
+              <li key={entry.id} className="pulse-log-item">
                 <button
                   type="button"
                   className="pulse-log-trigger"
@@ -185,37 +201,34 @@ export function ActionLogView({ entries, onUndoAction, onExportLogs }: ActionLog
                   aria-controls={detailsId}
                   onClick={() => toggleExpanded(entry.id)}
                 >
-                  <span
-                    className={`pulse-dot ${STATUS_DOT_CLASS[entry.status]}`}
-                    aria-hidden="true"
-                  />
+                  <span className="pulse-log-dot-col" aria-hidden="true">
+                    <span className={`pulse-dot ${STATUS_DOT_CLASS[entry.status]}`} />
+                  </span>
 
                   <div className="pulse-log-body">
                     <div className="pulse-log-top">
                       <span className="pulse-log-method">{entry.method}</span>
-                      <span className="pulse-log-right">
-                        <span className="pulse-tag pulse-tag--muted">
-                          {formatDuration(entry.durationMs)}
-                        </span>
-                        <span className={`pulse-tag ${STATUS_TAG_CLASS[entry.status]}`}>
-                          {entry.status}
-                        </span>
+                      <span className={`pulse-log-right pulse-mono${rightMeta.toneClass}`}>
+                        {rightMeta.text}
                       </span>
                     </div>
                     <span className="pulse-log-summary">{entry.summary}</span>
-                    <span className="pulse-log-client">{entry.clientId}</span>
                   </div>
                 </button>
 
                 {isExpanded ? (
                   <div id={detailsId} className="pulse-log-details">
                     <dl className="pulse-kv-grid">
-                      <dt>ID</dt>
-                      <dd className="pulse-mono">{entry.id}</dd>
-                      <dt>Tier</dt>
-                      <dd>{entry.tier}</dd>
+                      <dt>Client</dt>
+                      <dd className="pulse-mono">{entry.clientId}</dd>
                       <dt>Time</dt>
                       <dd className="pulse-mono">{formatStartedAt(entry.startedAt)}</dd>
+                      <dt>Duration</dt>
+                      <dd className="pulse-mono">{formatDuration(entry.durationMs)}</dd>
+                      <dt>Tier</dt>
+                      <dd>{entry.tier}</dd>
+                      <dt>ID</dt>
+                      <dd className="pulse-mono">{entry.id}</dd>
                       {entry.undoToken ? (
                         <>
                           <dt>Undo</dt>
