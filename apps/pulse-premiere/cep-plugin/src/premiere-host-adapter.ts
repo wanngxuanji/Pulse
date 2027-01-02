@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import {
   FfmpegRunner,
   MediaProber,
-  analyzeLoudness,
+  analyzeClipQa,
   compositePngOverBackground,
 } from "@pulse/media-engine";
 import {
@@ -392,43 +392,7 @@ async function prunePreviewDirectory(previewDir: string, keepPath?: string): Pro
 async function runDefaultClipQa(filePath: string): Promise<CaptureClipQaSummary> {
   const runner = new FfmpegRunner();
   const prober = new MediaProber(runner);
-
-  const blackResult = await runner.runFfmpeg([
-    "-i",
-    filePath,
-    "-vf",
-    "blackdetect=d=0.1:pix_th=0.10",
-    "-an",
-    "-f",
-    "null",
-    "-",
-  ]);
-  const blackMatches = blackResult.stderrText.match(/black_start:/g);
-  const blackFrameCount = blackMatches ? blackMatches.length : 0;
-
-  let isClipping: boolean | null = null;
-  let integratedLufs: number | null = null;
-  let truePeakDbtp: number | null = null;
-
-  try {
-    const loudness = await analyzeLoudness(runner, prober, filePath);
-    isClipping = loudness.isClipping;
-    integratedLufs = loudness.integratedLufs;
-    truePeakDbtp = loudness.truePeakDbtp;
-  } catch (err) {
-    if (err instanceof PulseError && err.code === "ERR_DEPENDENCY_MISSING") {
-      throw err;
-    }
-    // Silent clip or video-only preview: leave audio loudness metrics null
-  }
-
-  return {
-    hasBlackFrames: blackFrameCount > 0,
-    blackFrameCount,
-    isClipping,
-    integratedLufs,
-    truePeakDbtp,
-  };
+  return analyzeClipQa(runner, prober, filePath);
 }
 
 function computeFilmstripTimes(startSec: number, endSec: number, count: number): number[] {
@@ -1281,6 +1245,14 @@ export class PremiereCepHostAdapter implements HostAdapter {
           } else {
             const msg = qaErr instanceof Error ? qaErr.message : String(qaErr);
             warnings.push(`Clip QA skipped: ${msg}`);
+          }
+        }
+
+        if (qa?.qaWarnings && qa.qaWarnings.length > 0) {
+          for (const qaWarning of qa.qaWarnings) {
+            if (!warnings.includes(qaWarning)) {
+              warnings.push(qaWarning);
+            }
           }
         }
 

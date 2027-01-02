@@ -22,6 +22,14 @@ export const CaptureClipQaSummarySchema = z
     isClipping: z.boolean().nullable(),
     integratedLufs: z.number().finite().nullable(),
     truePeakDbtp: z.number().finite().nullable(),
+    isFrozen: z.boolean().optional(),
+    frozenFrameRatio: z.number().finite().min(0).max(1).nullable().optional(),
+    meanFrameDiff: z.number().finite().nonnegative().nullable().optional(),
+    meanLuma: z.number().finite().min(0).max(255).nullable().optional(),
+    maxSaturation: z.number().finite().min(0).max(255).nullable().optional(),
+    isDarkCompWithChroma: z.boolean().optional(),
+    hasColorCast: z.boolean().optional(),
+    qaWarnings: z.array(z.string()).optional(),
   })
   .strict();
 export type CaptureClipQaSummary = z.infer<typeof CaptureClipQaSummarySchema>;

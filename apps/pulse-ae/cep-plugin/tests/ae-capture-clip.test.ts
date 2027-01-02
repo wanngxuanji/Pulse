@@ -2252,4 +2252,106 @@ describe("AeCepHostAdapter ae.get_live_context & ae.capture_clip", () => {
       (res.warnings as string[]).some((w) => /No H\.264 output module template/i.test(w)),
     ).toBe(true);
   });
+
+  it("Task 3.1: propagates extended visual QA fields and deduplicated qaWarnings into warnings[]", async () => {
+    const dir = await makeTempDir();
+    const previewDir = path.join(dir, "previews");
+    const evalScript = vi.fn(async (script: string) => {
+      const { method, params } = parseAeDispatchScript(script);
+      if (method === AE_METHODS.GET_LIVE_CONTEXT) {
+        return JSON.stringify({
+          ok: true,
+          data: {
+            hasActiveComp: true,
+            comp: {
+              id: 58,
+              name: "Frozen Warning Comp",
+              width: 1920,
+              height: 1080,
+              frameRate: 30,
+              duration: 5,
+              numLayers: 2,
+            },
+            projectPath: "D:\\Projects\\Clean.aep",
+            projectDirty: false,
+            playheadSec: 0,
+            timecode: "00:00:00:00",
+            workAreaStartSec: 0,
+            workAreaDurationSec: 5,
+            selectedLayers: [],
+          },
+        });
+      }
+      if (method === AE_METHODS.RENDER_OVERLAY && params.mode === "preflight_render") {
+        return JSON.stringify({
+          ok: true,
+          data: { compName: "Frozen Warning Comp", missingFootage: [], rqCollisions: [] },
+        });
+      }
+      throw new Error(`Unexpected method ${method}`);
+    });
+
+    const aerenderRunner = vi.fn(async (opts) => {
+      await fs.writeFile(opts.outputPath, Buffer.from("frozen-mp4-bytes"));
+      return {
+        outputPath: opts.outputPath,
+        usedSoftwareFallback: false,
+        exitCode: 0,
+        stdout: "",
+        stderr: "",
+        durationMs: 25,
+        warnings: [
+          "Clip appears frozen or slideshow-like (100% of frame diffs < 0.35, mean diff 0.00)",
+        ],
+      };
+    });
+
+    const adapter = new AeCepHostAdapter({
+      evalScript,
+      tempDir: dir,
+      previewDir,
+      findAerenderImpl: async () => "C:\\Program Files\\Adobe\\AE\\aerender.exe",
+      aerenderRunner,
+      qaAnalyzer: async () => ({
+        hasBlackFrames: false,
+        blackFrameCount: 0,
+        isClipping: false,
+        integratedLufs: -16.0,
+        truePeakDbtp: -2.0,
+        isFrozen: true,
+        frozenFrameRatio: 1,
+        meanFrameDiff: 0,
+        meanLuma: 48.5,
+        maxSaturation: 65,
+        isDarkCompWithChroma: true,
+        hasColorCast: false,
+        qaWarnings: [
+          "Clip appears frozen or slideshow-like (100% of frame diffs < 0.35, mean diff 0.00)",
+          "Secondary QA advisory",
+        ],
+      }),
+    });
+
+    const res = await adapter.execute<Record<string, unknown>, Record<string, unknown>>(
+      AE_METHODS.CAPTURE_CLIP,
+      { startSec: 0, endSec: 2, includeFilmstrip: false },
+      readCtx,
+    );
+
+    expect(res.mode).toBe("mp4");
+    expect(res.qa).toMatchObject({
+      isFrozen: true,
+      frozenFrameRatio: 1,
+      meanFrameDiff: 0,
+      meanLuma: 48.5,
+      maxSaturation: 65,
+      isDarkCompWithChroma: true,
+      hasColorCast: false,
+    });
+    const warnings = res.warnings as string[];
+    expect(
+      warnings.filter((w) => w.includes("Clip appears frozen or slideshow-like")),
+    ).toHaveLength(1);
+    expect(warnings).toContain("Secondary QA advisory");
+  });
 });

@@ -175,6 +175,56 @@ describe("@pulse/protocol M4 shared live-context and capture clip contracts", ()
       }),
     ).toThrow();
 
+    // Extended visual QA fields (Task 3.1): optional for backward compatibility, validated strictly when present
+    const fullVisualQa = CaptureClipQaSummarySchema.parse({
+      ...SAMPLE_QA,
+      isFrozen: false,
+      frozenFrameRatio: 0.1,
+      meanFrameDiff: 4.75,
+      meanLuma: 62.5,
+      maxSaturation: 84,
+      isDarkCompWithChroma: true,
+      hasColorCast: false,
+      qaWarnings: ["Detected 1 black segment in rendered clip"],
+    });
+    expect(fullVisualQa.isFrozen).toBe(false);
+    expect(fullVisualQa.frozenFrameRatio).toBe(0.1);
+    expect(fullVisualQa.meanFrameDiff).toBe(4.75);
+    expect(fullVisualQa.meanLuma).toBe(62.5);
+    expect(fullVisualQa.maxSaturation).toBe(84);
+    expect(fullVisualQa.isDarkCompWithChroma).toBe(true);
+    expect(fullVisualQa.hasColorCast).toBe(false);
+    expect(fullVisualQa.qaWarnings).toEqual(["Detected 1 black segment in rendered clip"]);
+
+    const nullableVisualQa = CaptureClipQaSummarySchema.parse({
+      ...SAMPLE_QA,
+      isFrozen: false,
+      frozenFrameRatio: null,
+      meanFrameDiff: null,
+      meanLuma: null,
+      maxSaturation: null,
+      isDarkCompWithChroma: false,
+      hasColorCast: false,
+      qaWarnings: [],
+    });
+    expect(nullableVisualQa.frozenFrameRatio).toBeNull();
+    expect(nullableVisualQa.meanLuma).toBeNull();
+
+    // Reject out-of-range visual QA values and extra keys
+    expect(() =>
+      CaptureClipQaSummarySchema.parse({ ...SAMPLE_QA, frozenFrameRatio: 1.05 }),
+    ).toThrow();
+    expect(() =>
+      CaptureClipQaSummarySchema.parse({ ...SAMPLE_QA, frozenFrameRatio: -0.01 }),
+    ).toThrow();
+    expect(() => CaptureClipQaSummarySchema.parse({ ...SAMPLE_QA, meanFrameDiff: -0.1 })).toThrow();
+    expect(() => CaptureClipQaSummarySchema.parse({ ...SAMPLE_QA, meanLuma: 256 })).toThrow();
+    expect(() => CaptureClipQaSummarySchema.parse({ ...SAMPLE_QA, meanLuma: -1 })).toThrow();
+    expect(() => CaptureClipQaSummarySchema.parse({ ...SAMPLE_QA, maxSaturation: 256 })).toThrow();
+    expect(() =>
+      CaptureClipQaSummarySchema.parse({ ...fullVisualQa, unexpectedField: 123 }),
+    ).toThrow();
+
     expect(CaptureClipFilmstripSchema.parse(SAMPLE_FILMSTRIP).times).toHaveLength(6);
     expect(
       CaptureClipFilmstripSchema.parse({

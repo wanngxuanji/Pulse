@@ -30,6 +30,17 @@ export {
   type DetectSilencesOptions,
 } from "./analysis.js";
 
+export {
+  VISUAL_QA_FILTERGRAPH,
+  VISUAL_QA_THRESHOLDS,
+  analyzeClipQa,
+  analyzeVideoVisualQa,
+  clearClipQaCache,
+  parseVisualQaStderr,
+  type ClipQaOptions,
+  type VisualQaMetrics,
+} from "./clip-qa.js";
+
 export { validateEditPlan } from "./plan-validator.js";
 
 export { transcribeAudio, type TranscribeAudioOptions } from "./whisper-sidecar.js";
