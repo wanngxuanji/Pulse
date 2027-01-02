@@ -10012,4 +10012,58 @@ describe("Task 3.0 AE 25.6 live-verified reliability host fixes", () => {
     expect(clearToStaticRes.data?.applied.valueSet).toBe(true);
     expect(clearToStaticRes.data?.applied.keyframesRemoved).toBe(2);
   });
+
+  it("preserves Bezier inTangents and outTangents on ae.add_layer shapeSpec path", async () => {
+    const bundle = await fs.readFile(hostBundlePath, "utf8");
+    const env = createShapeOpsVmHarness(bundle);
+
+    const res = env.dispatch(AE_METHODS.ADD_LAYER, {
+      kind: "shape",
+      name: "Slash_Arc",
+      shapeSpec: {
+        type: "path",
+        vertices: [
+          [0, 100],
+          [80, -100],
+        ],
+        inTangents: [
+          [0, 0],
+          [-25, 40],
+        ],
+        outTangents: [
+          [30, -45],
+          [0, 0],
+        ],
+        closed: false,
+        strokeColor: [0.4, 0.9, 1],
+        strokeWidth: 6,
+      },
+    });
+
+    expect(res.ok).toBe(true);
+    const layer = env.layers[0]!;
+    const rootVectors = layer._rootVectors as MockShapePropNode;
+    const vectorGroup = rootVectors.property?.(1);
+    const contents = vectorGroup?.property?.("ADBE Vectors Group");
+    const pathVal = contents?.property?.(1)?.property?.("ADBE Vector Shape")?.value as {
+      vertices: number[][];
+      inTangents: number[][];
+      outTangents: number[][];
+      closed: boolean;
+    };
+
+    expect(pathVal.vertices).toEqual([
+      [0, 100],
+      [80, -100],
+    ]);
+    expect(pathVal.inTangents).toEqual([
+      [0, 0],
+      [-25, 40],
+    ]);
+    expect(pathVal.outTangents).toEqual([
+      [30, -45],
+      [0, 0],
+    ]);
+    expect(pathVal.closed).toBe(false);
+  });
 });

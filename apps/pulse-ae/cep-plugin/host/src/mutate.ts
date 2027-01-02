@@ -153,6 +153,8 @@ function buildShapeLayerContents(layer: AeLayer, spec: Record<string, unknown>):
     var pathGroup = contents.addProperty("ADBE Vector Shape - Group") as AePropertyGroup;
     var shapeObj = new Shape();
     var verts: number[][] = [];
+    var inTans: number[][] = [];
+    var outTans: number[][] = [];
     if (isArray(spec.vertices)) {
       for (var i = 0; i < spec.vertices.length; i += 1) {
         var pt = spec.vertices[i];
@@ -161,9 +163,25 @@ function buildShapeLayerContents(layer: AeLayer, spec: Record<string, unknown>):
         }
       }
     }
+    if (isArray(spec.inTangents)) {
+      for (var ti = 0; ti < spec.inTangents.length; ti += 1) {
+        var inPt = spec.inTangents[ti];
+        if (isArray(inPt) && inPt.length >= 2) {
+          inTans.push([Number(inPt[0]), Number(inPt[1])]);
+        }
+      }
+    }
+    if (isArray(spec.outTangents)) {
+      for (var to = 0; to < spec.outTangents.length; to += 1) {
+        var outPt = spec.outTangents[to];
+        if (isArray(outPt) && outPt.length >= 2) {
+          outTans.push([Number(outPt[0]), Number(outPt[1])]);
+        }
+      }
+    }
     shapeObj.vertices = verts;
-    shapeObj.inTangents = [];
-    shapeObj.outTangents = [];
+    shapeObj.inTangents = inTans;
+    shapeObj.outTangents = outTans;
     shapeObj.closed = spec.closed !== false;
     setPropOnGroup(pathGroup, "ADBE Vector Shape", shapeObj);
   } else {

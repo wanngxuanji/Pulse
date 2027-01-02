@@ -120,6 +120,8 @@ export const AeShapeSpecSchema = z.object({
   outerRadius: z.number().finite().positive().optional(),
   innerRadius: z.number().finite().positive().optional(),
   vertices: z.array(AeVec2Schema).min(2).optional(),
+  inTangents: z.array(AeVec2Schema).optional(),
+  outTangents: z.array(AeVec2Schema).optional(),
   closed: z.boolean().optional(),
   fillColor: AeColorRgbSchema.optional(),
   fillOpacity: z.number().finite().min(0).max(100).optional(),

@@ -2334,5 +2334,36 @@ describe("@pulse/protocol AE domain and approval schemas", () => {
         }),
       ).toThrow();
     });
+
+    it("preserves optional inTangents and outTangents on AeAddLayerParamsSchema shapeSpec path", () => {
+      const parsed = AeAddLayerParamsSchema.parse({
+        kind: "shape",
+        name: "CurvedArc",
+        shapeSpec: {
+          type: "path",
+          vertices: [
+            [0, 0],
+            [120, 40],
+          ],
+          inTangents: [
+            [0, 0],
+            [-30, -15],
+          ],
+          outTangents: [
+            [35, -20],
+            [0, 0],
+          ],
+          closed: false,
+        },
+      });
+      expect(parsed.shapeSpec?.inTangents).toEqual([
+        [0, 0],
+        [-30, -15],
+      ]);
+      expect(parsed.shapeSpec?.outTangents).toEqual([
+        [35, -20],
+        [0, 0],
+      ]);
+    });
   });
 });
