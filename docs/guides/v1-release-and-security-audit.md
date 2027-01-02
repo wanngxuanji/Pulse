@@ -55,6 +55,8 @@ node tools/installer/dist/cli.js setup --scope project --client-id claude-code
   - Antigravity: `<projectDir>/.antigravity/mcp.json`
   - Codex: `<projectDir>/.codex/config.toml`
 - **Symlink containment guard:** `setup --scope project` resolves `realpath` of the nearest existing ancestor for every MCP config path and rejects any symlink pointing outside `<projectDir>` (`ERR_PERMISSION_DENIED`).
+- **External CEP hash store & downgrade protection:** `pulse setup` records deployed CEP hashes and signed status in an external `installed-cep-hash.json` file under the Pulse local data directory (preserving `META-INF/signatures.xml` untouched inside signed CEP bundles) and blocks silent signed-to-unsigned downgrades unless `--allow-downgrade` is explicitly passed.
+- **Zero-UDT Premiere Pro UXP distribution:** `scripts/build-uxp-ccx.mjs` builds deterministic, CRC-32-verified `.ccx` packages installable via Adobe UPIA without requiring Adobe UXP Developer Tool (`UDT`).
 
 #### Option 2: Live User-Global MCP Registration (Explicit Opt-In)
 
@@ -115,8 +117,8 @@ node tools/installer/dist/cli.js diagnostics --json
 
 - Node.js runtime (`>= 20`)
 - Adobe Premiere Pro & After Effects installations (2024–2026+)
-- Deployed CEP bundles (`com.pulse.premiere`, `com.pulse.ae`)
-- Platform `CSXS.9`–`CSXS.15` `PlayerDebugMode` flags (`REG_SZ` / `-string`, failing on `REG_DWORD` / wrong type) and CEP signature failure logs
+- Deployed CEP bundles (`com.pulse.premiere`, `com.pulse.ae`), pure-Node XMLDSig + SHA-256 manifest verification (`META-INF/signatures.xml`), and external `installed-cep-hash.json` integrity/downgrade checks
+- Platform `CSXS.9`–`CSXS.15` `PlayerDebugMode` flags (`REG_SZ` / `-string`, failing on `REG_DWORD` / wrong type) and CEP signature failure logs — passes without `PlayerDebugMode` when deployed CEP bundles verify as signed
 - `ffmpeg` & `ffprobe` availability on `PATH`
 - Optional Python `faster-whisper` availability
 - Live loopback endpoint discovery (`endpoints.json`)
@@ -152,6 +154,9 @@ All 6 core loopback & cryptographic security boundaries are verified directly ag
 Additional hardened parsers & host boundaries verified across the monorepo (see [`SECURITY.md`](../../SECURITY.md) for full file/test mappings):
 
 - **3-extension CEP process-ownership boundary:** Each CEP 12 bundle (`com.pulse.premiere` and `com.pulse.ae`) splits into `com.pulse.<app>.keepalive` (invisible `Custom` extension started on `applicationActivate`), `com.pulse.<app>.panel` (`Panel` UI), and `com.pulse.<app>.approval` (`Modeless` approval prompt). Only `com.pulse.<app>.keepalive` owns `PulsePanelServer`, `SecretStore`, and `evalScript`; `panel` and `approval` communicate solely over internal `APPLICATION`-scope `CSEvent` IPC (`com.pulse.<app>.ipc.*`) with zero direct secret or host-script access (`packages/panel-ui/src/cep-ipc.ts`, `apps/pulse-ae/cep-plugin/tests/panel-runtime.test.ts`, `apps/pulse-premiere/cep-plugin/tests/premiere-panel-runtime.test.ts`).
+- **CEP signing & pure-Node XMLDSig verification:** `scripts/sign-cep.mjs` requires a SHA-256-pinned `ZXPSignCmd` binary, stages PKCS#12 certificates in zero-wiped ephemeral temp files, and redacts secret/password values from all output (`tools/installer/tests/sign-cep.test.ts`); `scripts/verify-cep-signature.mjs` and `@pulse/cli`'s `verifyCepSignature` validate `META-INF/signatures.xml` XMLDSig signatures and SHA-256 file manifests in pure Node without native addons (`tools/installer/tests/cep-signature-and-hash.test.ts`).
+- **Deterministic `.ccx`, `.zip`, `.mcpb` & consumer smoke verification:** `scripts/build-uxp-ccx.mjs` and `scripts/package-release-artifacts.mjs` reject symlinks and forbidden secret files and perform post-write CRC-32 + decompression self-checks (`tools/installer/tests/uxp-ccx-and-upia.test.ts`, `tools/installer/tests/release-packaging-and-smoke.test.ts`); `scripts/smoke-consumer.mjs` scans packed `.tgz` tarballs for forbidden leaks (`research/`, `.superpowers/`, `docs/superpowers/`, `.p12`, `.env`, `.dpapi`) and verifies live `StdioClientTransport` MCP handshakes (`28` AE + `33` Premiere tools) on isolated discovery endpoints.
+- **Media QA & fail-closed audio preflight:** Single-pass cached `signalstats` + `tblend` visual QA, fail-closed audio/mix preflight, multi-`-ss` batch keyframe capture, and input triage hardening (`packages/media-engine/tests/clip-qa.test.ts`, `packages/media-engine/tests/audio-preflight.test.ts`, `packages/media-engine/tests/batch-capture.test.ts`).
 - **Redacted `pulse diagnostics [--json]`:** Sanitizes secret-named object keys, `Authorization` headers (Bearer/Basic/Digest/Token/ApiKey/raw/quoted), `pulse-pair-v*` bundles, PEM private keys, and 40+ hex secrets recursively (`tools/installer/src/commands/diagnostics.ts`).
 - Windows 11 DPAPI & macOS Keychain secret-store parity (`packages/security/tests/keystore-discovery.test.ts`, `packages/security/tests/macos-keychain.test.ts`)
 - `.mogrt` ZIP bomb & traversal caps (`apps/pulse-premiere/cep-plugin/tests/asset-scanner.test.ts`)
@@ -161,12 +166,14 @@ Additional hardened parsers & host boundaries verified across the monorepo (see 
 
 ---
 
-## 5. Standard Pre-Release Verification Procedure
+## 5. Standard Pre-Release Verification & Signing Procedure (v1.5.0)
 
 Run these verification steps before cutting any new version tag on `https://github.com/wanngxuanji/Pulse`:
 
 1. **CI Matrix Green:** Confirm `.github/workflows/ci.yml` passes `lint`, `format:check`, `typecheck`, `build`, and `test` across `windows-latest`, `ubuntu-latest`, and `macos-latest`.
-2. **Full Local Verification:** Run `pnpm build`, `pnpm typecheck`, `pnpm lint`, `pnpm format:check`, `pnpm test`, and `node tools/installer/dist/cli.js doctor --json`.
-3. **Real Adobe Host Smoke Tests:** Spot-check [Premiere Pro 2025 Smoke Checklist](premiere-2025-smoke-checklist.md) and [After Effects 2025 Smoke Checklist](ae-2025-smoke-checklist.md) against live Adobe hosts.
-4. **License & Secret Audit:** Confirm root `LICENSE` (Pulse Source-Available License), `"license": "SEE LICENSE IN LICENSE"` across all 11 workspace `package.json` manifests, and zero committed `.env` files, pairing keys, or `.dpapi` blobs.
-5. **Version Tag & Release Notes:** Bump versions consistently across workspace `package.json` files when cutting a new release, push the tag, and publish GitHub Release notes.
+2. **Full Local Verification & Consumer Smoke Test:** Run `pnpm build`, `pnpm typecheck`, `pnpm lint`, `pnpm format:check`, `pnpm test`, `node scripts/smoke-consumer.mjs --json`, and `node tools/installer/dist/cli.js doctor --json`.
+3. **CEP Signing & Verification Gate:** Confirm GitHub Actions secrets (`PULSE_CEP_CERT_P12_BASE64`, `PULSE_CEP_CERT_PASSWORD`, `PULSE_ZXPSIGNCMD_PATH`, `PULSE_ZXPSIGNCMD_SHA256`, optional `PULSE_CEP_TSA_URL`) are configured so `.github/workflows/release.yml` signs both CEP bundles via `scripts/sign-cep.mjs` and passes `scripts/verify-cep-signature.mjs` (tag releases fail closed if secrets are absent; manual `workflow_dispatch` supports `allow_unsigned_dry_run: true` without publishing a GitHub Release).
+4. **Prebuilt Release Artifacts & Checksums:** Verify `scripts/package-release-artifacts.mjs` produces deterministic `pulse-premiere-cep-v<version>.zip`/`.zxp`, `pulse-ae-cep-v<version>.zip`/`.zxp`, `pulse-premiere-uxp-v<version>.ccx`, `pulse-premiere-mcp-v<version>.mcpb`, `pulse-ae-mcp-v<version>.mcpb`, and sorted `SHA256SUMS.txt`.
+5. **Real Adobe Host Smoke Tests:** Spot-check [Premiere Pro 2025 Smoke Checklist](premiere-2025-smoke-checklist.md) and [After Effects 2025 Smoke Checklist](ae-2025-smoke-checklist.md) against live Adobe hosts (including `replaceKeyframes` and unsaved/dirty `.aep` preview capture via `ae_capture_clip`).
+6. **License & Secret Audit:** Confirm root `LICENSE` (Pulse Source-Available License), `"license": "SEE LICENSE IN LICENSE"` across all 11 workspace `package.json` manifests, and zero committed `.env` files, pairing keys, `.p12` certificates, or `.dpapi` blobs.
+7. **Version Tag & Automated Release Publish:** Bump versions consistently across workspace `package.json` files when cutting a new release and push the `v*` tag — `.github/workflows/release.yml` (least-privilege `contents: read` top-level, `contents: write` only on `publish`, automatic `prerelease` detection for `-` tags) verifies, signs, packages, smoke-tests, and publishes the GitHub Release via `softprops/action-gh-release@v2`.

@@ -1,0 +1,192 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      allow_unsigned_dry_run:
+        description: "Allow unsigned dry-run packaging without publishing a GitHub Release"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify-and-package:
+    name: Verify, Sign & Package
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      signed: ${{ steps.sign.outputs.signed }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Format check
+        run: pnpm format:check
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Build
+        run: pnpm build
+
+      - name: Test
+        run: pnpm test
+
+      - name: Resolve release version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="$(node -e "const pkg = JSON.parse(require('node:fs').readFileSync('tools/installer/package.json', 'utf8')); console.log(pkg.version);")"
+          fi
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+
+      - name: Sign & verify CEP bundles
+        id: sign
+        shell: bash
+        env:
+          PULSE_CEP_CERT_P12_BASE64: ${{ secrets.PULSE_CEP_CERT_P12_BASE64 }}
+          PULSE_CEP_CERT_PASSWORD: ${{ secrets.PULSE_CEP_CERT_PASSWORD }}
+          PULSE_ZXPSIGNCMD_PATH: ${{ secrets.PULSE_ZXPSIGNCMD_PATH }}
+          PULSE_ZXPSIGNCMD_SHA256: ${{ secrets.PULSE_ZXPSIGNCMD_SHA256 }}
+          PULSE_CEP_TSA_URL: ${{ secrets.PULSE_CEP_TSA_URL }}
+          ALLOW_UNSIGNED_DRY_RUN: ${{ inputs.allow_unsigned_dry_run }}
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist-signed
+
+          PREMIERE_ZXP="dist-signed/pulse-premiere-cep-v${RELEASE_VERSION}.zxp"
+          AE_ZXP="dist-signed/pulse-ae-cep-v${RELEASE_VERSION}.zxp"
+
+          HAS_SECRETS=false
+          if [[ -n "${PULSE_CEP_CERT_P12_BASE64:-}" && -n "${PULSE_CEP_CERT_PASSWORD:-}" && -n "${PULSE_ZXPSIGNCMD_PATH:-}" && -n "${PULSE_ZXPSIGNCMD_SHA256:-}" ]]; then
+            HAS_SECRETS=true
+          fi
+
+          if [[ "${HAS_SECRETS}" == "true" ]]; then
+            node scripts/sign-cep.mjs \
+              --source apps/pulse-premiere/cep-plugin/dist/cep \
+              --out "${PREMIERE_ZXP}" \
+              --json
+            node scripts/verify-cep-signature.mjs "${PREMIERE_ZXP}" --json
+
+            node scripts/sign-cep.mjs \
+              --source apps/pulse-ae/cep-plugin/dist/cep \
+              --out "${AE_ZXP}" \
+              --json
+            node scripts/verify-cep-signature.mjs "${AE_ZXP}" --json
+
+            mkdir -p dist-signed/cep-premiere dist-signed/cep-ae
+            unzip -q "${PREMIERE_ZXP}" -d dist-signed/cep-premiere
+            unzip -q "${AE_ZXP}" -d dist-signed/cep-ae
+
+            echo "signed=true" >> "${GITHUB_OUTPUT}"
+            echo "cep_premiere_dir=dist-signed/cep-premiere" >> "${GITHUB_OUTPUT}"
+            echo "cep_ae_dir=dist-signed/cep-ae" >> "${GITHUB_OUTPUT}"
+            echo "premiere_zxp=${PREMIERE_ZXP}" >> "${GITHUB_OUTPUT}"
+            echo "ae_zxp=${AE_ZXP}" >> "${GITHUB_OUTPUT}"
+          elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && "${ALLOW_UNSIGNED_DRY_RUN}" == "true" ]]; then
+            echo "::warning::Running unsigned dry-run packaging; GitHub Release publication will be skipped."
+            node scripts/sign-cep.mjs \
+              --source apps/pulse-premiere/cep-plugin/dist/cep \
+              --out "${PREMIERE_ZXP}" \
+              --allow-unsigned-fallback \
+              --json
+            node scripts/sign-cep.mjs \
+              --source apps/pulse-ae/cep-plugin/dist/cep \
+              --out "${AE_ZXP}" \
+              --allow-unsigned-fallback \
+              --json
+            echo "signed=false" >> "${GITHUB_OUTPUT}"
+          else
+            echo "::error::Missing required CEP signing secrets (PULSE_CEP_CERT_P12_BASE64, PULSE_CEP_CERT_PASSWORD, PULSE_ZXPSIGNCMD_PATH, PULSE_ZXPSIGNCMD_SHA256). Tag releases fail closed."
+            exit 1
+          fi
+
+      - name: Package prebuilt release artifacts
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+          SIGNED: ${{ steps.sign.outputs.signed }}
+          CEP_PREMIERE_DIR: ${{ steps.sign.outputs.cep_premiere_dir }}
+          CEP_AE_DIR: ${{ steps.sign.outputs.cep_ae_dir }}
+          PREMIERE_ZXP: ${{ steps.sign.outputs.premiere_zxp }}
+          AE_ZXP: ${{ steps.sign.outputs.ae_zxp }}
+        run: |
+          set -euo pipefail
+          EXTRA_ARGS=()
+          if [[ "${SIGNED}" == "true" ]]; then
+            EXTRA_ARGS+=(
+              --cep-premiere-dir "${CEP_PREMIERE_DIR}"
+              --cep-ae-dir "${CEP_AE_DIR}"
+              --signed-premiere-zxp "${PREMIERE_ZXP}"
+              --signed-ae-zxp "${AE_ZXP}"
+            )
+          fi
+          node scripts/package-release-artifacts.mjs \
+            --out-dir dist-release \
+            --version "${RELEASE_VERSION}" \
+            "${EXTRA_ARGS[@]}" \
+            --json
+
+      - name: Run isolated consumer smoke test
+        run: node scripts/smoke-consumer.mjs --json
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: pulse-release-v${{ steps.version.outputs.version }}
+          path: dist-release/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: verify-and-package
+    if: ${{ startsWith(github.ref, 'refs/tags/v') && needs.verify-and-package.outputs.signed == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download verified release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: pulse-release-v${{ needs.verify-and-package.outputs.version }}
+          path: dist-release
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist-release/*
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          generate_release_notes: true

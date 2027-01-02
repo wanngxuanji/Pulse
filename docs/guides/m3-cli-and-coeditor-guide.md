@@ -35,23 +35,24 @@ node tools/installer/dist/cli.js setup --scope user --clients claude,antigravity
 
 **Supported `setup` options:**
 
-| Flag                                   | Description                                                                        |
-| :------------------------------------- | :--------------------------------------------------------------------------------- |
-| `--apps <list>` / `--app <list>`       | Comma-separated Adobe hosts: `premiere`, `after-effects` (default: both)           |
-| `--clients <list>` / `--client <list>` | Comma-separated MCP clients: `claude`, `antigravity`, `codex` (default: all three) |
-| `--scope <project\|user>`              | Install scope (default: `project`)                                                 |
-| `--client-id <id>`                     | Agent `clientId` passed to MCP servers (default: `mcp-client`)                     |
-| `--project-dir <dir>`                  | Target project root for `project` scope (default: current working directory)       |
-| `--repo-root <dir>`                    | Pulse monorepo root containing built CEP bundles and MCP servers                   |
-| `--skills-root <dir>`                  | Custom source directory for local skills (default: `<repoRoot>/.agents/skills`)    |
-| `--symlink`                            | Symlink/junction CEP bundles into Adobe CEP extensions instead of copying          |
-| `--no-debug-mode`                      | Skip setting `CSXS.9`–`CSXS.15` `PlayerDebugMode = "1"` (`REG_SZ` / `-string`)     |
-| `--skip-cep`                           | Skip CEP extension deployment and CSXS debug-mode configuration                    |
-| `--skip-mcp`                           | Skip MCP client config merging                                                     |
-| `--skip-skills`                        | Skip installing Pulse skills                                                       |
-| `--overwrite-skills`                   | Overwrite existing skill folders if already present                                |
-| `--dry-run`                            | Preview all operations without writing files                                       |
-| `--json`                               | Emit machine-readable JSON output                                                  |
+| Flag                                   | Description                                                                             |
+| :------------------------------------- | :-------------------------------------------------------------------------------------- |
+| `--apps <list>` / `--app <list>`       | Comma-separated Adobe hosts: `premiere`, `after-effects` (default: both)                |
+| `--clients <list>` / `--client <list>` | Comma-separated MCP clients: `claude`, `antigravity`, `codex` (default: all three)      |
+| `--scope <project\|user>`              | Install scope (default: `project`)                                                      |
+| `--client-id <id>`                     | Agent `clientId` passed to MCP servers (default: `mcp-client`)                          |
+| `--project-dir <dir>`                  | Target project root for `project` scope (default: current working directory)            |
+| `--repo-root <dir>`                    | Pulse monorepo root containing built CEP bundles and MCP servers                        |
+| `--skills-root <dir>`                  | Custom source directory for local skills (default: `<repoRoot>/.agents/skills`)         |
+| `--symlink`                            | Symlink/junction CEP bundles into Adobe CEP extensions instead of copying               |
+| `--allow-downgrade`                    | Explicitly allow replacing a previously verified signed CEP bundle with an unsigned one |
+| `--no-debug-mode`                      | Skip setting `CSXS.9`–`CSXS.15` `PlayerDebugMode = "1"` (`REG_SZ` / `-string`)          |
+| `--skip-cep`                           | Skip CEP extension deployment and CSXS debug-mode configuration                         |
+| `--skip-mcp`                           | Skip MCP client config merging                                                          |
+| `--skip-skills`                        | Skip installing Pulse skills                                                            |
+| `--overwrite-skills`                   | Overwrite existing skill folders if already present                                     |
+| `--dry-run`                            | Preview all operations without writing files                                            |
+| `--json`                               | Emit machine-readable JSON output                                                       |
 
 **Safe `.bak` atomic MCP config merging:**
 
@@ -92,8 +93,8 @@ node tools/installer/dist/cli.js doctor --json
 
 1. Node.js runtime (`>= 20`).
 2. Adobe Premiere Pro & After Effects installation paths (2024–2026+).
-3. Deployed CEP bundles (`com.pulse.premiere`, `com.pulse.ae`).
-4. `CSXS.9`–`CSXS.15` `PlayerDebugMode` type/value (`REG_SZ "1"` / `-string 1`) and CEP signature failure logs.
+3. Deployed CEP bundles (`com.pulse.premiere`, `com.pulse.ae`), pure-Node XMLDSig + SHA-256 manifest verification (`META-INF/signatures.xml`), and external `installed-cep-hash.json` tamper/downgrade checks.
+4. `CSXS.9`–`CSXS.15` `PlayerDebugMode` type/value (`REG_SZ "1"` / `-string 1`) and CEP signature failure logs — passes cleanly without `PlayerDebugMode` when deployed CEP bundles pass signature verification.
 5. `ffmpeg` and `ffprobe` availability on `PATH`.
 6. Optional Python `faster-whisper` package availability.
 7. Live loopback endpoints in `endpoints.json`.
@@ -109,6 +110,32 @@ node tools/installer/dist/cli.js diagnostics --json
 **Supported `diagnostics` options:** `--scope <project|user>`, `--clients <list>`, `--project-dir <dir>`, `--repo-root <dir>`, `--json`.
 
 `pulse diagnostics` runs `pulse doctor` alongside runtime metadata (`cliVersion`, `platform`, `arch`, `nodeVersion`, `timestamp`) and an explicit allowlist of non-secret environment variables (`PULSE_CLIENT_ID`, `PULSE_PREMIERE_RUNTIME`, `CI`, `NODE_ENV`), then applies fail-closed recursive redaction (`[REDACTED]`) across sensitive keys, `Authorization` headers (`Bearer`, `Basic`, `Digest`, `Token`, `ApiKey`, and raw/quoted values), `pulse-pair-v*` pairing bundles, PEM private keys, and 40+ character hex secrets.
+
+### Release Packaging, Signing & QA Scripts (v1.5.0)
+
+Pulse ships zero-external-dependency pure-Node ESM scripts under `scripts/` for signing, packaging, UXP distribution, consumer smoke verification, and TDD gating:
+
+| Script                                  | Purpose                                                                                                                                                                                                                                                            |
+| :-------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `scripts/sign-cep.mjs`                  | Self-signed CEP `.zxp` signing pipeline using SHA-256-pinned `ZXPSignCmd`, ephemeral zero-wiped `.p12` temp files, and secret/password redaction (`--allow-unsigned-fallback` for dry runs).                                                                       |
+| `scripts/verify-cep-signature.mjs`      | Pure-Node XMLDSig + SHA-256 manifest verification gate for CEP directories or `.zxp` archives (invoked by `pnpm verify:cep-signature` and CI).                                                                                                                     |
+| `scripts/build-uxp-ccx.mjs`             | Deterministic zero-UDT Premiere Pro UXP `.ccx` packer & CRC-32/decompression self-verifier (installable via Adobe UPIA without UXP Developer Tool).                                                                                                                |
+| `scripts/package-release-artifacts.mjs` | Deterministic release packer producing CEP `.zip` (preserving `META-INF/signatures.xml`), optional `.zxp`, UXP `.ccx`, MCP `.mcpb` bundles, and sorted `SHA256SUMS.txt`.                                                                                           |
+| `scripts/smoke-consumer.mjs`            | Isolated consumer smoke test: packs `@pulse/ae-mcp`, `@pulse/premiere-mcp`, and `@pulse/cli`, scans `.tgz` tarballs in pure Node for hygiene, and runs live `StdioClientTransport` MCP handshakes (`28` AE + `33` Premiere tools) on isolated discovery endpoints. |
+| `scripts/verify-red-green.mjs`          | Zero-dependency JUnit XML RED/GREEN/PAIR TDD verifier for Vitest (`--reporter=junit`).                                                                                                                                                                             |
+
+```bash
+# Package all prebuilt release artifacts + SHA256SUMS.txt
+node scripts/package-release-artifacts.mjs --out-dir dist-release --version 1.5.0 --json
+
+# Run isolated tarball hygiene + live MCP stdio consumer smoke test
+node scripts/smoke-consumer.mjs --json
+
+# Build a deterministic UXP .ccx package
+node scripts/build-uxp-ccx.mjs --source apps/pulse-premiere/uxp-plugin/dist/uxp-bundle --out dist-release/pulse-premiere-uxp-v1.5.0.ccx --json
+```
+
+**External CEP hash store & downgrade protection:** `pulse setup` records each deployed CEP bundle's `bundleId`, `version`, `contentSha256`, `signed` flag, and install mode in an external `installed-cep-hash.json` file under the Pulse data directory (never inside the CEP bundle itself, so `META-INF/signatures.xml` stays valid). Replacing a previously signed bundle with an unsigned one is rejected unless `--allow-downgrade` is explicitly passed.
 
 ### `pulse skills list` & `pulse skills install`
 
@@ -170,7 +197,8 @@ node tools/installer/dist/cli.js skills install --scope user --targets claude,an
 ### Upgraded Core Primitives
 
 - **`ae_add_layer`:** Creates `solid`, `text` (with `resetNeutralTextDocument` character-panel hygiene, optional `textStyle` and `boxSize`), `shape` (with structured `shapeSpec`: `rect`, `ellipse`, `star`, `polygon`, `path`, fill/stroke), `null`, `adjustment`, `camera` (`focalLength`), `light` (`lightType`: `parallel`, `spot`, `point`, `ambient`), `precomp` (`sourceCompId`), and `footage` (`footagePath`), plus `position`, `anchorPoint`, `inPoint`, `outPoint`, and `threeD`.
-- **`ae_set_property`:** Sets static `value`, `keyframes`, and/or `expression` by `propertyPath`, with `interp` supporting `linear`, `bezier`, `hold`, `spring`, and `bounce` (tuned via `springConfig: { stiffness, damping, mass }`).
+- **`ae_set_property`:** Sets static `value`, `keyframes` (with optional `replaceKeyframes: true` to atomically replace existing keyframes on the property), and/or `expression` by `propertyPath`, with `interp` supporting `linear`, `bezier`, `hold`, `spring`, and `bounce` (tuned via `springConfig: { stiffness, damping, mass }`).
+- **`ae_capture_clip`:** Renders short MP4 preview clips via `aerender` (with GPU-OOM software fallback, unsaved/dirty `.aep` scratch-copy support, and pure-JS PNG filmstrip fallback) paired with single-pass `signalstats` + `tblend` visual QA (`blackFrameRatio`, freeze detection, contrast metrics).
 - **`ae_apply_effect`:** Supports `action: "add" | "set" | "enable" | "disable" | "remove"`, `.ffx` animation presets via `presetPath`, and automatic rollback if parameter application fails while adding a new effect.
 
 ### Pro Motion & Essential Graphics Tools

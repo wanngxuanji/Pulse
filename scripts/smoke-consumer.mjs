@@ -1,0 +1,884 @@
+#!/usr/bin/env node
+/**
+ * Isolated Consumer Smoke Test for Pulse MCP Packages & Live Stdio Servers.
+ *
+ * Pure Node.js ESM (`>= 20`) using only Node built-ins + the workspace's
+ * already-installed `@modelcontextprotocol/sdk` (`Client` + `StdioClientTransport`).
+ *
+ * Verifies:
+ *   1. `pnpm pack` / `npm pack` tarball generation and pure-Node 512-byte POSIX
+ *      tarball hygiene inspection for `@pulse/ae-mcp`, `@pulse/premiere-mcp`,
+ *      and `@pulse/cli` (non-empty, required `package/dist/cli.js` and
+ *      `package/package.json`, zero forbidden internal/secret files).
+ *   2. Live `StdioClientTransport` MCP `initialize` + `tools/list` handshakes
+ *      against built `@pulse/ae-mcp` (exact 28 tools) and `@pulse/premiere-mcp`
+ *      (exact 33 tools) using an isolated nonexistent discovery file so live
+ *      ports `19421`/`19422` and real user endpoints are never touched.
+ *
+ * Usage:
+ *   node scripts/smoke-consumer.mjs [--skip-pack] [--timeout-ms <ms>] [--json]
+ *
+ * Exit codes:
+ *   0 - all consumer smoke checks passed
+ *   1 - smoke test failure
+ *   2 - invalid CLI arguments
+ */
+
+import { Buffer } from "node:buffer";
+import { execFile } from "node:child_process";
+import fsSync from "node:fs";
+import fs from "node:fs/promises";
+import { createRequire } from "node:module";
+import os from "node:os";
+import path from "node:path";
+import process from "node:process";
+import { clearTimeout, setTimeout } from "node:timers";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { gunzipSync } from "node:zlib";
+
+const DEFAULT_REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const DEFAULT_TIMEOUT_MS = 20_000;
+
+export const EXPECTED_AE_TOOL_COUNT = 28;
+export const EXPECTED_PREMIERE_TOOL_COUNT = 33;
+
+export const REQUIRED_AE_TOOLS = Object.freeze([
+  "ae_health_check",
+  "ae_layout",
+  "ae_shape_ops",
+  "ae_scene_3d",
+  "ae_list_fonts",
+  "ae_sample_comp",
+  "ae_capture_clip",
+  "ae_essential_graphics",
+]);
+
+export const REQUIRED_PREMIERE_TOOLS = Object.freeze([
+  "premiere_health_check",
+  "premiere_duck_music",
+  "premiere_capture_clip",
+  "premiere_batch_execute",
+]);
+
+export const DEFAULT_REQUIRED_TAR_ENTRIES = Object.freeze([
+  "package/package.json",
+  "package/dist/cli.js",
+]);
+
+const FORBIDDEN_TAR_PATTERNS = [
+  /(?:^|\/)research(?:\/|$)/i,
+  /(?:^|\/)\.superpowers(?:\/|$)/i,
+  /(?:^|\/)docs\/superpowers(?:\/|$)/i,
+  /\.p12$/i,
+  /(?:^|\/)\.env(?:\.[^/]+)?$/i,
+  /\.dpapi$/i,
+];
+
+const USAGE_TEXT = [
+  "Usage: node scripts/smoke-consumer.mjs [--skip-pack] [--timeout-ms <ms>] [--json]",
+  "",
+  "Options:",
+  "  --skip-pack          Skip pnpm/npm pack tarball checks; run MCP stdio handshakes only",
+  "  --timeout-ms <ms>    Per-server MCP handshake timeout in milliseconds (default: 20000)",
+  "  --repo-root <dir>    Pulse monorepo root (default: auto-detected)",
+  "  --json               Emit machine-readable JSON output",
+  "  -h, --help           Show this help message",
+].join("\n");
+
+class CliUsageError extends Error {
+  /**
+   * @param {string} message
+   */
+  constructor(message) {
+    super(message);
+    this.name = "CliUsageError";
+  }
+}
+
+/**
+ * Normalizes a tar entry name to POSIX slashes without leading `./`.
+ *
+ * @param {string} raw
+ * @returns {string}
+ */
+function normalizeTarName(raw) {
+  return raw.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
+}
+
+/**
+ * Reads a NUL-terminated UTF-8 string slice from a 512-byte tar header block.
+ *
+ * @param {Buffer} block
+ * @param {number} start
+ * @param {number} length
+ * @returns {string}
+ */
+function readTarString(block, start, length) {
+  const slice = block.subarray(start, start + length);
+  const nulIndex = slice.indexOf(0);
+  const end = nulIndex >= 0 ? nulIndex : slice.length;
+  return slice.subarray(0, end).toString("utf8");
+}
+
+/**
+ * Parses a POSIX tar octal (or base-256) numeric field.
+ *
+ * @param {Buffer} block
+ * @param {number} start
+ * @param {number} length
+ * @returns {number}
+ */
+function readTarOctal(block, start, length) {
+  const first = block[start] ?? 0;
+  if ((first & 0x80) !== 0) {
+    // GNU/POSIX base-256 big-endian integer
+    let value = 0;
+    for (let i = 1; i < length; i += 1) {
+      value = value * 256 + (block[start + i] ?? 0);
+    }
+    return value;
+  }
+
+  const raw = readTarString(block, start, length).trim();
+  if (raw.length === 0) {
+    return 0;
+  }
+  const parsed = Number.parseInt(raw, 8);
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    throw new Error(`Invalid tar numeric field: '${raw}'`);
+  }
+  return parsed;
+}
+
+/**
+ * Checks whether a 512-byte tar block is all zeroes (end-of-archive marker).
+ *
+ * @param {Buffer} block
+ * @returns {boolean}
+ */
+function isZeroBlock(block) {
+  for (let i = 0; i < block.length; i += 1) {
+    if (block[i] !== 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Parses a PAX extended header (`<len> <key>=<value>\n`) for `path` overrides.
+ *
+ * @param {Buffer} payload
+ * @returns {string | null}
+ */
+function parsePaxPath(payload) {
+  const text = payload.toString("utf8");
+  let offset = 0;
+  while (offset < text.length) {
+    const spaceIdx = text.indexOf(" ", offset);
+    if (spaceIdx < 0) {
+      break;
+    }
+    const recordLen = Number.parseInt(text.slice(offset, spaceIdx), 10);
+    if (!Number.isFinite(recordLen) || recordLen <= 0) {
+      break;
+    }
+    const record = text.slice(spaceIdx + 1, offset + recordLen);
+    if (record.startsWith("path=")) {
+      return record.slice("path=".length).replace(/\n$/, "");
+    }
+    offset += recordLen;
+  }
+  return null;
+}
+
+/**
+ * Pure-Node 512-byte POSIX/USTAR/PAX/GNU-LongName tar header scanner.
+ *
+ * @param {Buffer | Uint8Array} tarBuffer
+ * @returns {string[]}
+ */
+export function parseTarEntryNames(tarBuffer) {
+  const buf = Buffer.isBuffer(tarBuffer)
+    ? tarBuffer
+    : Buffer.from(tarBuffer.buffer, tarBuffer.byteOffset, tarBuffer.byteLength);
+
+  /** @type {string[]} */
+  const entries = [];
+  /** @type {string | null} */
+  let nextLongName = null;
+  /** @type {string | null} */
+  let nextPaxPath = null;
+  let offset = 0;
+
+  while (offset + 512 <= buf.length) {
+    const header = buf.subarray(offset, offset + 512);
+    offset += 512;
+
+    if (isZeroBlock(header)) {
+      break;
+    }
+
+    const size = readTarOctal(header, 124, 12);
+    const typeFlag = String.fromCharCode(header[156] ?? 0);
+    const nameField = readTarString(header, 0, 100);
+    const prefixField = readTarString(header, 345, 155);
+    const dataEnd = offset + size;
+
+    if (dataEnd > buf.length) {
+      throw new Error(`Truncated tar entry '${nameField}' (size=${size})`);
+    }
+
+    const payload = buf.subarray(offset, dataEnd);
+    const paddedSize = Math.ceil(size / 512) * 512;
+    offset += paddedSize;
+
+    if (typeFlag === "L") {
+      nextLongName = payload.toString("utf8").replace(/\0+$/, "");
+      continue;
+    }
+    if (typeFlag === "x") {
+      nextPaxPath = parsePaxPath(payload);
+      continue;
+    }
+    if (typeFlag === "g") {
+      continue;
+    }
+
+    let fullName = nextPaxPath ?? nextLongName;
+    if (fullName === null) {
+      fullName = prefixField.length > 0 ? `${prefixField}/${nameField}` : nameField;
+    }
+    nextLongName = null;
+    nextPaxPath = null;
+
+    const normalized = normalizeTarName(fullName);
+    if (normalized.length > 0) {
+      entries.push(normalized);
+    }
+  }
+
+  return entries;
+}
+
+/**
+ * Returns every entry name matching a forbidden internal/secret file pattern.
+ *
+ * @param {readonly string[]} entryNames
+ * @returns {string[]}
+ */
+export function findForbiddenTarEntries(entryNames) {
+  return entryNames.filter((name) => FORBIDDEN_TAR_PATTERNS.some((pattern) => pattern.test(name)));
+}
+
+/**
+ * Inspects a `.tgz` tarball using `zlib.gunzipSync` + pure-Node 512-byte POSIX
+ * tar parsing. Asserts non-empty size, required entries, and zero forbidden leaks.
+ *
+ * @param {string} tgzPath
+ * @param {{ requiredEntries?: readonly string[] }} [options]
+ */
+export async function inspectPackedTarball(tgzPath, options = {}) {
+  const requiredEntries = options.requiredEntries ?? DEFAULT_REQUIRED_TAR_ENTRIES;
+  const resolvedPath = path.resolve(tgzPath);
+  const info = await fs.stat(resolvedPath);
+  if (!info.isFile() || info.size <= 0) {
+    throw new Error(`Tarball is missing or empty: '${resolvedPath}'`);
+  }
+
+  const gzipBytes = await fs.readFile(resolvedPath);
+  const tarBuffer = gunzipSync(gzipBytes);
+  const entries = parseTarEntryNames(tarBuffer);
+  const entrySet = new Set(entries);
+
+  const missingRequired = requiredEntries.filter((req) => !entrySet.has(req));
+  const forbiddenEntries = findForbiddenTarEntries(entries);
+  const ok = missingRequired.length === 0 && forbiddenEntries.length === 0;
+
+  return {
+    ok,
+    tgzPath: resolvedPath,
+    byteLength: gzipBytes.length,
+    entryCount: entries.length,
+    entries,
+    missingRequired,
+    forbiddenEntries,
+  };
+}
+
+/**
+ * Resolves an executable command & prefix args to invoke `pnpm pack` or `npm pack`
+ * strictly with `shell: false` (never spawning `.cmd` batch wrappers directly on Windows).
+ *
+ * @returns {{ command: string; prefixArgs: string[]; label: string }}
+ */
+function resolvePackInvocation() {
+  const npmExecPath = process.env.npm_execpath?.trim();
+  if (npmExecPath && /\.(?:cjs|mjs|js)$/i.test(npmExecPath) && fsSync.existsSync(npmExecPath)) {
+    return {
+      command: process.execPath,
+      prefixArgs: [npmExecPath],
+      label: path.basename(npmExecPath),
+    };
+  }
+
+  if (process.platform === "win32") {
+    const pathEntries = (process.env.PATH ?? "")
+      .split(path.delimiter)
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0);
+
+    for (const dir of pathEntries) {
+      const pnpmExe = path.join(dir, "pnpm.exe");
+      if (fsSync.existsSync(pnpmExe)) {
+        return { command: pnpmExe, prefixArgs: [], label: "pnpm.exe" };
+      }
+      for (const relScript of [
+        path.join("node_modules", "pnpm", "bin", "pnpm.mjs"),
+        path.join("node_modules", "pnpm", "bin", "pnpm.cjs"),
+      ]) {
+        const candidate = path.join(dir, relScript);
+        if (fsSync.existsSync(candidate)) {
+          return { command: process.execPath, prefixArgs: [candidate], label: "pnpm" };
+        }
+      }
+    }
+
+    const nodeDir = path.dirname(process.execPath);
+    for (const relScript of [
+      path.join("node_modules", "corepack", "dist", "pnpm.js"),
+      path.join("node_modules", "npm", "bin", "npm-cli.js"),
+    ]) {
+      const candidate = path.join(nodeDir, relScript);
+      if (fsSync.existsSync(candidate)) {
+        return {
+          command: process.execPath,
+          prefixArgs: [candidate],
+          label: path.basename(candidate),
+        };
+      }
+    }
+
+    throw new Error(
+      "Unable to locate a direct JS entrypoint or executable for pnpm/npm pack on Windows without shell",
+    );
+  }
+
+  // POSIX: prefer `pnpm`, fall back to `npm` if not on PATH
+  const pathEntries = (process.env.PATH ?? "")
+    .split(path.delimiter)
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+  for (const binName of ["pnpm", "npm"]) {
+    for (const dir of pathEntries) {
+      const candidate = path.join(dir, binName);
+      if (fsSync.existsSync(candidate)) {
+        return { command: candidate, prefixArgs: [], label: binName };
+      }
+    }
+  }
+
+  return { command: "pnpm", prefixArgs: [], label: "pnpm" };
+}
+
+/**
+ * Runs `<pnpm|npm> pack --pack-destination <destDir>` in `packageDir` with `shell: false`.
+ *
+ * @param {string} packageDir
+ * @param {string} destDir
+ * @param {number} timeoutMs
+ * @returns {Promise<string>}
+ */
+async function packWorkspacePackage(packageDir, destDir, timeoutMs) {
+  const invocation = resolvePackInvocation();
+  const beforeFiles = new Set(await fs.readdir(destDir));
+
+  await new Promise((resolve, reject) => {
+    execFile(
+      invocation.command,
+      [...invocation.prefixArgs, "pack", "--pack-destination", destDir],
+      {
+        cwd: packageDir,
+        shell: false,
+        windowsHide: true,
+        timeout: timeoutMs,
+        maxBuffer: 4 * 1024 * 1024,
+      },
+      (error, _stdout, stderr) => {
+        if (error) {
+          reject(
+            new Error(
+              `${invocation.label} pack failed in '${packageDir}': ${error.message}${stderr ? `\n${stderr}` : ""}`,
+            ),
+          );
+          return;
+        }
+        resolve(undefined);
+      },
+    );
+  });
+
+  const afterFiles = await fs.readdir(destDir);
+  const created = afterFiles.filter((file) => !beforeFiles.has(file) && file.endsWith(".tgz"));
+  if (created.length !== 1) {
+    throw new Error(
+      `Expected exactly 1 .tgz artifact from pack in '${packageDir}', found ${created.length}`,
+    );
+  }
+  return path.join(destDir, created[0]);
+}
+
+/**
+ * Dynamically imports `Client` and `StdioClientTransport` from the workspace's
+ * already-installed `@modelcontextprotocol/sdk` package.
+ *
+ * @param {string} repoRoot
+ * @returns {Promise<{
+ *   Client: new (info: { name: string; version: string }) => {
+ *     connect: (transport: unknown) => Promise<void>;
+ *     listTools: () => Promise<{ tools: Array<{ name: string }> }>;
+ *     close: () => Promise<void>;
+ *   };
+ *   StdioClientTransport: new (params: {
+ *     command: string;
+ *     args?: string[];
+ *     env?: Record<string, string>;
+ *     stderr?: "pipe" | "inherit" | "ignore";
+ *   }) => {
+ *     pid: number | null;
+ *     stderr: NodeJS.ReadableStream | null;
+ *     close: () => Promise<void>;
+ *   };
+ * }>}
+ */
+async function loadMcpSdkClient(repoRoot) {
+  const anchorCandidates = [
+    path.join(repoRoot, "apps", "pulse-ae", "mcp-server", "package.json"),
+    path.join(repoRoot, "apps", "pulse-premiere", "mcp-server", "package.json"),
+    path.join(repoRoot, "package.json"),
+  ];
+
+  let clientEntryPath = null;
+  let stdioEntryPath = null;
+
+  for (const anchor of anchorCandidates) {
+    if (!fsSync.existsSync(anchor)) {
+      continue;
+    }
+    const directSdkRoot = path.join(
+      path.dirname(anchor),
+      "node_modules",
+      "@modelcontextprotocol",
+      "sdk",
+    );
+    const directClient = path.join(directSdkRoot, "dist", "esm", "client", "index.js");
+    const directStdio = path.join(directSdkRoot, "dist", "esm", "client", "stdio.js");
+    if (fsSync.existsSync(directClient) && fsSync.existsSync(directStdio)) {
+      clientEntryPath = directClient;
+      stdioEntryPath = directStdio;
+      break;
+    }
+
+    try {
+      const req = createRequire(anchor);
+      const resolvedClient = req.resolve("@modelcontextprotocol/sdk/client/index.js");
+      const resolvedStdio = req.resolve("@modelcontextprotocol/sdk/client/stdio.js");
+      const esmClient = resolvedClient.replace(
+        `${path.sep}dist${path.sep}cjs${path.sep}`,
+        `${path.sep}dist${path.sep}esm${path.sep}`,
+      );
+      const esmStdio = resolvedStdio.replace(
+        `${path.sep}dist${path.sep}cjs${path.sep}`,
+        `${path.sep}dist${path.sep}esm${path.sep}`,
+      );
+      clientEntryPath = fsSync.existsSync(esmClient) ? esmClient : resolvedClient;
+      stdioEntryPath = fsSync.existsSync(esmStdio) ? esmStdio : resolvedStdio;
+      break;
+    } catch {
+      // Try next anchor
+    }
+  }
+
+  if (clientEntryPath === null || stdioEntryPath === null) {
+    throw new Error(
+      "Unable to resolve @modelcontextprotocol/sdk in workspace. Run 'pnpm install' first.",
+    );
+  }
+
+  const clientMod = await import(pathToFileURL(clientEntryPath).href);
+  const stdioMod = await import(pathToFileURL(stdioEntryPath).href);
+
+  if (
+    typeof clientMod.Client !== "function" ||
+    typeof stdioMod.StdioClientTransport !== "function"
+  ) {
+    throw new Error("Loaded @modelcontextprotocol/sdk is missing Client or StdioClientTransport");
+  }
+
+  return {
+    Client: clientMod.Client,
+    StdioClientTransport: stdioMod.StdioClientTransport,
+  };
+}
+
+/**
+ * Builds a clean string-only environment map for child MCP processes with isolated
+ * discovery file and client ID so live hosts/ports `19421`/`19422` are never touched.
+ *
+ * @param {string} isolatedDiscoveryFile
+ * @returns {Record<string, string>}
+ */
+function buildIsolatedServerEnv(isolatedDiscoveryFile) {
+  /** @type {Record<string, string>} */
+  const env = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (typeof value === "string") {
+      env[key] = value;
+    }
+  }
+  env.PULSE_CLIENT_ID = "smoke-consumer-test";
+  env.PULSE_DISCOVERY_FILE = isolatedDiscoveryFile;
+  return env;
+}
+
+/**
+ * @template T
+ * @param {Promise<T>} promise
+ * @param {number} timeoutMs
+ * @param {string} label
+ * @returns {Promise<T>}
+ */
+function withTimeout(promise, timeoutMs, label) {
+  let timer;
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`${label} timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  });
+}
+
+/**
+ * Spawns one built MCP server via `StdioClientTransport`, performs `initialize` +
+ * `tools/list`, asserts expected tool count and required tools, and guarantees clean
+ * child teardown in `finally`.
+ *
+ * @param {{
+ *   server: "ae" | "premiere";
+ *   cliPath: string;
+ *   expectedToolCount: number;
+ *   requiredTools: readonly string[];
+ *   isolatedDiscoveryFile: string;
+ *   timeoutMs: number;
+ *   sdk: Awaited<ReturnType<typeof loadMcpSdkClient>>;
+ * }} options
+ */
+async function smokeMcpServer(options) {
+  const {
+    server,
+    cliPath,
+    expectedToolCount,
+    requiredTools,
+    isolatedDiscoveryFile,
+    timeoutMs,
+    sdk,
+  } = options;
+
+  const cliStat = await fs.stat(cliPath).catch(() => null);
+  if (!cliStat || !cliStat.isFile()) {
+    throw new Error(
+      `Built MCP server entrypoint not found at '${cliPath}'. Run 'pnpm build' first.`,
+    );
+  }
+
+  const transport = new sdk.StdioClientTransport({
+    command: process.execPath,
+    args: [
+      cliPath,
+      "--client-id",
+      "smoke-consumer-test",
+      "--discovery-file",
+      isolatedDiscoveryFile,
+    ],
+    env: buildIsolatedServerEnv(isolatedDiscoveryFile),
+    stderr: "pipe",
+  });
+
+  let stderrOutput = "";
+  if (transport.stderr) {
+    transport.stderr.on("data", (chunk) => {
+      stderrOutput += String(chunk);
+    });
+  }
+
+  const client = new sdk.Client({
+    name: "pulse-consumer-smoke",
+    version: "1.5.0",
+  });
+
+  try {
+    await withTimeout(client.connect(transport), timeoutMs, `${server} MCP initialize`);
+    const listed = await withTimeout(client.listTools(), timeoutMs, `${server} MCP tools/list`);
+
+    const toolNames = listed.tools.map((tool) => tool.name).sort();
+    const toolSet = new Set(toolNames);
+    const missingTools = requiredTools.filter((name) => !toolSet.has(name));
+
+    if (toolNames.length !== expectedToolCount) {
+      throw new Error(
+        `@pulse/${server}-mcp returned ${toolNames.length} tools (expected ${expectedToolCount})${stderrOutput ? `\nstderr: ${stderrOutput}` : ""}`,
+      );
+    }
+    if (missingTools.length > 0) {
+      throw new Error(`@pulse/${server}-mcp is missing required tools: ${missingTools.join(", ")}`);
+    }
+
+    return {
+      server,
+      toolCount: toolNames.length,
+      expectedToolCount,
+      requiredToolsPresent: true,
+      missingTools,
+      toolNames,
+    };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    throw new Error(
+      stderrOutput.trim().length > 0 && !message.includes(stderrOutput.trim())
+        ? `${message} (stderr: ${stderrOutput.trim()})`
+        : message,
+    );
+  } finally {
+    const childPid = transport.pid;
+    await Promise.allSettled([client.close(), transport.close()]);
+    if (typeof childPid === "number" && childPid > 0) {
+      try {
+        process.kill(childPid, 0);
+        // Still alive after graceful close; force terminate to avoid stray processes
+        process.kill(childPid, "SIGKILL");
+      } catch {
+        // Already exited cleanly (ESRCH / EPERM)
+      }
+    }
+  }
+}
+
+/**
+ * Runs the full isolated consumer smoke test (tarball pack + hygiene check + live
+ * `StdioClientTransport` MCP handshakes against `@pulse/ae-mcp` and `@pulse/premiere-mcp`).
+ *
+ * @param {{
+ *   repoRoot?: string;
+ *   skipPack?: boolean;
+ *   timeoutMs?: number;
+ * }} [options]
+ */
+export async function runConsumerSmokeTest(options = {}) {
+  const repoRoot = path.resolve(options.repoRoot ?? DEFAULT_REPO_ROOT);
+  const skipPack = Boolean(options.skipPack);
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  if (typeof timeoutMs !== "number" || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new Error(`Invalid timeoutMs: ${String(timeoutMs)}`);
+  }
+
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "pulse-smoke-consumer-"));
+  const isolatedDiscoveryFile = path.join(tempDir, "isolated-endpoints.json");
+
+  /** @type {Array<Awaited<ReturnType<typeof inspectPackedTarball>>>} */
+  const packedTarballs = [];
+  let aeResult;
+  let premiereResult;
+
+  try {
+    if (!skipPack) {
+      const packTargets = [
+        path.join(repoRoot, "apps", "pulse-ae", "mcp-server"),
+        path.join(repoRoot, "apps", "pulse-premiere", "mcp-server"),
+        path.join(repoRoot, "tools", "installer"),
+      ];
+
+      for (const pkgDir of packTargets) {
+        const tgzPath = await packWorkspacePackage(pkgDir, tempDir, timeoutMs);
+        const inspection = await inspectPackedTarball(tgzPath);
+        packedTarballs.push(inspection);
+        if (!inspection.ok) {
+          const problems = [];
+          if (inspection.missingRequired.length > 0) {
+            problems.push(`missing required: ${inspection.missingRequired.join(", ")}`);
+          }
+          if (inspection.forbiddenEntries.length > 0) {
+            problems.push(`forbidden entries: ${inspection.forbiddenEntries.join(", ")}`);
+          }
+          throw new Error(`Tarball hygiene check failed for '${tgzPath}': ${problems.join("; ")}`);
+        }
+      }
+    }
+
+    const sdk = await loadMcpSdkClient(repoRoot);
+
+    aeResult = await smokeMcpServer({
+      server: "ae",
+      cliPath: path.join(repoRoot, "apps", "pulse-ae", "mcp-server", "dist", "cli.js"),
+      expectedToolCount: EXPECTED_AE_TOOL_COUNT,
+      requiredTools: REQUIRED_AE_TOOLS,
+      isolatedDiscoveryFile,
+      timeoutMs,
+      sdk,
+    });
+
+    premiereResult = await smokeMcpServer({
+      server: "premiere",
+      cliPath: path.join(repoRoot, "apps", "pulse-premiere", "mcp-server", "dist", "cli.js"),
+      expectedToolCount: EXPECTED_PREMIERE_TOOL_COUNT,
+      requiredTools: REQUIRED_PREMIERE_TOOLS,
+      isolatedDiscoveryFile,
+      timeoutMs,
+      sdk,
+    });
+  } finally {
+    await fs.rm(tempDir, { recursive: true, force: true });
+  }
+
+  const tempDirCleaned = !fsSync.existsSync(tempDir);
+
+  return {
+    ok: true,
+    skipPack,
+    packedTarballs,
+    mcpServers: {
+      ae: aeResult,
+      premiere: premiereResult,
+    },
+    tempDirCleaned,
+  };
+}
+
+/**
+ * @param {string[]} argv
+ */
+function parseCliArgs(argv) {
+  let skipPack = false;
+  let json = false;
+  let help = false;
+  /** @type {number | undefined} */
+  let timeoutMs;
+  /** @type {string | undefined} */
+  let repoRoot;
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i] ?? "";
+    if (arg === "--skip-pack") {
+      skipPack = true;
+    } else if (arg === "--json") {
+      json = true;
+    } else if (arg === "-h" || arg === "--help") {
+      help = true;
+    } else if (arg === "--timeout-ms" || arg.startsWith("--timeout-ms=")) {
+      const raw = arg === "--timeout-ms" ? argv[i + 1] : arg.slice("--timeout-ms=".length);
+      if (raw === undefined || raw.length === 0) {
+        throw new CliUsageError("Missing value for --timeout-ms");
+      }
+      if (arg === "--timeout-ms") {
+        i += 1;
+      }
+      const parsed = Number.parseInt(raw, 10);
+      if (!Number.isFinite(parsed) || parsed <= 0) {
+        throw new CliUsageError(`Invalid --timeout-ms value: '${raw}'`);
+      }
+      timeoutMs = parsed;
+    } else if (arg === "--repo-root" || arg.startsWith("--repo-root=")) {
+      const raw = arg === "--repo-root" ? argv[i + 1] : arg.slice("--repo-root=".length);
+      if (raw === undefined || raw.length === 0) {
+        throw new CliUsageError("Missing value for --repo-root");
+      }
+      if (arg === "--repo-root") {
+        i += 1;
+      }
+      repoRoot = raw;
+    } else if (arg.startsWith("-")) {
+      throw new CliUsageError(`Unknown option: ${arg}`);
+    } else {
+      throw new CliUsageError(`Unexpected positional argument: ${arg}`);
+    }
+  }
+
+  return { skipPack, json, help, timeoutMs, repoRoot };
+}
+
+/**
+ * @param {string[]} [argv]
+ * @returns {Promise<number>}
+ */
+export async function main(argv = process.argv.slice(2)) {
+  const wantsJson = argv.includes("--json");
+
+  let parsed;
+  try {
+    parsed = parseCliArgs(argv);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (wantsJson) {
+      process.stderr.write(`${JSON.stringify({ ok: false, error: message })}\n`);
+    } else {
+      process.stderr.write(`Error: ${message}\n${USAGE_TEXT}\n`);
+    }
+    return 2;
+  }
+
+  if (parsed.help) {
+    process.stdout.write(`${USAGE_TEXT}\n`);
+    return 0;
+  }
+
+  try {
+    const result = await runConsumerSmokeTest({
+      skipPack: parsed.skipPack,
+      ...(parsed.timeoutMs !== undefined ? { timeoutMs: parsed.timeoutMs } : {}),
+      ...(parsed.repoRoot !== undefined ? { repoRoot: parsed.repoRoot } : {}),
+    });
+
+    if (parsed.json) {
+      process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+    } else {
+      process.stdout.write(
+        `Consumer smoke test PASSED (tarballs=${result.packedTarballs.length}, ae=${result.mcpServers.ae.toolCount} tools, premiere=${result.mcpServers.premiere.toolCount} tools)\n`,
+      );
+    }
+    return 0;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (parsed.json) {
+      process.stderr.write(`${JSON.stringify({ ok: false, error: message })}\n`);
+    } else {
+      process.stderr.write(`Consumer smoke test FAILED: ${message}\n`);
+    }
+    return 1;
+  }
+}
+
+function isDirectExecution() {
+  if (typeof process.argv[1] !== "string" || process.argv[1].length === 0) {
+    return false;
+  }
+  const entryPath = path.resolve(process.argv[1]);
+  const selfPath = path.resolve(fileURLToPath(import.meta.url));
+  if (process.platform === "win32") {
+    return entryPath.toLowerCase() === selfPath.toLowerCase();
+  }
+  return entryPath === selfPath;
+}
+
+if (isDirectExecution()) {
+  main()
+    .then((code) => {
+      process.exitCode = code;
+    })
+    .catch((err) => {
+      process.stderr.write(`Error: ${err instanceof Error ? err.message : String(err)}\n`);
+      process.exitCode = 1;
+    });
+}
