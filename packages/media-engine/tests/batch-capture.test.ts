@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
@@ -250,6 +250,46 @@ describe("captureKeyframesBatch", () => {
       code: "ERR_HOST_EXECUTION",
     });
     expect(await readdir(emptyFallbackDir)).toEqual([]);
+  });
+
+  it("discards untrusted partial files from a non-zero batch exit and re-captures every frame via fallback", async () => {
+    const calls: (readonly string[])[] = [];
+    const corruptPayload = Buffer.from("truncated-png-bytes");
+    const cleanFrame0 = Buffer.alloc(180, 0x1a);
+    const cleanFrame1 = Buffer.alloc(220, 0x2b);
+
+    const spawnImpl: SpawnFn = vi.fn((_command, args) => {
+      calls.push(args);
+      const fake = makeFakeChild();
+      void (async () => {
+        await Promise.resolve();
+        const outputs = extractOutputPngArgs(args);
+        if (outputs.length > 1) {
+          // Batch invocation writes non-empty partial/truncated files before failing non-zero
+          await writeFile(outputs[0]!, corruptPayload);
+          await writeFile(outputs[1]!, corruptPayload);
+          fake.stderr.write("error writing PNG stream");
+          fake.close(1);
+          return;
+        }
+        const payload = outputs[0]!.includes("000") ? cleanFrame0 : cleanFrame1;
+        await writeFile(outputs[0]!, payload);
+        fake.close(0);
+      })();
+      return fake.child;
+    });
+
+    const runner = new FfmpegRunner({ spawnImpl });
+    const result = await captureKeyframesBatch(runner, sourcePath, [0.5, 2.0], { outputDir });
+
+    // Must run 1 failed batch + 2 per-frame fallback calls (not trust the truncated batch files)
+    expect(calls).toHaveLength(3);
+    expect(result.usedFallback).toBe(true);
+    expect(result.warnings.length).toBeGreaterThan(0);
+    expect(result.frames.map((f) => f.byteLength)).toEqual([180, 220]);
+    expect(result.totalBytes).toBe(400);
+    expect(await readFile(result.frames[0]!.filePath)).toEqual(cleanFrame0);
+    expect(await readFile(result.frames[1]!.filePath)).toEqual(cleanFrame1);
   });
 
   it("enforces maxFrameBytes and maxTotalBytes caps and deletes all batch files on violation", async () => {

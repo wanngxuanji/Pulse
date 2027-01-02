@@ -181,8 +181,9 @@ export async function captureKeyframesBatch(
   try {
     await runner.runFfmpeg(batchArgs, runOpts);
   } catch (err) {
+    // Discard any partial/truncated files written before a failed batch exit
+    await cleanupBatchFiles(outputPaths);
     if (isFatalRunnerError(err)) {
-      await cleanupBatchFiles(outputPaths);
       throw err;
     }
     usedFallback = true;
