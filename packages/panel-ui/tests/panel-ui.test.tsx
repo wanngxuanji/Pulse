@@ -174,7 +174,7 @@ describe("PulsePanelApp", () => {
   it("renders After Effects title and Connected · Encrypted status pill", () => {
     render(<PulsePanelApp {...createBaseProps({ app: "after-effects" })} />);
 
-    expect(screen.getByText("Pulse · After Effects")).toBeInTheDocument();
+    expect(screen.getByText("Shanying · After Effects")).toBeInTheDocument();
     expect(screen.getByText("Connected · Encrypted")).toBeInTheDocument();
     expect(screen.getByText(/49210/)).toBeInTheDocument();
   });
@@ -191,7 +191,7 @@ describe("PulsePanelApp", () => {
     const { rerender } = render(
       <PulsePanelApp {...createBaseProps({ app: "premiere", connectionState: "listening" })} />,
     );
-    expect(screen.getByText("Pulse · Premiere Pro")).toBeInTheDocument();
+    expect(screen.getByText("Shanying · Premiere Pro")).toBeInTheDocument();
 
     for (const { state, label } of cases) {
       rerender(<PulsePanelApp {...createBaseProps({ app: "premiere", connectionState: state })} />);

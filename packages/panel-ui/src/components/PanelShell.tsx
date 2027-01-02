@@ -4,8 +4,8 @@ import type { ConnectionState, PanelShellProps, PanelTab } from "../types.js";
 import { LiveContextBar } from "./LiveContextBar.js";
 
 const APP_TITLES: Record<PulseAppId, string> = {
-  "after-effects": "Pulse · After Effects",
-  premiere: "Pulse · Premiere Pro",
+  "after-effects": "Shanying · After Effects",
+  premiere: "Shanying · Premiere Pro",
 };
 
 const CONNECTION_META: Record<
@@ -305,11 +305,16 @@ export function PanelShell({
               focusable="false"
             >
               <path
-                d="M1.5 9.5h3.2l2-4.8 3.1 8.6 2.2-3.8h4.5"
+                d="M9 1.2L10.9 5.6L14.5 3.5L12.4 7.1L16.8 9L12.4 10.9L14.5 14.5L10.9 12.4L9 16.8L7.1 12.4L3.5 14.5L5.6 10.9L1.2 9L5.6 7.1L3.5 3.5L7.1 5.6Z"
                 stroke="currentColor"
-                strokeWidth="1.6"
-                strokeLinecap="round"
+                strokeWidth="1.3"
                 strokeLinejoin="round"
+              />
+              <path
+                d="M6.8 6.8L11.2 11.2M11.2 6.8L6.8 11.2"
+                stroke="currentColor"
+                strokeWidth="1.3"
+                strokeLinecap="round"
               />
             </svg>
             <h1 className="pulse-title">{APP_TITLES[app]}</h1>
