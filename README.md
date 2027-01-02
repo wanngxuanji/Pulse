@@ -31,8 +31,6 @@ Each host runs a dockable panel inside Adobe and pairs with a local `stdio` MCP 
 
 ![Shanying panel showing Activity, Plugins, and Security tabs](docs/assets/shanying-panel-v2.png)
 
-> Note: **Shanying** is the repository and UI name. Package scopes (`@pulse/*`), CEP bundle IDs (`com.pulse.*`), MCP server keys (`pulse-premiere`, `pulse-ae`), and tool names stay `pulse-*` to preserve compatibility with existing v1.x configs.
-
 ## Security model
 
 - **Loopback only:** Host servers bind strictly to `127.0.0.1` and reject browser upgrades that send an `Origin` header.
